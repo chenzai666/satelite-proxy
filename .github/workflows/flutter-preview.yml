@@ -1,0 +1,88 @@
+name: Windows Flutter 预览与内存实测
+
+on:
+  workflow_dispatch:
+    inputs:
+      debug_backend:
+        description: 额外构建 Rust debug 后端
+        type: boolean
+        default: false
+  push:
+    branches:
+      - flutter-preview
+      - 'flutter-preview/**'
+    paths:
+      - '.github/workflows/flutter-preview.yml'
+      - 'scripts/flutter-preview/**'
+      - 'flutter_ui/**'
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: 构建与同机对比
+    runs-on: windows-2022
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PREVIEW_WORK: ${{ runner.temp }}\satelite-flutter-preview
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+
+    steps:
+      - name: 检出预览分支
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 设置 pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: 校验便携基线，构建 Rust 后端和 Flutter Release
+        id: build
+        env:
+          PREVIEW_BUILD_DEBUG: ${{ inputs.debug_backend }}
+        run: |
+          ./scripts/flutter-preview/Build-Preview.ps1 -WorkDir $env:PREVIEW_WORK `
+            -DebugBackend:($env:PREVIEW_BUILD_DEBUG -eq 'true')
+
+      - name: 采集可见桌面窗口的真实进程内存
+        run: ./scripts/flutter-preview/Measure-Preview.ps1 -WorkDir $env:PREVIEW_WORK
+
+      - name: 上传可运行预览
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: satelite-flutter-windows-x64-${{ github.sha }}
+          path: ${{ env.PREVIEW_WORK }}/package/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: 上传内存报告及窗口证据
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: satelite-flutter-memory-${{ github.sha }}
+          path: ${{ env.PREVIEW_WORK }}/measurements/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,146 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$WorkDir,
+    [switch]$DebugBackend
+)
+
+. "$PSScriptRoot/Common.ps1"
+$work = Get-PreviewWorkDir $WorkDir
+if (Test-Path -LiteralPath $work) { throw "工作目录已存在：$work" }
+$repo = (Resolve-Path "$PSScriptRoot/../..").Path
+$source = Join-Path $repo 'flutter_ui'
+foreach ($relative in @('pubspec.yaml', 'lib/main.dart')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $source $relative) -PathType Leaf)) {
+        throw "缺少 Flutter 源文件：flutter_ui/$relative"
+    }
+}
+$null = New-Item -ItemType Directory -Path $work
+$package = Join-Path $work 'package'
+$measurements = Join-Path $work 'measurements'
+$project = Join-Path $work 'flutter-project'
+$null = New-Item -ItemType Directory -Path $package, $measurements, $project
+
+$baseline = [ordered]@{
+    repository = 'chenzai666/satelite-proxy'
+    tag = 'v1.0.46'
+    commit = 'cff1205225526f84d29cc87089e781dcc4ed07d3'
+    asset_id = 742627140
+    url = 'https://github.com/chenzai666/satelite-proxy/releases/download/v1.0.46/Satelite_1.0.46_x64_portable.zip'
+    archive_sha256 = '1ed9ea94884a5d676fff3de69777b3ac5b360180229ea5fcacee324d63ea1cad'
+    exe_sha256 = '4f11262c354997e5aa2a884ae9b82777e420ebddd78abd75041d04e20b6f82c3'
+    core_sha256 = '4db8218dea131668ccd5e0b32e773e916a37be730e655b176e0d3a930276cbe7'
+    core_version = '1.13.15'
+}
+$sdk = [ordered]@{
+    version = '3.50.1'
+    commit = 'ae9b586f34a8443573f82ef57c3bf914a908cbf7'
+    sha256 = '33c1e3d4dd08f1136ddb9c7976cfd2b0ab20296f1565b78ba176a4cbb4e140eb'
+    url = 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip'
+}
+# 基线即经过校验的发布快照，同时为两边提供同一份内核、DLL 与规则集。
+$archive = Join-Path $work 'baseline.zip'
+Receive-Archive $baseline.url $archive $baseline.archive_sha256
+Expand-Archive -LiteralPath $archive -DestinationPath $work
+$legacy = Join-Path $work 'Satelite-Portable'
+Assert-Sha256 "$legacy/satelite-proxy.exe" $baseline.exe_sha256
+Assert-Sha256 "$legacy/resources/bin/windows-amd64/sing-box.exe" $baseline.core_sha256
+if (-not (Test-Path -LiteralPath "$legacy/portable.flag" -PathType Leaf)) { throw '便携基线缺少标记。' }
+Remove-Item -LiteralPath $archive
+
+$sdkArchive = Join-Path $work 'flutter-sdk.zip'
+Receive-Archive $sdk.url $sdkArchive $sdk.sha256
+Invoke-Checked tar.exe @('-xf', $sdkArchive, '-C', $work)
+Remove-Item -LiteralPath $sdkArchive
+$flutterRoot = Join-Path $work 'flutter'
+$flutter = Join-Path $flutterRoot 'bin/flutter.bat'
+$env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
+$env:PUB_CACHE = Join-Path $work 'pub-cache'
+$versionJson = Invoke-Checked $flutter @('--version','--machine')
+$version = ($versionJson -join [Environment]::NewLine) | ConvertFrom-Json
+if ($version.frameworkRevision -cne $sdk.commit -or $version.frameworkVersion -cne $sdk.version) {
+    throw 'Flutter SDK 的版本或提交与固定值不符。'
+}
+
+Copy-Item -LiteralPath "$source/pubspec.yaml", "$source/lib" -Destination $project -Recurse
+$hasLock = Test-Path -LiteralPath "$source/pubspec.lock" -PathType Leaf
+if ($hasLock) { Copy-Item -LiteralPath "$source/pubspec.lock" -Destination $project }
+$nameLine = Select-String -LiteralPath "$source/pubspec.yaml" -Pattern '^name:\s*([a-z][a-z0-9_]*)\s*$'
+if (-not $nameLine) { throw '无法解析 Flutter 包名。' }
+$projectName = $nameLine.Matches[0].Groups[1].Value
+
+# 生成独立模板，仅将 windows/ runner 带入真实应用的临时副本。
+$scaffold = Join-Path $work 'flutter-runner'
+Invoke-Checked $flutter @('create','--no-pub','--platforms=windows','--project-name',$projectName,$scaffold)
+Copy-Item -LiteralPath "$scaffold/windows" -Destination $project -Recurse
+$runnerIcon = "$project/windows/runner/resources/app_icon.ico"
+if (Test-Path -LiteralPath $runnerIcon -PathType Leaf) {
+    Copy-Item -LiteralPath "$repo/src-tauri/icons/icon.ico" -Destination $runnerIcon -Force
+}
+
+Push-Location $project
+try {
+    $pubArgs = @('pub','get')
+    if ($hasLock) { $pubArgs += '--enforce-lockfile' }
+    Invoke-Checked $flutter $pubArgs
+    Invoke-Checked $flutter @('analyze','--no-pub','--no-fatal-infos')
+    Invoke-Checked $flutter @('build','windows','--release','--no-pub')
+} finally {
+    Pop-Location
+}
+
+$tauri = Join-Path $repo 'src-tauri'
+$overlay = Join-Path $tauri 'tauri.singbox-windows.conf.json'
+$env:TAURI_CONFIG = Get-Content -LiteralPath $overlay -Raw
+$env:CARGO_TARGET_DIR = Join-Path $work 'cargo-target'
+$conf = $env:TAURI_CONFIG | ConvertFrom-Json
+foreach ($entry in $conf.bundle.resources) {
+    $inputPath = Join-Path $legacy $entry
+    $targetPath = Join-Path $tauri $entry
+    $null = New-Item -ItemType Directory -Path (Split-Path $targetPath -Parent) -Force
+    Copy-Item -LiteralPath $inputPath -Destination $targetPath -Recurse -Force
+}
+
+Push-Location $repo
+try {
+    Invoke-Checked pnpm @('install','--frozen-lockfile')
+    Invoke-Checked pnpm @('build')
+    $cargoArgs = @('build','--manifest-path',"$tauri/Cargo.toml",'--locked','--bin','satelite-proxy',
+        '--features','flutter-preview,tauri/custom-protocol')
+    Invoke-Checked cargo ($cargoArgs + '--release')
+    if ($DebugBackend) { Invoke-Checked cargo $cargoArgs }
+} finally {
+    Pop-Location
+}
+
+$release = "$project/build/windows/x64/runner/Release"
+$preview = Join-Path $package 'Satelite-Flutter-Preview'
+$null = New-Item -ItemType Directory -Path $preview
+Get-ChildItem -LiteralPath $release | Copy-Item -Destination $preview -Recurse
+$previewExe = "$preview/$projectName.exe"
+foreach ($required in @($previewExe, "$preview/flutter_windows.dll", "$preview/data/app.so",
+                         "$preview/data/icudtl.dat")) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Flutter 产物缺少 $required" }
+}
+Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/satelite-proxy.exe", "$legacy/resources" -Destination $preview -Recurse
+if ($DebugBackend) {
+    $debug = Join-Path $package 'Rust-Debug-Backend'
+    $null = New-Item -ItemType Directory -Path $debug
+    Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/debug/satelite-proxy.exe", "$legacy/resources" -Destination $debug -Recurse
+}
+
+$build = [ordered]@{
+    baseline = $baseline
+    flutter = $sdk
+    source_commit = $env:GITHUB_SHA
+    runner_image = $env:ImageOS
+    runner_image_version = $env:ImageVersion
+    rustc = (Invoke-Checked rustc @('--version'))
+    flutter_exe = "$projectName.exe"
+    flutter_exe_sha256 = (Get-FileHash -LiteralPath $previewExe).Hash.ToLowerInvariant()
+    backend_exe_sha256 = (Get-FileHash -LiteralPath "$preview/satelite-proxy.exe").Hash.ToLowerInvariant()
+    debug_backend_built = [bool]$DebugBackend
+    used_committed_pub_lock = $hasLock
+}
+Write-JsonFile "$measurements/build.json" $build
+Copy-Item -LiteralPath "$project/pubspec.lock" -Destination "$measurements/flutter-pubspec.lock"
+Copy-Item -LiteralPath "$measurements/build.json" -Destination "$package/build.json"
