@@ -142,38 +142,39 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe, [hashtab
         $Diagnostic.snapshot = 'Rust backend absent or ambiguous'
         if ($backendChild.Count -ne 1) { return }
     }
-    $coreProcess = $null
+    $coreProcessId = 0
     if ($CoreExe) {
         $parentId = if ($App -eq 'flutter') { $backendChild[0].ProcessId } else { $Job.RootId }
         if (@($cores | Where-Object { $_.Name -ne 'sing-box.exe' -or $_.ExecutablePath -ne $CoreExe -or
             $_.ParentProcessId -ne $parentId }).Count) { throw "$App 启动了未预期的代理内核。" }
         $Diagnostic.snapshot = "expected one sing-box run process, found $($cores.Count)"
         if ($cores.Count -ne 1 -or $cores[0].CommandLine -notmatch '(?:^|\s)"?run"?\s+"?-c"?(?:\s|$)') { return }
-        $coreProcess = $cores[0]
+        $coreProcessId = [int]$cores[0].ProcessId
     }
     $byId = @{}
     foreach ($p in $processes) { $byId[[int]$p.ProcessId] = $p }
     $rows = foreach ($p in $processes) {
         $id = [int]$p.ProcessId
-        $branch = if ($App -eq 'flutter') { 'flutter-frontend' } elseif ($id -eq $Job.RootId) {
-            'shared-tauri-host'
-        } else { 'other-job-child' }
-        $ancestor = $p
-        while ($ancestor -and $ancestor.ProcessId -ne $Job.RootId) {
-            if ($coreProcess -and $ancestor.ProcessId -eq $coreProcess.ProcessId) {
-                $branch = 'sing-box'; break
+        if ($id -eq $coreProcessId) {
+            $branch = 'sing-box'
+        } else {
+            $branch = if ($App -eq 'flutter') { 'flutter-frontend' } elseif ($id -eq $Job.RootId) {
+                'shared-tauri-host'
+            } else { 'other-job-child' }
+            $ancestor = $p
+            while ($ancestor -and $ancestor.ProcessId -ne $Job.RootId) {
+                if ($App -eq 'flutter' -and $ancestor.ProcessId -eq $backendChild[0].ProcessId) {
+                    $branch = 'rust-backend'; break
+                }
+                if ($App -eq 'legacy' -and $ancestor.Name -eq 'msedgewebview2.exe') { $branch = 'webview2'; break }
+                $parent = $byId[[int]$ancestor.ParentProcessId]
+                if (-not $parent -or $parent.CreationDate -gt $ancestor.CreationDate) {
+                    $Diagnostic.snapshot = "parent of $($ancestor.Name) disappeared"
+                    if ($App -eq 'flutter') { return }
+                    break
+                }
+                $ancestor = $parent
             }
-            if ($App -eq 'flutter' -and $ancestor.ProcessId -eq $backendChild[0].ProcessId) {
-                $branch = 'rust-backend'; break
-            }
-            if ($App -eq 'legacy' -and $ancestor.Name -eq 'msedgewebview2.exe') { $branch = 'webview2'; break }
-            $parent = $byId[[int]$ancestor.ParentProcessId]
-            if (-not $parent -or $parent.CreationDate -gt $ancestor.CreationDate) {
-                $Diagnostic.snapshot = "parent of $($ancestor.Name) disappeared"
-                if ($App -eq 'flutter') { return }
-                break
-            }
-            $ancestor = $parent
         }
         try {
             $live = [Diagnostics.Process]::GetProcessById($id)
@@ -195,7 +196,7 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe, [hashtab
     }
     $Diagnostic.snapshot = 'job process list changed after memory query'
     if (@(Compare-Object $ids @($Job.ProcessIds())).Count -eq 0) {
-        $Diagnostic.snapshot = 'complete'
+        $Diagnostic.snapshot = "complete (expected core PID $coreProcessId, $(@($rows).Count) rows)"
         $rows
     }
 }
@@ -250,9 +251,16 @@ function Get-ActiveCore([PreviewJob]$Job, [string]$App, [string]$DataRoot, [stri
         throw "$App 的 sing-box 未确认就绪。作业 PID：$($owned -join ',')，内核 PID/父 PID/路径：$observed，配置存在：$(Test-Path -LiteralPath $configPath)，端口：$($ports -join ',')。"
     }
     $diagnostic = @{}
-    $core = @(Get-Snapshot $Job $App $CoreExe $diagnostic | Where-Object branch -EQ 'sing-box')
-    if ($core.Count -ne 1 -or $core[0].pid -ne $runningCore[0].ProcessId) {
-        throw "$App 的内核已监听，但进程树不稳定：$($diagnostic.snapshot)。"
+    $corePid = [int]$runningCore[0].ProcessId
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $snapshot = @(Get-Snapshot $Job $App $CoreExe $diagnostic)
+        $core = @($snapshot | Where-Object { $_.pid -eq $corePid -and $_.branch -eq 'sing-box' })
+        if ($core.Count -eq 1) { break }
+        Start-Sleep -Milliseconds 225
+    }
+    if ($core.Count -ne 1) {
+        $observed = @($snapshot | ForEach-Object { "$($_.pid)/$($_.name)/$($_.branch)" }) -join ', '
+        throw "$App 的内核 PID $corePid 已监听，但进程树中未匹配：$($diagnostic.snapshot)。快照：$observed。"
     }
     if (@($listeners | Where-Object LocalAddress -NE '127.0.0.1').Count) {
         throw "$App 的 sing-box 出现非回环 TCP 监听。"
