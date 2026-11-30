@@ -2,15 +2,29 @@ name: Windows Flutter 预览与内存实测
 
 on:
   workflow_call:
+    inputs:
+      reuse_preview_run:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       debug_backend:
         description: 额外构建 Rust debug 后端
         type: boolean
         default: false
+      reuse_preview_run:
+        description: 可选的同源码 Flutter 预览构建任务编号
+        type: string
+        default: ''
   push:
     branches:
       - flutter-preview
+    paths:
+      - 'flutter_ui/**'
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
 
 permissions:
   contents: read
@@ -56,10 +70,12 @@ jobs:
       - name: 校验便携基线，构建 Rust 后端和 Flutter Release
         id: build
         env:
+          GH_TOKEN: ${{ github.token }}
           PREVIEW_BUILD_DEBUG: ${{ inputs.debug_backend }}
+          REUSE_PREVIEW_RUN: ${{ inputs.reuse_preview_run }}
         run: |
           ./scripts/flutter-preview/Build-Preview.ps1 -WorkDir $env:PREVIEW_WORK `
-            -DebugBackend:($env:PREVIEW_BUILD_DEBUG -eq 'true')
+            -DebugBackend:($env:PREVIEW_BUILD_DEBUG -eq 'true') -ReuseRunId $env:REUSE_PREVIEW_RUN
 
       - name: 采集可见桌面窗口的真实进程内存
         run: ./scripts/flutter-preview/Measure-Preview.ps1 -WorkDir $env:PREVIEW_WORK

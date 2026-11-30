@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$WorkDir,
-    [switch]$DebugBackend
+    [switch]$DebugBackend,
+    [string]$ReuseRunId
 )
 
 . "$PSScriptRoot/Common.ps1"
@@ -46,6 +47,35 @@ Assert-Sha256 "$legacy/satelite-proxy.exe" $baseline.exe_sha256
 Assert-Sha256 "$legacy/resources/bin/windows-amd64/sing-box.exe" $baseline.core_sha256
 if (-not (Test-Path -LiteralPath "$legacy/portable.flag" -PathType Leaf)) { throw '便携基线缺少标记。' }
 Remove-Item -LiteralPath $archive
+
+if ($ReuseRunId) {
+    if ($ReuseRunId -notmatch '^\d+$' -or $DebugBackend) { throw '无效的预览复用参数。' }
+    $run = Invoke-Checked gh @('api', "repos/$env:GITHUB_REPOSITORY/actions/runs/$ReuseRunId") |
+        ConvertFrom-Json
+    if ($run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+        $run.head_branch -cne 'flutter-preview' -or $run.status -cne 'completed' -or
+        $run.path -notin @('.github/workflows/flutter-preview.yml','.github/workflows/build-windows.yml') -or
+        $run.head_sha -notmatch '^[0-9a-f]{40}$') {
+        throw '仅可复用本仓库的 Flutter 预览构建。'
+    }
+    Invoke-Checked git @('fetch','--depth=1','origin',$run.head_sha)
+    Invoke-Checked git @('diff','--quiet',$run.head_sha,'--','flutter_ui','src-tauri',
+        'src','index.html','package.json','pnpm-lock.yaml','vite.config.ts')
+    Invoke-Checked gh @('run','download',$ReuseRunId,'--repo',$env:GITHUB_REPOSITORY,
+        '--name',"satelite-flutter-windows-x64-$($run.head_sha)",'--dir',$package)
+    $build = Get-Content -LiteralPath "$package/build.json" -Raw | ConvertFrom-Json
+    if ($build.source_commit -cne $run.head_sha -or
+        $build.baseline.archive_sha256 -cne $baseline.archive_sha256 -or
+        $build.flutter.sha256 -cne $sdk.sha256 -or $build.flutter_exe -cne 'satelite_flutter.exe') {
+        throw '预览包来源或固定基线与本次测试不符。'
+    }
+    $preview = "$package/Satelite-Flutter-Preview"
+    Assert-Sha256 "$preview/$($build.flutter_exe)" $build.flutter_exe_sha256
+    Assert-Sha256 "$preview/satelite-proxy.exe" $build.backend_exe_sha256
+    Copy-Item -LiteralPath "$package/build.json" -Destination "$measurements/build.json"
+    Write-Host "复用任务 $ReuseRunId 的预览包（$($run.head_sha)）。"
+    return
+}
 
 $sdkArchive = Join-Path $work 'flutter-sdk.zip'
 Receive-Archive $sdk.url $sdkArchive $sdk.sha256

@@ -184,7 +184,10 @@ public static class PreviewWindow
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int length);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 
     public static string Title(IntPtr hwnd)
     {
@@ -195,16 +198,28 @@ public static class PreviewWindow
 
     public static int Dpi(IntPtr hwnd) => checked((int)GetDpiForWindow(hwnd));
 
-    // Use the same Ctrl+2 shortcut as a user. Never send input unless this
-    // test's window is foreground in the isolated runner desktop.
+    // At the benchmark's 960-DIP width the sidebar's second row is centered at
+    // (80, 162) from the client origin. Verify the native hit before clicking.
     public static bool OpenNodes(IntPtr hwnd)
     {
         if (GetForegroundWindow() != hwnd) return false;
-        keybd_event(0x11, 0, 0, UIntPtr.Zero);
-        keybd_event(0x32, 0, 0, UIntPtr.Zero);
-        keybd_event(0x32, 0, 2, UIntPtr.Zero);
-        keybd_event(0x11, 0, 2, UIntPtr.Zero);
-        return true;
+        var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try
+        {
+            var area = ClientBounds(hwnd);
+            double scale = Dpi(hwnd) / 96.0;
+            var target = new Point
+            {
+                x = area.Left + (int)Math.Round(80 * scale),
+                y = area.Top + (int)Math.Round(162 * scale),
+            };
+            if (GetAncestor(WindowFromPoint(target), 2) != hwnd ||
+                !SetCursorPos(target.x, target.y)) return false;
+            mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+            return true;
+        }
+        finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }
 
     public static IntPtr Find(int pid)

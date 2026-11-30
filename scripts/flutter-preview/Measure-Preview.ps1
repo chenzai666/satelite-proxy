@@ -184,7 +184,7 @@ function Read-FlutterScenario([IntPtr]$Window, [string]$Scenario) {
     $heading = if ($Scenario -eq 'nodes') { '节点' } else { '概览' }
     $expected = "Satelite · Flutter · $heading · $($nodes.Count)"
     if ($Scenario -eq 'nodes' -and -not [PreviewWindow]::OpenNodes($Window)) {
-        throw 'Flutter 窗口未处于前台，无法发送节点页快捷键。'
+        throw '无法点击 Flutter 窗口的节点导航。'
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {

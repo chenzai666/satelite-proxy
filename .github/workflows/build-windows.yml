@@ -7,6 +7,10 @@ on:
         description: 构建 Flutter 预览并在同机测量内存
         type: boolean
         default: false
+      preview_build_run:
+        description: 可选的同源码 Flutter 预览构建任务编号
+        type: string
+        default: ''
   push:
     branches:
       - main
@@ -24,6 +28,8 @@ jobs:
   flutter-preview:
     if: github.ref_name == 'flutter-preview' && inputs.flutter_preview
     uses: ./.github/workflows/flutter-preview.yml
+    with:
+      reuse_preview_run: ${{ inputs.preview_build_run }}
 
   build:
     if: github.ref_name != 'flutter-preview'
