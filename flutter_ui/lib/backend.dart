@@ -1,0 +1,240 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+enum BackendFailure implements Exception {
+  unavailable, disconnected, timeout, reply, requestTooLarge,
+}
+
+Map<String, Object?> responseObject(Object? value) {
+  if (value is Map<String, Object?>) return value;
+  throw BackendFailure.reply;
+}
+
+final class PreviewBackend {
+  PreviewBackend._(this._process) {
+    // Drain both pipes. Stdout is exclusively JSON IPC, stderr is discarded.
+    unawaited(_process.stderr.drain<void>().catchError((Object _) {}));
+    _process.stdin.done.then<void>((_) {}, onError: (Object _) {
+      _disconnect(BackendFailure.disconnected);
+    });
+    _output = _process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(
+          _receive,
+          onError: (Object _) => _disconnect(BackendFailure.disconnected),
+          onDone: () => _disconnect(BackendFailure.disconnected),
+        );
+    unawaited(_process.exitCode.then((_) {
+      _disconnect(BackendFailure.disconnected);
+      return _output.cancel();
+    }));
+  }
+
+  static Future<PreviewBackend> open() async {
+    final override = Platform.environment['SATELITE_PREVIEW_BACKEND'];
+    final sibling = File(Platform.resolvedExecutable).parent.uri.resolve(
+      'satelite-proxy.exe',
+    );
+    final executable = override != null && override.isNotEmpty
+        ? File(override).absolute.path
+        : File.fromUri(sibling).path;
+    try {
+      final process = await Process.start(
+        executable,
+        const ['--flutter-backend'],
+        includeParentEnvironment: true,
+      );
+      return PreviewBackend._(process);
+    } on ProcessException {
+      throw BackendFailure.unavailable;
+    }
+  }
+
+  final Process _process;
+  static const _maxRequestBytes = 1024 * 1024;
+  final _pending = <int, Completer<Object?>>{};
+  final _disconnected = Completer<BackendFailure>();
+  late final StreamSubscription<String> _output;
+  Future<void>? _closing;
+  int _nextId = 0;
+
+  bool get connected => !_disconnected.isCompleted && _closing == null;
+  Future<BackendFailure> get disconnected => _disconnected.future;
+
+  Future<Object?> request(
+    String method, {
+    Map<String, Object?>? params,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (!connected) throw BackendFailure.disconnected;
+    final id = ++_nextId;
+    final message = jsonEncode({
+      'id': id,
+      'method': method,
+      if (params != null) 'params': params,
+    });
+    final bytes = utf8.encode('$message\n');
+    if (bytes.length > _maxRequestBytes) throw BackendFailure.requestTooLarge;
+    final reply = Completer<Object?>();
+    _pending[id] = reply;
+    try {
+      // Subscribe before writing so a synchronous pipe failure is observed.
+      final result = reply.future.timeout(
+        timeout,
+        onTimeout: () {
+          _disconnect(BackendFailure.timeout);
+          throw BackendFailure.timeout;
+        },
+      );
+      try {
+        _process.stdin.add(bytes);
+      } on Object {
+        _disconnect(BackendFailure.disconnected);
+      }
+      return await result;
+    } finally {
+      _pending.remove(id);
+    }
+  }
+
+  void _receive(String line) {
+    if (line.isEmpty || _disconnected.isCompleted) return;
+    try {
+      final message = responseObject(jsonDecode(line));
+      final id = message['id'];
+      if (id is! int) throw BackendFailure.reply;
+      final reply = _pending.remove(id);
+      if (reply == null) return;
+      if (message['error'] is String) {
+        // Backend error strings may contain user input or filesystem paths.
+        reply.completeError(BackendFailure.reply);
+      } else if (message.containsKey('result')) {
+        reply.complete(message['result']);
+      } else {
+        reply.completeError(BackendFailure.reply);
+      }
+    } on FormatException {
+      _disconnect(BackendFailure.disconnected);
+    } on BackendFailure {
+      _disconnect(BackendFailure.disconnected);
+    }
+  }
+
+  void _disconnect(BackendFailure failure) {
+    if (_disconnected.isCompleted) return;
+    _disconnected.complete(failure);
+    for (final reply in _pending.values) {
+      if (!reply.isCompleted) reply.completeError(failure);
+    }
+    _pending.clear();
+  }
+
+  Future<void> close() => _closing ??= _closeInput();
+
+  Future<void> _closeInput() async {
+    // An in-flight command will finish before the Rust process handles EOF.
+    // Do not enqueue shutdown behind work that is already in progress.
+    if (connected && _pending.isEmpty) {
+      try {
+        await request('shutdown', timeout: const Duration(seconds: 2));
+      } on BackendFailure {
+        // Older children may only support stdin EOF.
+      }
+    }
+    try {
+      await _process.stdin.close();
+    } on Object {
+      // A child that already exited may have closed the input pipe.
+    } finally {
+      _disconnect(BackendFailure.disconnected);
+    }
+  }
+
+  Future<void> waitForExit() async {
+    await _process.exitCode;
+  }
+}
+
+String? textField(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
+
+int? integerField(Object? value) => value is int && value >= 0 ? value : null;
+
+final class ProxyStatus {
+  ProxyStatus.fromJson(Map<String, Object?> json)
+    : running = json['running'] == true,
+      coreState = textField(json['core_state']),
+      coreType = textField(json['core_type']),
+      uploadSpeed = integerField(json['upload_speed']),
+      downloadSpeed = integerField(json['download_speed']),
+      uploadTotal = integerField(json['upload_total']),
+      downloadTotal = integerField(json['download_total']),
+      connections = integerField(json['connections']),
+      mixedPort = integerField(json['mixed_port']),
+      currentNodeId = textField(json['current_node_id']),
+      outboundMode = textField(json['outbound_mode']),
+      captureMode = textField(json['capture_mode']),
+      memoryBytes = integerField(json['core_memory_bytes']),
+      hasError = textField(json['error']) != null {
+    if (json['running'] is! bool) throw BackendFailure.reply;
+  }
+
+  final bool running;
+  final String? coreState;
+  final String? coreType;
+  final int? uploadSpeed;
+  final int? downloadSpeed;
+  final int? uploadTotal;
+  final int? downloadTotal;
+  final int? connections;
+  final int? mixedPort;
+  final String? currentNodeId;
+  final String? outboundMode;
+  final String? captureMode;
+  final int? memoryBytes;
+  final bool hasError;
+
+  bool get transitioning => coreState == 'starting' || coreState == 'stopping';
+  Object get routeKey => (running, coreType, currentNodeId, outboundMode, captureMode);
+}
+
+final class ProxyNode {
+  ProxyNode.fromJson(Map<String, Object?> json)
+    : id = textField(json['id']) ?? (throw BackendFailure.reply),
+      name = textField(json['name']) ?? '未命名节点',
+      protocol = textField(json['protocol']),
+      subscription = textField(json['subscription_name']),
+      latency = integerField(json['latency_ms']),
+      favorite = json['favorite'] == true;
+
+  final String id;
+  final String name;
+  final String? protocol;
+  final String? subscription;
+  final int? latency;
+  final bool favorite;
+}
+
+final class LatencyReading {
+  LatencyReading.fromJson(Map<String, Object?> json)
+    : milliseconds = integerField(json['latency_ms']),
+      isTcp = textField(json['method'])?.toLowerCase() == 'tcp',
+      hasError = textField(json['error']) != null;
+
+  final int? milliseconds;
+  final bool isTcp;
+  final bool hasError;
+}
+
+final class ExitInfo {
+  ExitInfo.fromJson(Map<String, Object?> json)
+    : ip = textField(json['ip']) ?? (throw BackendFailure.reply),
+      source = textField(json['source']),
+      country = textField(json['countryCode']);
+
+  final String ip;
+  final String? source;
+  final String? country;
+}

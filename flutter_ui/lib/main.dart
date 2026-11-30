@@ -1,0 +1,504 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'appearance.dart';
+import 'dashboard.dart';
+import 'nodes.dart';
+import 'preview_controller.dart';
+
+const windowTitle = 'Satelite · Flutter';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) {
+    await windowManager.ensureInitialized();
+    await windowManager.setTitle(windowTitle);
+  }
+  runApp(const SateliteApp());
+}
+
+class SateliteApp extends StatelessWidget {
+  const SateliteApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: windowTitle,
+    debugShowCheckedModeBanner: false,
+    locale: const Locale('zh', 'CN'),
+    supportedLocales: const [Locale('zh', 'CN')],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    theme: previewTheme(),
+    home: const _Shell(),
+  );
+}
+
+enum _Page {
+  dashboard('概览', Icons.dashboard_outlined, Icons.dashboard_rounded, 'Ctrl+1'),
+  nodes('节点', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2');
+
+  const _Page(this.label, this.outline, this.filled, this.shortcut);
+
+  final String label;
+  final IconData outline;
+  final IconData filled;
+  final String shortcut;
+}
+
+class _Shell extends StatefulWidget {
+  const _Shell();
+
+  @override
+  State<_Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<_Shell> {
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: '节点搜索');
+  final _storage = PageStorageBucket();
+  late final PreviewController _preview;
+  late final AppLifecycleListener _lifecycle;
+  _Page _page = _Page.dashboard;
+  bool _favorites = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _preview = PreviewController(_showNotice);
+    _lifecycle = AppLifecycleListener(
+      onStateChange: _updateVisibility,
+      onExitRequested: () async {
+        await _preview.close();
+        return AppExitResponse.exit;
+      },
+    );
+    _updateVisibility(WidgetsBinding.instance.lifecycleState);
+    unawaited(_preview.connect());
+  }
+
+  void _updateVisibility(AppLifecycleState? state) {
+    _preview.setVisible(
+      state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
+    );
+  }
+
+  void _showNotice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _navigate(_Page page) {
+    if (_page == page) return;
+    _searchFocus.unfocus();
+    setState(() => _page = page);
+  }
+
+  void _focusSearch() {
+    _navigate(_Page.nodes);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _page == _Page.nodes) _searchFocus.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _preview.dispose();
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true):
+            () => _navigate(_Page.dashboard),
+        const SingleActivator(LogicalKeyboardKey.digit2, control: true):
+            () => _navigate(_Page.nodes),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: ListenableBuilder(
+            listenable: _preview,
+            builder: (context, _) => LayoutBuilder(builder: (context, constraints) {
+              final bottomNav = constraints.maxWidth < 560;
+              final compact = constraints.maxWidth < 860 ||
+                  MediaQuery.textScalerOf(context).scale(1) > 1.25;
+              final motion = MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160);
+              final content = _buildContent(compact, motion);
+              if (bottomNav) {
+                return Column(
+                  children: [
+                    Expanded(child: content),
+                    _Navigation(
+                      page: _page,
+                      onSelect: _navigate,
+                      motion: motion,
+                      horizontal: true,
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  _Sidebar(
+                    compact: compact,
+                    page: _page,
+                    onSelect: _navigate,
+                    motion: motion,
+                    controller: _preview,
+                  ),
+                  Expanded(child: content),
+                ],
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContent(bool compact, Duration motion) {
+    final page = switch (_page) {
+      _Page.dashboard => DashboardPage(
+        controller: _preview,
+        openNodes: () => _navigate(_Page.nodes),
+      ),
+      _Page.nodes => NodesPage(
+        controller: _preview,
+        search: _search,
+        searchFocus: _searchFocus,
+        favoritesOnly: _favorites,
+        onFavoritesChanged: (value) => setState(() => _favorites = value),
+      ),
+    };
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1440),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            compact ? 16 : 28, compact ? 17 : 24, compact ? 16 : 28, 0,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      _page.label,
+                      style: const TextStyle(
+                        fontSize: 29,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (_page == _Page.nodes)
+                    Tooltip(
+                      message: _preview.status.value?.running == true
+                          ? '请先停止代理，再导入节点'
+                          : '从文本导入节点',
+                      child: FilledButton.tonalIcon(
+                        onPressed: _preview.canImport
+                            ? () => showImportDialog(context, _preview)
+                            : null,
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('导入节点'),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (_preview.connectionError case final message?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Panel(
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline, color: rose, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(message)),
+                        TextButton(
+                          onPressed: _preview.connecting ? null : _preview.connect,
+                          child: const Text('重试'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: PageStorage(
+                  bucket: _storage,
+                  child: TweenAnimationBuilder<double>(
+                    key: ValueKey(_page),
+                    tween: Tween(begin: motion == Duration.zero ? 1.0 : 0.0, end: 1.0),
+                    duration: motion,
+                    curve: Curves.easeOutCubic,
+                    builder: (context, progress, child) => Transform.translate(
+                      offset: Offset(0, (1 - progress) * 5),
+                      child: Opacity(opacity: progress, child: child),
+                    ),
+                    child: page,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Sidebar extends StatelessWidget {
+  const _Sidebar({
+    required this.compact,
+    required this.page,
+    required this.onSelect,
+    required this.motion,
+    required this.controller,
+  });
+
+  final bool compact;
+  final _Page page;
+  final ValueChanged<_Page> onSelect;
+  final Duration motion;
+  final PreviewController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = controller.ready;
+    final label = connected
+        ? '后端已连接'
+        : controller.connectionError != null ? '后端未连接' : '正在连接后端';
+    return Container(
+      width: compact ? 72 : 213,
+      decoration: const BoxDecoration(
+        color: sidebar,
+        border: Border(right: BorderSide(color: border)),
+      ),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 23),
+          Padding(
+            padding: EdgeInsets.only(left: compact ? 0 : 8),
+            child: Row(
+              mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+              children: [
+                const _BrandMark(),
+                if (!compact) ...[
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Satelite',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 25),
+          _Navigation(page: page, onSelect: onSelect, motion: motion, compact: compact),
+          const Spacer(),
+          const Divider(color: border),
+          Padding(
+            padding: EdgeInsets.fromLTRB(compact ? 0 : 8, 8, 0, 14),
+            child: Tooltip(
+              message: label,
+              child: Row(
+                mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+                children: [
+                  Icon(
+                    connected ? Icons.link_rounded : Icons.link_off_rounded,
+                    size: 18,
+                    color: connected ? mint : muted,
+                    semanticLabel: compact ? label : null,
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(width: 9),
+                    Flexible(child: Text(label, style: const TextStyle(color: muted))),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BrandMark extends StatelessWidget {
+  const _BrandMark();
+
+  @override
+  Widget build(BuildContext context) => const DecoratedBox(
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [mint, Color(0xFF8EB8FA)],
+      ),
+    ),
+    child: SizedBox.square(
+      dimension: 37,
+      child: Icon(Icons.satellite_alt_rounded, color: Color(0xFF142432), size: 23),
+    ),
+  );
+}
+
+class _Navigation extends StatelessWidget {
+  const _Navigation({
+    required this.page,
+    required this.onSelect,
+    required this.motion,
+    this.compact = false,
+    this.horizontal = false,
+  });
+
+  final _Page page;
+  final ValueChanged<_Page> onSelect;
+  final Duration motion;
+  final bool compact;
+  final bool horizontal;
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = [
+      for (final item in _Page.values)
+        _NavButton(
+          item: item,
+          selected: page == item,
+          compact: compact,
+          centered: horizontal,
+          onPressed: () => onSelect(item),
+        ),
+    ];
+    final slider = AnimatedAlign(
+      alignment: horizontal
+          ? (page == _Page.dashboard ? Alignment.centerLeft : Alignment.centerRight)
+          : (page == _Page.dashboard ? Alignment.topCenter : Alignment.bottomCenter),
+      duration: motion,
+      curve: Curves.easeOutCubic,
+      child: FractionallySizedBox(
+        widthFactor: horizontal ? 0.5 : 1,
+        child: Container(
+          height: horizontal ? 49 : 48,
+          decoration: BoxDecoration(
+            color: const Color(0xFF243640),
+            border: Border.all(color: const Color(0xFF35564F)),
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      ),
+    );
+    return Container(
+      color: horizontal ? sidebar : null,
+      padding: horizontal ? const EdgeInsets.all(6) : EdgeInsets.zero,
+      child: Stack(
+        children: [
+          Positioned.fill(child: IgnorePointer(child: slider)),
+          if (horizontal)
+            Row(children: [for (final button in entries) Expanded(child: button)])
+          else
+            Column(children: [entries[0], const SizedBox(height: 6), entries[1]]),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavButton extends StatelessWidget {
+  const _NavButton({
+    required this.item,
+    required this.selected,
+    required this.compact,
+    required this.centered,
+    required this.onPressed,
+  });
+
+  final _Page item;
+  final bool selected;
+  final bool compact;
+  final bool centered;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? mint : muted;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: item.label,
+      onTap: onPressed,
+      child: Tooltip(
+        excludeFromSemantics: true,
+        message: '${item.label} (${item.shortcut})',
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onPressed,
+            excludeFromSemantics: true,
+            borderRadius: BorderRadius.circular(12),
+            focusColor: mint.withValues(alpha: 0.18),
+            hoverColor: ink.withValues(alpha: 0.055),
+            child: SizedBox(
+              height: centered ? 49 : 48,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 12),
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisAlignment: compact || centered
+                        ? MainAxisAlignment.center : MainAxisAlignment.start,
+                    children: [
+                      Icon(selected ? item.filled : item.outline, color: color, size: 22),
+                      if (!compact) ...[
+                        const SizedBox(width: 11),
+                        Flexible(
+                          child: Text(
+                            item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: color,
+                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
