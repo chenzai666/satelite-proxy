@@ -61,6 +61,12 @@ jobs:
           jq -e '.overview.status == "page_verified" and .nodes.status == "page_verified"' comparison.json >/dev/null
           cat comparison.md
           cat comparison.md >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            printf '::notice title=Flutter memory benchmark::%s\n' "${line//%/%25}"
+          done < <(jq -c 'to_entries[] | {
+            page:.key, samples:.value.sample_count_per_app, geometry:.value.window_geometry,
+            legacy:.value.metrics.legacy.all, flutter:.value.metrics.flutter.all,
+            delta:.value.full_tree_delta}' comparison.json)
           jq '{fixture_node_count,imported,exit_code}' backend-smoke.json
           jq '[.[] | {app,scenario,round,confirmed:.uia.confirmed,screenshot}]' window-checks.json
           jq '{os,runner_image,webview2_version,rounds,sample_count_per_trial,core_running,test_traffic}' environment.json
