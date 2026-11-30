@@ -209,9 +209,9 @@ class _CaptureControl extends StatelessWidget {
           ],
         ),
         if (switching)
-          const Semantics(
+          Semantics(
             liveRegion: true,
-            child: Text('正在切换接管模式', style: TextStyle(color: muted)),
+            child: const Text('正在切换接管模式', style: TextStyle(color: muted)),
           ),
       ],
     );

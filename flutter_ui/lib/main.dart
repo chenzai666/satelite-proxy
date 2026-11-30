@@ -294,11 +294,11 @@ class _ShellState extends State<_Shell> {
                   ),
                 ),
               if (_preview.exiting)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 12),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text('正在等待后端完成退出清理…'),
+                    child: const Text('正在等待后端完成退出清理…'),
                   ),
                 ),
               Expanded(
