@@ -11,6 +11,10 @@ on:
         description: 可选的同源码 Flutter 预览构建任务编号
         type: string
         default: ''
+      preview_report_run:
+        description: 在日志中查看已完成的 Flutter 内存报告
+        type: string
+        default: ''
   push:
     branches:
       - main
@@ -26,10 +30,41 @@ concurrency:
 
 jobs:
   flutter-preview:
-    if: github.ref_name == 'flutter-preview' && inputs.flutter_preview
+    if: github.ref_name == 'flutter-preview' && inputs.flutter_preview && inputs.preview_report_run == ''
     uses: ./.github/workflows/flutter-preview.yml
     with:
       reuse_preview_run: ${{ inputs.preview_build_run }}
+
+  flutter-report:
+    if: github.ref_name == 'flutter-preview' && inputs.preview_report_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPORT_RUN: ${{ inputs.preview_report_run }}
+    steps:
+      - name: 显示已完成的内存报告
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REPORT_RUN" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REPORT_RUN")
+          echo "$run" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "flutter-preview"
+            and .conclusion == "success" and (.head_sha | test("^[0-9a-f]{40}$"))' >/dev/null
+          sha=$(echo "$run" | jq -r .head_sha)
+          gh run download "$REPORT_RUN" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/report" \
+            --name "satelite-flutter-memory-$sha"
+          cd "$RUNNER_TEMP/report"
+          jq -e '.overview.status == "page_verified" and .nodes.status == "page_verified"' comparison.json >/dev/null
+          cat comparison.md
+          cat comparison.md >> "$GITHUB_STEP_SUMMARY"
+          jq '{fixture_node_count,imported,exit_code}' backend-smoke.json
+          jq '[.[] | {app,scenario,round,confirmed:.uia.confirmed,screenshot}]' window-checks.json
+          jq '{os,runner_image,webview2_version,rounds,sample_count_per_trial,core_running,test_traffic}' environment.json
+          jq '{source_commit,flutter_exe}' build.json
 
   build:
     if: github.ref_name != 'flutter-preview'
