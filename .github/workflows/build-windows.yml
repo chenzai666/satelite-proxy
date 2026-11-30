@@ -2,6 +2,11 @@ name: Windows 构建
 
 on:
   workflow_dispatch:
+    inputs:
+      flutter_preview:
+        description: 构建 Flutter 预览并在同机测量内存
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -16,7 +21,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  flutter-preview:
+    if: github.ref_name == 'flutter-preview' && inputs.flutter_preview
+    uses: ./.github/workflows/flutter-preview.yml
+
   build:
+    if: github.ref_name != 'flutter-preview'
     name: 构建 Windows 安装包
     runs-on: windows-latest
     timeout-minutes: 60

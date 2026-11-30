@@ -1,6 +1,7 @@
 name: Windows Flutter 预览与内存实测
 
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       debug_backend:
