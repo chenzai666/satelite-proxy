@@ -10,15 +10,6 @@ on:
   push:
     branches:
       - flutter-preview
-      - 'flutter-preview/**'
-    paths:
-      - '.github/workflows/flutter-preview.yml'
-      - 'scripts/flutter-preview/**'
-      - 'flutter_ui/**'
-      - 'src-tauri/**'
-      - 'src/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
 
 permissions:
   contents: read
@@ -36,11 +27,15 @@ jobs:
       run:
         shell: pwsh
     env:
-      PREVIEW_WORK: ${{ runner.temp }}\satelite-flutter-preview
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
 
     steps:
+      - name: 设置独立的 runner 临时目录
+        run: |
+          $previewWork = Join-Path $env:RUNNER_TEMP 'satelite-flutter-preview'
+          "PREVIEW_WORK=$previewWork" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+
       - name: 检出预览分支
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
