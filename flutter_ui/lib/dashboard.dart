@@ -29,7 +29,7 @@ class DashboardPage extends StatelessWidget {
           final traffic = _TrafficPanel(status: status, samples: controller.traffic);
           final runtime = _RuntimePanel(status: status);
           const gap = SizedBox(height: 16);
-          final wide = constraints.maxWidth >= 790 &&
+          final wide = constraints.maxWidth >= 680 &&
               MediaQuery.textScalerOf(context).scale(1) <= 1.25;
           return ListView(
             key: const PageStorageKey('dashboard'),

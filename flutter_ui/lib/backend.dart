@@ -90,6 +90,7 @@ final class PreviewBackend {
       );
       try {
         _process.stdin.add(bytes);
+        await _process.stdin.flush();
       } on Object {
         _disconnect(BackendFailure.disconnected);
       }

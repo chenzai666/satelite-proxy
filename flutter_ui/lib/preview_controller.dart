@@ -17,7 +17,6 @@ final class PreviewController extends ChangeNotifier {
   Timer? _nextPoll;
   bool _visible = false;
   bool _closed = false;
-  bool _requestedInitialNodes = false;
 
   String? operation;
   String? testingNode;
@@ -78,13 +77,22 @@ final class PreviewController extends ChangeNotifier {
       connectionError = null;
       nodes = null;
       nodesError = null;
-      _requestedInitialNodes = false;
       _readings.clear();
       unawaited(backend.disconnected.then((failure) {
         if (_closed || !identical(_backend, backend)) return;
         _forgetStatus(failure);
         unawaited(backend.close());
       }));
+      // A desktop engine can report no lifecycle state before its window gets
+      // focus. The first snapshot must work independently of the poll timer.
+      await _readStatus(backend);
+      if (!_closed && ready && identical(backend, _backend)) {
+        try {
+          await _loadNodes(backend);
+        } on BackendFailure {
+          if (!_closed) nodesError = '无法读取节点，请重试。';
+        }
+      }
     } on TimeoutException {
       connectionError = '后端正在退出，请稍后重试。';
     } on BackendFailure {
@@ -124,10 +132,6 @@ final class PreviewController extends ChangeNotifier {
     _statusFlight = flight;
     unawaited(flight.whenComplete(() {
       _statusFlight = null;
-      if (!_closed && _visible && ready && !_requestedInitialNodes) {
-        _requestedInitialNodes = true;
-        unawaited(refreshNodes());
-      }
       _schedule();
     }));
   }

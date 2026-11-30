@@ -178,6 +178,25 @@ function Read-Scenario([IntPtr]$Window, [string]$Scenario) {
     }
 }
 
+function Read-FlutterScenario([IntPtr]$Window, [string]$Scenario) {
+    # Windows UIA can expose only a generic FLUTTERVIEW. The app's native
+    # title includes the selected page and real node count after IPC loads.
+    $heading = if ($Scenario -eq 'nodes') { '节点' } else { '概览' }
+    $expected = "Satelite · Flutter · $heading · $($nodes.Count)"
+    if ($Scenario -eq 'nodes' -and -not [PreviewWindow]::OpenNodes($Window)) {
+        throw 'Flutter 窗口未处于前台，无法发送节点页快捷键。'
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $title = [PreviewWindow]::Title($Window)
+        if ($title -ceq $expected) {
+            return [pscustomobject]@{ confirmed = $true; method = 'native_title'; title = $title }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt 15)
+    [pscustomobject]@{ confirmed = $false; method = 'native_title'; title = $title; expected = $expected }
+}
+
 function Save-Client([IntPtr]$Window, [string]$Path) {
     try {
         Add-Type -AssemblyName System.Drawing.Common
@@ -218,12 +237,25 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
             Start-Sleep -Milliseconds 600
         } while ($clock.Elapsed.TotalSeconds -lt 60)
         if ($clock.Elapsed.TotalSeconds -ge 60) { throw "$App 缺少可见、响应的窗口或所需子进程。" }
-        if (-not [PreviewWindow]::Resize($window, 960, 720)) { throw "$App 无法调整客户区。" }
+        $dpi = [PreviewWindow]::Dpi($window)
+        if ($dpi -lt 96) { throw "$App 无法读取窗口 DPI。" }
+        $targetWidth = [int][Math]::Round(960 * $dpi / 96)
+        $targetHeight = [int][Math]::Round(720 * $dpi / 96)
+        if (-not [PreviewWindow]::Resize($window, $targetWidth, $targetHeight)) {
+            throw "$App 无法调整客户区。"
+        }
         foreach ($scenario in @('overview','nodes')) {
-            $uia = Read-Scenario $window $scenario
+            $null = [PreviewWindow]::SetForegroundWindow($window)
+            Start-Sleep -Milliseconds 350
+            if ([PreviewWindow]::GetForegroundWindow() -ne $window) { throw "$App 窗口无法置前。" }
+            $uia = if ($App -eq 'flutter') {
+                Read-FlutterScenario $window $scenario
+            } else {
+                Read-Scenario $window $scenario
+            }
             $check = [ordered]@{ app = $App; round = $Round; scenario = $scenario; uia = $uia; screenshot = $null }
             $checks.Add($check)
-            if ($scenario -eq 'nodes' -and -not $uia.confirmed) { continue }
+            if (-not $uia.confirmed) { throw "$App $scenario 页面确认失败。" }
             Start-Sleep -Seconds 15
             foreach ($index in 1..5) {
                 $rows = @()
@@ -232,17 +264,18 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
                     if ($rows.Count -gt 0) { break }
                     Start-Sleep -Milliseconds 350
                 }
-                if ($rows.Count -eq 0 -or [PreviewWindow]::Find($job.RootId) -ne $window) {
+                if ($rows.Count -eq 0 -or [PreviewWindow]::Find($job.RootId) -ne $window -or
+                    [PreviewWindow]::GetForegroundWindow() -ne $window) {
                     throw "$App 采样时窗口或进程树不稳定。"
                 }
                 $area = [PreviewWindow]::ClientBounds($window)
-                if ($area.Width -ne 960 -or $area.Height -ne 720) {
-                    throw "$App 客户区为 $($area.Width)×$($area.Height)，期望 960×720。"
+                if ($area.Width -ne $targetWidth -or $area.Height -ne $targetHeight) {
+                    throw "$App 客户区为 $($area.Width)×$($area.Height)，期望 ${targetWidth}×${targetHeight}。"
                 }
                 $samples.Add([ordered]@{
                     app = $App; scenario = $scenario; round = $Round; index = $index
                     sampled_utc = [DateTime]::UtcNow.ToString('o'); hwnd = ('0x{0:X}' -f $window.ToInt64())
-                    client_width = $area.Width; client_height = $area.Height; processes = $rows
+                    client_width = $area.Width; client_height = $area.Height; dpi = $dpi; processes = $rows
                 })
                 if ($index -lt 5) { Start-Sleep -Seconds 2 }
             }

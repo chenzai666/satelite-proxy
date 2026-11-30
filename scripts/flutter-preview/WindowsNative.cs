@@ -181,6 +181,31 @@ public static class PreviewWindow
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    public static string Title(IntPtr hwnd)
+    {
+        var text = new StringBuilder(256);
+        GetWindowText(hwnd, text, text.Capacity);
+        return text.ToString();
+    }
+
+    public static int Dpi(IntPtr hwnd) => checked((int)GetDpiForWindow(hwnd));
+
+    // Use the same Ctrl+2 shortcut as a user. Never send input unless this
+    // test's window is foreground in the isolated runner desktop.
+    public static bool OpenNodes(IntPtr hwnd)
+    {
+        if (GetForegroundWindow() != hwnd) return false;
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        keybd_event(0x32, 0, 0, UIntPtr.Zero);
+        keybd_event(0x32, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+        return true;
+    }
 
     public static IntPtr Find(int pid)
     {
@@ -227,8 +252,8 @@ public static class PreviewWindow
         {
             Rect client, outer;
             if (!GetClientRect(hwnd, out client) || !GetWindowRect(hwnd, out outer)) return false;
-            return SetWindowPos(hwnd, IntPtr.Zero, 2, 2, width + outer.Width - client.Width,
-                height + outer.Height - client.Height, 0x0004);
+            return SetWindowPos(hwnd, new IntPtr(-1), 2, 2,
+                width + outer.Width - client.Width, height + outer.Height - client.Height, 0);
         }
         finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }

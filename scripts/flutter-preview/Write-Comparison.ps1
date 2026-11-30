@@ -47,22 +47,15 @@ foreach ($scenario in @('overview','nodes')) {
     $verified = $scenarioChecks.Count -eq $expectedChecks -and
         @($scenarioChecks | Where-Object { -not $_.uia.confirmed }).Count -eq 0
     $lines.Add('')
-    if ($scenario -eq 'nodes' -and -not $verified) {
-        $lines.Add('### 节点页')
-        $lines.Add('')
-        $lines.Add('节点页未在两端所有轮次通过 UI Automation 导航及合成节点校验。以下比较仅覆盖离线启动待机。单侧原始采样保存在 samples.json。')
-        $report[$scenario] = @{ status = 'unavailable'; reason = 'paired UIA navigation or fixture verification unavailable' }
-        continue
-    }
-    $title = if ($scenario -eq 'nodes') { '节点页待机' } elseif ($verified) { '概览页待机' } else {
-        '启动窗口待机'
+    if (-not $verified) { throw "$scenario 未完成两端页面确认。" }
+    $geometry = @($samples | Where-Object scenario -EQ $scenario |
+        ForEach-Object { "$($_.client_width)x$($_.client_height)@$($_.dpi)" } | Sort-Object -Unique)
+    if ($geometry.Count -ne 1) { throw "$scenario 的窗口尺寸或 DPI 不一致。" }
+    $title = if ($scenario -eq 'nodes') { '节点页待机' } else {
+        '概览页待机'
     }
     $lines.Add("### $title")
     $lines.Add('')
-    if ($scenario -eq 'overview' -and -not $verified) {
-        $lines.Add('两端均通过可见、响应的 HWND 和对应进程树检查。当前可比状态为启动窗口待机，概览内容未在所有轮次通过 UI Automation 校验。')
-        $lines.Add('')
-    }
     $lines.Add('| 应用 | 进程范围 | Private Bytes | Working Set |')
     $lines.Add('| --- | --- | ---: | ---: |')
     $metrics = [ordered]@{}
@@ -93,7 +86,7 @@ foreach ($scenario in @('overview','nodes')) {
     $lines.Add(('完整应用树中位数变化（预览相对 v1.0.46）为 Private Bytes {0:+0.0;-0.0;0}% 与 Working Set {1:+0.0;-0.0;0}%。' -f
         $deltas.private_bytes.percent, $deltas.working_set_bytes.percent))
     $report[$scenario] = @{
-        status = if ($verified) { 'page_verified' } else { 'visible_startup_idle' }
+        status = 'page_verified'; window_geometry = $geometry[0]
         sample_count_per_app = $expected; metrics = $metrics; full_tree_delta = $deltas
     }
 }

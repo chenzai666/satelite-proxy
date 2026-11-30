@@ -65,11 +65,13 @@ class _ShellState extends State<_Shell> {
   late final AppLifecycleListener _lifecycle;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
+  String? _nativeTitle;
 
   @override
   void initState() {
     super.initState();
     _preview = PreviewController(_showNotice);
+    _preview.addListener(_syncWindowTitle);
     _lifecycle = AppLifecycleListener(
       onStateChange: _updateVisibility,
       onExitRequested: () async {
@@ -83,8 +85,22 @@ class _ShellState extends State<_Shell> {
 
   void _updateVisibility(AppLifecycleState? state) {
     _preview.setVisible(
-      state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
+      state == null ||
+          state == AppLifecycleState.detached ||
+          state == AppLifecycleState.resumed ||
+          state == AppLifecycleState.inactive,
     );
+  }
+
+  void _syncWindowTitle() {
+    if (!Platform.isWindows) return;
+    final count = _preview.nodes?.length;
+    final title = _preview.ready && count != null
+        ? '$windowTitle · ${_page.label} · $count'
+        : windowTitle;
+    if (_nativeTitle == title) return;
+    _nativeTitle = title;
+    unawaited(windowManager.setTitle(title));
   }
 
   void _showNotice(String message) {
@@ -98,6 +114,7 @@ class _ShellState extends State<_Shell> {
     if (_page == page) return;
     _searchFocus.unfocus();
     setState(() => _page = page);
+    _syncWindowTitle();
   }
 
   void _focusSearch() {
@@ -110,6 +127,7 @@ class _ShellState extends State<_Shell> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _preview.removeListener(_syncWindowTitle);
     _preview.dispose();
     _search.dispose();
     _searchFocus.dispose();
