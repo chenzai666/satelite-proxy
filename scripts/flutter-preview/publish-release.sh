@@ -11,7 +11,7 @@ jq -e --arg repo "$GITHUB_REPOSITORY" '
   .status == "completed" and .conclusion == "success" and
   (.path == ".github/workflows/flutter-preview.yml" or .path == ".github/workflows/build-windows.yml") and
   (.head_sha | test("^[0-9a-f]{40}$"))' <<< "$run" >/dev/null
-sha="$(jq -r .head_sha <<< "$run")"
+test_sha="$(jq -r .head_sha <<< "$run")"
 jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN/jobs")"
 jq -e '
   any(.jobs[]; .conclusion == "success" and
@@ -20,13 +20,18 @@ jq -e '
 ' <<< "$jobs" >/dev/null
 
 gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
-  --name "satelite-flutter-windows-x64-$sha" --dir "$stage/package"
+  --name "satelite-flutter-windows-x64-$test_sha" --dir "$stage/package"
 gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
-  --name "satelite-flutter-memory-$sha" --dir "$stage/report"
+  --name "satelite-flutter-memory-$test_sha" --dir "$stage/report"
 
 cd "$stage"
 cmp package/build.json report/build.json
-jq -e --arg sha "$sha" '.source_commit == $sha and .flutter_exe == "satelite_flutter.exe"' package/build.json >/dev/null
+sha="$(jq -er 'select(.flutter_exe == "satelite_flutter.exe") | .source_commit | select(test("^[0-9a-f]{40}$"))' package/build.json)"
+if [[ "$sha" != "$test_sha" ]]; then
+  git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
+  git -C "$GITHUB_WORKSPACE" diff --exit-code "$sha" "$test_sha" -- flutter_ui src-tauri src index.html \
+    package.json pnpm-lock.yaml vite.config.ts
+fi
 jq -e '.core_running == true and .test_traffic == true and .tray_hide_verified == true and .windows_proxy_unchanged == true' \
   report/environment.json >/dev/null
 jq -e 'all(.overview, .nodes; .status == "page_verified" and .traffic.verified == true)' \
@@ -59,6 +64,9 @@ Windows CI 已检查关闭窗口后内核继续转发、系统代理写入与恢
 EOF
   cat report/comparison.md
   printf '\n构建提交 `%s`。验证任务 https://github.com/%s/actions/runs/%s 。\n' "$sha" "$GITHUB_REPOSITORY" "$RELEASE_RUN"
+  if [[ "$sha" != "$test_sha" ]]; then
+    printf '验证提交 `%s` 复用相同客户端源码的构建产物。\n' "$test_sha"
+  fi
 } > release-notes.md
 
 if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

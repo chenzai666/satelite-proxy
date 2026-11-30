@@ -117,11 +117,12 @@ function Test-Backend {
     } finally { Close-Captured $process }
 }
 
-function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
+function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe, [hashtable]$Diagnostic = @{}) {
     $ids = @($Job.ProcessIds())
     if ($Job.RootId -notin $ids) { throw "$App 主进程提前退出，PID $($Job.RootId)。" }
     $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join ' OR '
     $processes = @(Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 5)
+    $Diagnostic.snapshot = 'job process list changed during CIM query'
     if ($processes.Count -ne $ids.Count) { return }
     $cores = @($processes | Where-Object { $_.Name -in @('sing-box.exe','mihomo.exe','xray.exe') })
     if (-not $CoreExe -and $cores.Count) {
@@ -133,10 +134,12 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
         $_.CommandLine -match '(?:^|\s)"?--flutter-backend"?(?:\s|$)'
     })
     if ($App -eq 'legacy') {
+        $Diagnostic.snapshot = 'WebView2 renderer absent'
         if (@($webview | Where-Object CommandLine -Match '--type=renderer').Count -eq 0) { return }
         if (@($webview | Where-Object ExecutablePath -NE $webviewExe).Count) { throw 'WebView2 路径与防火墙规则不符。' }
     } else {
         if ($webview.Count) { throw 'Flutter 预览启动了 WebView2。' }
+        $Diagnostic.snapshot = 'Rust backend absent or ambiguous'
         if ($backendChild.Count -ne 1) { return }
     }
     $coreProcess = $null
@@ -144,6 +147,7 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
         $parentId = if ($App -eq 'flutter') { $backendChild[0].ProcessId } else { $Job.RootId }
         if (@($cores | Where-Object { $_.Name -ne 'sing-box.exe' -or $_.ExecutablePath -ne $CoreExe -or
             $_.ParentProcessId -ne $parentId }).Count) { throw "$App 启动了未预期的代理内核。" }
+        $Diagnostic.snapshot = "expected one sing-box run process, found $($cores.Count)"
         if ($cores.Count -ne 1 -or $cores[0].CommandLine -notmatch '(?:^|\s)"?run"?\s+"?-c"?(?:\s|$)') { return }
         $coreProcess = $cores[0]
     }
@@ -165,6 +169,7 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
             if ($App -eq 'legacy' -and $ancestor.Name -eq 'msedgewebview2.exe') { $branch = 'webview2'; break }
             $parent = $byId[[int]$ancestor.ParentProcessId]
             if (-not $parent -or $parent.CreationDate -gt $ancestor.CreationDate) {
+                $Diagnostic.snapshot = "parent of $($ancestor.Name) disappeared"
                 if ($App -eq 'flutter') { return }
                 break
             }
@@ -173,18 +178,26 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
         try {
             $live = [Diagnostics.Process]::GetProcessById($id)
             try {
+                $Diagnostic.snapshot = "$($p.Name) PID $id creation timestamp changed"
                 if ([math]::Abs(($live.StartTime - $p.CreationDate).TotalMilliseconds) -gt 5) { return }
                 $private = $live.PrivateMemorySize64
                 $working = $live.WorkingSet64
             } finally { $live.Dispose() }
-        } catch [ArgumentException], [InvalidOperationException] { return }
+        } catch [ArgumentException], [InvalidOperationException] {
+            $Diagnostic.snapshot = "$($p.Name) PID $id exited during sampling"
+            return
+        }
         [pscustomobject]@{
             pid = $id; parent_pid = [int]$p.ParentProcessId; name = $p.Name; branch = $branch
             started_utc = $p.CreationDate.ToUniversalTime().ToString('o')
             private_bytes = $private; working_set_bytes = $working
         }
     }
-    if (@(Compare-Object $ids @($Job.ProcessIds())).Count -eq 0) { $rows }
+    $Diagnostic.snapshot = 'job process list changed after memory query'
+    if (@(Compare-Object $ids @($Job.ProcessIds())).Count -eq 0) {
+        $Diagnostic.snapshot = 'complete'
+        $rows
+    }
 }
 
 function Assert-ProxyUnchanged {
@@ -216,18 +229,30 @@ function Get-ActiveCore([PreviewJob]$Job, [string]$App, [string]$DataRoot, [stri
     $configPath = "$DataRoot/config/active.json"
     $listeners = @()
     $ports = @()
-    $runningCore = $null
+    $runningCore = @()
     do {
-        $runningCore = @(Get-Snapshot $Job $App $CoreExe | Where-Object branch -EQ 'sing-box')
+        $owned = @($Job.ProcessIds())
+        $runningCore = @(Get-CimInstance Win32_Process -Filter "Name = 'sing-box.exe'" -OperationTimeoutSec 5 |
+            Where-Object {
+                $_.ProcessId -in $owned -and $_.ExecutablePath -eq $CoreExe -and
+                $_.CommandLine -match '(?:^|\s)"?run"?\s+"?-c"?(?:\s|$)'
+            })
         if ($runningCore.Count -eq 1 -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -eq $runningCore[0].pid)
+            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -eq $runningCore[0].ProcessId)
             $ports = @($listeners | ForEach-Object LocalPort)
             if ($mixedPort -in $ports -and $apiPort -in $ports) { break }
         }
         Start-Sleep -Milliseconds 300
     } while ($deadline.Elapsed.TotalSeconds -lt 45)
     if ($runningCore.Count -ne 1 -or $mixedPort -notin $ports -or $apiPort -notin $ports) {
-        throw "$App 的 sing-box 未在作业内启动混合端口与 Clash API。"
+        $observed = @(Get-CimInstance Win32_Process -Filter "Name = 'sing-box.exe'" -OperationTimeoutSec 5 |
+            ForEach-Object { "$($_.ProcessId):$($_.ParentProcessId):$($_.ExecutablePath)" }) -join ', '
+        throw "$App 的 sing-box 未确认就绪。作业 PID：$($owned -join ',')，内核 PID/父 PID/路径：$observed，配置存在：$(Test-Path -LiteralPath $configPath)，端口：$($ports -join ',')。"
+    }
+    $diagnostic = @{}
+    $core = @(Get-Snapshot $Job $App $CoreExe $diagnostic | Where-Object branch -EQ 'sing-box')
+    if ($core.Count -ne 1 -or $core[0].pid -ne $runningCore[0].ProcessId) {
+        throw "$App 的内核已监听，但进程树不稳定：$($diagnostic.snapshot)。"
     }
     if (@($listeners | Where-Object LocalAddress -NE '127.0.0.1').Count) {
         throw "$App 的 sing-box 出现非回环 TCP 监听。"
@@ -252,10 +277,10 @@ function Get-ActiveCore([PreviewJob]$Job, [string]$App, [string]$DataRoot, [stri
     if ($selector.now -cne $node[0].tag) { throw "$App 的 sing-box 未选中回环 SOCKS5 节点。" }
     $null = Get-CoreApi 'connections' $controller.secret
     [pscustomobject]@{
-        pid = $runningCore[0].pid; started_utc = $runningCore[0].started_utc; secret = $controller.secret
+        pid = $core[0].pid; started_utc = $core[0].started_utc; secret = $controller.secret
         evidence = [ordered]@{
-            pid = $runningCore[0].pid; parent_pid = $runningCore[0].parent_pid
-            started_utc = $runningCore[0].started_utc; sha256 = $build.baseline.core_sha256
+            pid = $core[0].pid; parent_pid = $core[0].parent_pid
+            started_utc = $core[0].started_utc; sha256 = $build.baseline.core_sha256
             capture_mode = 'off'; outbound_tag = $selector.now; clash_version = $version
             listeners = @($listeners | Sort-Object LocalPort | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
         }
@@ -389,12 +414,13 @@ function Measure-Page([string]$App, [int]$Round, [string]$Scenario, [IntPtr]$Win
             if ($waitMs -gt 0) { Start-Sleep -Milliseconds $waitMs }
             $rows = @()
             $evidence = $null
+            $diagnostic = @{}
             for ($attempt = 0; $attempt -lt 5; $attempt++) {
                 if ($transfer.IsCompleted) {
                     $transfer.GetAwaiter().GetResult()
                     throw "$App $Scenario 流量在完成采样前已经结束。"
                 }
-                $rows = @(Get-Snapshot $Job $App $CoreExe)
+                $rows = @(Get-Snapshot $Job $App $CoreExe $diagnostic)
                 $sampledAt = [DateTime]::UtcNow.ToString('o')
                 $evidence = Read-TrafficEvidence $fixture $ActiveCore
                 if ($rows.Count -gt 0 -and $evidence.clash_matched_connections -gt 0) { break }
@@ -404,7 +430,7 @@ function Measure-Page([string]$App, [int]$Round, [string]$Scenario, [IntPtr]$Win
                 @($rows | Where-Object { $_.pid -eq $ActiveCore.pid -and $_.started_utc -eq $ActiveCore.started_utc }).Count -ne 1 -or
                 [PreviewWindow]::Find($Job.RootId) -ne $Window -or [PreviewWindow]::GetForegroundWindow() -ne $Window) {
                 $trial.last_sample_evidence = $evidence
-                throw "$App $Scenario 采样时窗口、内核进程或活跃 SOCKS5 流量不稳定。"
+                throw "$App $Scenario 采样不稳定。进程快照：$($diagnostic.snapshot)，活动连接：$($evidence.clash_matched_connections)。"
             }
             $area = [PreviewWindow]::ClientBounds($Window)
             if ($area.Width -ne $Width -or $area.Height -ne $Height) {
