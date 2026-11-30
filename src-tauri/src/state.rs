@@ -2625,6 +2625,34 @@ impl AppState {
         }
     }
 
+    /// The Flutter backend stays alive when its window is in the tray. Restore
+    /// system proxy settings if its managed listener died while the UI was hidden.
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    pub(crate) fn restore_preview_proxy_after_core_exit(&self) {
+        if !self
+            .proxy_status()
+            .is_ok_and(|status| status.system_proxy && !status.running)
+        {
+            return;
+        }
+        let Ok(_transition) = self.begin_core_transition() else {
+            return;
+        };
+        let mut runtime = self.lock_runtime();
+        runtime.core.poll();
+        if runtime.core.is_running() || !runtime.system_proxy_on {
+            return;
+        }
+        let store = self.lock_store();
+        match runtime.set_system_proxy(&store, false) {
+            Ok(status) => {
+                self.clear_proxy_ownership();
+                self.cache_status(&status);
+            }
+            Err(error) => app_log::warn("system_proxy", format!("恢复系统代理失败：{error}")),
+        }
+    }
+
     pub fn cleanup_stale_system_proxy(&self) -> AppResult<bool> {
         let mixed_port = self.with_store(|store| Ok(store.settings.mixed_port))?;
         crate::proxy::cleanup_stale_owned_proxy(&self.app_data_dir, mixed_port)

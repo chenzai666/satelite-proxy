@@ -14,6 +14,8 @@ final class PreviewController extends ChangeNotifier {
   PreviewBackend? _backend;
   Future<void>? _opening;
   Future<void>? _statusFlight;
+  Future<void>? _operationFlight;
+  Future<bool>? _shutdownFlight;
   Timer? _nextPoll;
   bool _visible = false;
   bool _closed = false;
@@ -27,9 +29,14 @@ final class PreviewController extends ChangeNotifier {
   List<({int up, int down})> traffic = const [];
 
   bool get connecting => _opening != null;
+  bool get exiting => _shutdownFlight != null;
   bool get connected => _backend?.connected == true && connectionError == null;
   bool get ready => connected && status.value != null;
-  bool get canAct => ready && operation == null && !status.value!.transitioning;
+  bool get canConnect =>
+      !_closed && !exiting && !connecting && !connected && operation == null;
+  bool get canRequest =>
+      !_closed && !exiting && !connecting && ready && operation == null;
+  bool get canAct => canRequest && !status.value!.transitioning;
   bool get canImport => canAct && !status.value!.running;
   LatencyReading? readingFor(String id) => _readings[id];
 
@@ -43,7 +50,7 @@ final class PreviewController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
-    if (_closed || connecting || connected) return;
+    if (!canConnect) return;
     final attempt = _open();
     _opening = attempt;
     _notify();
@@ -80,7 +87,7 @@ final class PreviewController extends ChangeNotifier {
       _readings.clear();
       unawaited(backend.disconnected.then((failure) {
         if (_closed || !identical(_backend, backend)) return;
-        _forgetStatus(failure);
+        if (!exiting) _forgetStatus(failure);
         unawaited(backend.close());
       }));
       // A desktop engine can report no lifecycle state before its window gets
@@ -112,7 +119,7 @@ final class PreviewController extends ChangeNotifier {
 
   void _schedule({bool immediate = false}) {
     _nextPoll?.cancel();
-    if (_closed || !_visible || !connected || connecting ||
+    if (_closed || exiting || !_visible || !connected || connecting ||
         operation != null || _statusFlight != null) {
       return;
     }
@@ -124,7 +131,7 @@ final class PreviewController extends ChangeNotifier {
 
   void _poll() {
     final backend = _backend;
-    if (_closed || !_visible || !connected || backend == null ||
+    if (_closed || exiting || !_visible || !connected || backend == null ||
         operation != null || _statusFlight != null) {
       return;
     }
@@ -192,9 +199,12 @@ final class PreviewController extends ChangeNotifier {
     String failureMessage,
     Future<void> Function(PreviewBackend) action, {
     String? nodeId,
+    bool refreshAfterFailure = false,
   }) async {
     final backend = _backend;
-    if (!ready || operation != null || backend == null) return false;
+    if (!canRequest || backend == null) return false;
+    final finished = Completer<void>();
+    _operationFlight = finished.future;
     operation = method;
     testingNode = nodeId;
     _nextPoll?.cancel();
@@ -203,11 +213,16 @@ final class PreviewController extends ChangeNotifier {
       // Let the current status read complete before sending user commands.
       // This bounds the queue and prevents old snapshots overwriting updates.
       await _statusFlight;
-      if (_closed || !connected) return false;
+      if (_closed || exiting || !connected || !identical(backend, _backend)) {
+        return false;
+      }
       await action(backend);
       return !_closed;
     } on BackendFailure catch (failure) {
       if (!_closed) {
+        if (refreshAfterFailure && backend.connected) {
+          await _readStatus(backend);
+        }
         _notice(failure == BackendFailure.requestTooLarge
             ? '导入请求超过 1 MiB，请分批导入。'
             : failureMessage);
@@ -216,6 +231,8 @@ final class PreviewController extends ChangeNotifier {
     } finally {
       operation = null;
       testingNode = null;
+      _operationFlight = null;
+      finished.complete();
       _notify();
       _schedule();
     }
@@ -244,34 +261,51 @@ final class PreviewController extends ChangeNotifier {
   }
 
   Future<void> toggleProxy() async {
-    final before = status.value;
-    if (!canAct || before == null) return;
-    final method = before.running ? 'stop' : 'start';
-    await _run(method, '代理操作失败，请检查内核及预览配置。', (backend) async {
-      final fresh = status.value;
-      if (fresh == null || fresh.transitioning || fresh.running != before.running) {
-        return;
-      }
-      final result = await backend.request(
-        method,
-        timeout: const Duration(seconds: 75),
-      );
-      if (!_closed) _setStatus(ProxyStatus.fromJson(responseObject(result)));
-    });
+    final running = status.value?.running;
+    if (!canAct || running == null) return;
+    await setProxyRunning(!running);
   }
+
+  Future<bool> setProxyRunning(bool running) =>
+      _changeStatus(
+        running ? 'start' : 'stop',
+        '代理操作未完成。请确认 Windows 授权并检查内核和预览配置后重试。',
+        shouldChange: (fresh) => fresh.running != running,
+      );
+
+  Future<bool> setCaptureMode(CaptureMode mode) =>
+      _changeStatus(
+        'set_capture_mode',
+        '切换接管模式未完成。请核对当前模式，确认 Windows 授权后重试。',
+        params: {'mode': mode.name},
+        shouldChange: (fresh) => fresh.captureMode != mode,
+      );
 
   Future<void> selectNode(String id) async {
     if (!canAct || id == status.value?.currentNodeId) return;
-    await _run('select_node', '切换节点失败，请检查节点及当前内核。', (backend) async {
-      if (status.value?.transitioning == true) return;
-      final result = await backend.request(
-        'select_node',
-        params: {'id': id},
-        timeout: const Duration(seconds: 75),
-      );
-      if (!_closed) _setStatus(ProxyStatus.fromJson(responseObject(result)));
-    });
+    await _changeStatus(
+      'select_node',
+      '切换节点失败，请检查节点及当前内核。',
+      params: {'id': id},
+      shouldChange: (fresh) => fresh.currentNodeId != id,
+    );
   }
+
+  Future<bool> _changeStatus(
+    String method,
+    String failureMessage, {
+    required bool Function(ProxyStatus) shouldChange,
+    Map<String, Object?>? params,
+  }) => _run(method, failureMessage, (backend) async {
+    final fresh = status.value;
+    if (fresh == null || fresh.transitioning || !shouldChange(fresh)) return;
+    final result = await backend.request(
+      method,
+      params: params,
+      timeout: const Duration(seconds: 150),
+    );
+    if (!_closed) _setStatus(ProxyStatus.fromJson(responseObject(result)));
+  }, refreshAfterFailure: true);
 
   Future<void> testNode(String id) async {
     if (!canAct) return;
@@ -330,6 +364,40 @@ final class PreviewController extends ChangeNotifier {
 
   void _notify() {
     if (!_closed) notifyListeners();
+  }
+
+  Future<bool> shutdown() {
+    if (_closed) return Future.value(true);
+    final pending = _shutdownFlight;
+    if (pending != null) return pending;
+    _nextPoll?.cancel();
+    final attempt = _shutdown();
+    _shutdownFlight = attempt;
+    _notify();
+    return attempt;
+  }
+
+  Future<bool> _shutdown() async {
+    try {
+      await _opening;
+      await _operationFlight;
+      await _statusFlight;
+      final backend = _backend;
+      if (backend != null) {
+        await backend.shutdown();
+      }
+      _closed = true;
+      return true;
+    } on BackendFailure catch (failure) {
+      if (!_closed && _backend?.connected != true) {
+        _forgetStatus(failure);
+      }
+      return false;
+    } finally {
+      _shutdownFlight = null;
+      _notify();
+      _schedule(immediate: true);
+    }
   }
 
   Future<void> close() async {

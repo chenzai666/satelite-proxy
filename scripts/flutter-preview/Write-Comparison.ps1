@@ -4,8 +4,20 @@ param([Parameter(Mandatory)][string]$Directory)
 $null = Get-PreviewWorkDir $Directory
 $samples = @(Get-Content -LiteralPath "$Directory/samples.json" -Raw | ConvertFrom-Json)
 $checks = @(Get-Content -LiteralPath "$Directory/window-checks.json" -Raw | ConvertFrom-Json)
+$trials = @(Get-Content -LiteralPath "$Directory/traffic.json" -Raw | ConvertFrom-Json)
 $environment = Get-Content -LiteralPath "$Directory/environment.json" -Raw | ConvertFrom-Json
 $build = Get-Content -LiteralPath "$Directory/build.json" -Raw | ConvertFrom-Json
+
+$workload = $environment.traffic
+if ($environment.rounds -ne 2 -or $environment.sample_count_per_trial -ne 5 -or
+    -not $environment.core_running -or -not $environment.test_traffic -or
+    -not $environment.tray_hide_verified -or -not $environment.windows_proxy_unchanged -or
+    $environment.capture_mode -ne 'off' -or $workload.scheme -ne 'socks5' -or
+    $workload.bind_address -ne '127.0.0.1' -or $workload.concurrency -ne 2 -or
+    $workload.requests_per_page -ne 8 -or $workload.payload_bytes_per_page -ne 8MB -or
+    $trials.Count -ne 8 -or $samples.Count -ne 40 -or $checks.Count -ne 8) {
+    throw '带流量对比未满足测试条件。'
+}
 
 function Measure-Bytes([long[]]$Values) {
     $ordered = @($Values | Sort-Object)
@@ -36,7 +48,9 @@ $report = [ordered]@{}
 $lines = [Collections.Generic.List[string]]::new()
 $lines.Add('## Windows Flutter 预览实测')
 $lines.Add('')
-$lines.Add("基线为 $($build.baseline.tag) $($build.baseline.commit.Substring(0,7))。同一 runner，双轮交叉启动，每轮每端采集 5 次。两端使用相同离线合成数据、窗口客户区及内核文件。代理内核停用。")
+$lines.Add("基线为 $($build.baseline.tag) $($build.baseline.commit.Substring(0,7))。同一 Windows runner，双轮交叉启动，每轮每页每端采集 5 次。两端使用相同的 24 个合成节点、窗口客户区及 sing-box 内核文件。")
+$lines.Add('')
+$lines.Add('每个试次以两条并发连接经 sing-box 转发 8 个 HTTP 请求，总计 8 MiB。SOCKS5 出站与 HTTP 源站均为本机测试端点。采样时逐次核对活跃内核连接。性能采样关闭系统接管，系统代理与 TUN 另行验证。')
 $lines.Add('')
 $lines.Add('数值为 MiB，中位数 [最小–最大]。Private Bytes 为进程私有提交量。Working Set 为当时驻留内存，逐进程求和会重复计入共享页。')
 $lines.Add('')
@@ -51,8 +65,8 @@ foreach ($scenario in @('overview','nodes')) {
     $geometry = @($samples | Where-Object scenario -EQ $scenario |
         ForEach-Object { "$($_.client_width)x$($_.client_height)@$($_.dpi)" } | Sort-Object -Unique)
     if ($geometry.Count -ne 1) { throw "$scenario 的窗口尺寸或 DPI 不一致。" }
-    $title = if ($scenario -eq 'nodes') { '节点页待机' } else {
-        '概览页待机'
+    $title = if ($scenario -eq 'nodes') { '节点页转发中' } else {
+        '概览页转发中'
     }
     $lines.Add("### $title")
     $lines.Add('')
@@ -63,10 +77,38 @@ foreach ($scenario in @('overview','nodes')) {
         $subset = @($samples | Where-Object { $_.scenario -eq $scenario -and $_.app -eq $app })
         $expected = $environment.rounds * $environment.sample_count_per_trial
         if ($subset.Count -ne $expected) { throw "$app $scenario 采样数 $($subset.Count)，期望 $expected。" }
+        foreach ($round in 1..$environment.rounds) {
+            $match = @($trials | Where-Object { $_.app -eq $app -and $_.scenario -eq $scenario -and $_.round -eq $round })
+            $pageCheck = @($scenarioChecks | Where-Object { $_.app -eq $app -and $_.round -eq $round })
+            $roundSamples = @($subset | Where-Object round -EQ $round)
+            if ($match.Count -ne 1 -or $pageCheck.Count -ne 1 -or
+                $roundSamples.Count -ne $environment.sample_count_per_trial -or
+                @($roundSamples.index | Sort-Object -Unique).Count -ne $environment.sample_count_per_trial) {
+                throw "$app $scenario 第 $round 轮的页面、流量或采样记录不完整。"
+            }
+            $trial = $match[0]
+            if (-not $trial.verified -or $trial.expected_requests -ne $workload.requests_per_page -or
+                $trial.socks_requests -ne $workload.requests_per_page -or
+                $trial.origin_requests -ne $workload.requests_per_page -or
+                $trial.completed_requests -ne $workload.requests_per_page -or
+                $trial.expected_payload_bytes -ne $workload.payload_bytes_per_page -or
+                $trial.received_payload_bytes -ne $workload.payload_bytes_per_page -or
+                $trial.rejected_connections -ne 0 -or
+                ($app -eq 'flutter' -and $scenario -eq 'nodes' -and -not $trial.tray_hide_verified)) {
+                throw "$app $scenario 第 $round 轮的转发或托盘验证未通过。"
+            }
+            foreach ($sample in $roundSamples) {
+                $core = @($sample.processes | Where-Object branch -EQ 'sing-box')
+                if ($sample.traffic.clash_matched_connections -le 0 -or $sample.core_pid -le 0 -or
+                    $core.Count -ne 1 -or $core[0].pid -ne $sample.core_pid) {
+                    throw "$app $scenario 第 $round 轮有采样缺少活动转发证据。"
+                }
+            }
+        }
         $scopes = if ($app -eq 'legacy') {
-            [ordered]@{ all = '完整应用树'; webview2 = 'WebView2 子树'; 'shared-tauri-host' = 'Tauri 共享主进程' }
+            [ordered]@{ all = '完整应用树'; webview2 = 'WebView2 子树'; 'shared-tauri-host' = 'Tauri 共享主进程'; 'sing-box' = 'sing-box 内核' }
         } else {
-            [ordered]@{ all = '完整应用树'; 'flutter-frontend' = 'Flutter 前端宿主子树'; 'rust-backend' = 'Rust 后端子树' }
+            [ordered]@{ all = '完整应用树'; 'flutter-frontend' = 'Flutter 前端宿主子树'; 'rust-backend' = 'Rust 后端子树'; 'sing-box' = 'sing-box 内核' }
         }
         $label = if ($app -eq 'legacy') { 'v1.0.46' } else { 'Flutter 预览' }
         $metrics[$app] = [ordered]@{}
@@ -88,6 +130,8 @@ foreach ($scenario in @('overview','nodes')) {
     $report[$scenario] = @{
         status = 'page_verified'; window_geometry = $geometry[0]
         sample_count_per_app = $expected; metrics = $metrics; full_tree_delta = $deltas
+        traffic = @{ verified = $true; trials = $expectedChecks; requests_per_trial = $workload.requests_per_page
+            payload_bytes_per_trial = $workload.payload_bytes_per_page }
     }
 }
 Write-JsonFile "$Directory/comparison.json" $report

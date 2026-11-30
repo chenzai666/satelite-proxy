@@ -13,6 +13,10 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+#[cfg(all(windows, feature = "flutter-preview"))]
+#[path = "preview_tun.rs"]
+mod preview_tun;
+
 /// Windows process creation flag: do not allocate a console window for the child.
 /// sing-box.exe is a console subsystem program, so without this a black cmd window
 /// flashes on screen every time we spawn it.
@@ -36,7 +40,7 @@ enum RunMode {
     None,
     /// Direct child of the GUI process (macOS TUN: setuid binary, still our Child).
     Sidecar,
-    /// Windows TUN: elevated process tracked by PID only.
+    /// Windows TUN: elevated helper process.
     #[allow(dead_code)] // constructed only on Windows
     ElevatedPid,
 }
@@ -46,6 +50,8 @@ pub struct CoreManager {
     child: Option<Child>,
     /// Windows TUN elevated process, or legacy macOS elevated (should be unused).
     elevated_pid: Option<u32>,
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    preview_elevation: Option<preview_tun::Elevation>,
     run_mode: RunMode,
     state: CoreState,
     last_error: Option<String>,
@@ -66,6 +72,8 @@ impl Default for CoreManager {
         Self {
             child: None,
             elevated_pid: None,
+            #[cfg(all(windows, feature = "flutter-preview"))]
+            preview_elevation: None,
             run_mode: RunMode::None,
             state: CoreState::Stopped,
             last_error: None,
@@ -160,7 +168,33 @@ impl CoreManager {
     /// Reap child if it exited; update state with log tail when possible.
     pub fn poll(&mut self) {
         if let Some(pid) = self.elevated_pid {
-            if !pid_alive(pid) {
+            #[cfg(not(all(windows, feature = "flutter-preview")))]
+            let exited = !pid_alive(pid);
+            #[cfg(all(windows, feature = "flutter-preview"))]
+            let (exited, exit_code) = {
+                let Some(elevation) = self.preview_elevation.as_ref() else {
+                    self.preview_elevation_error(format!("缺少预览 TUN 助手 (PID {pid}) 的句柄"));
+                    return;
+                };
+                match elevation.exited() {
+                    Ok(false) => (false, None),
+                    Ok(true) => (true, elevation.exit_code()),
+                    Err(error) => {
+                        let signal_error = elevation.signal_stop().err();
+                        let mut message = format!("检查预览 TUN 助手 (PID {pid}) 失败：{error}");
+                        if let Some(error) = signal_error {
+                            message.push_str(&format!("。发送停止事件失败：{error}"));
+                        }
+                        self.preview_elevation_error(message);
+                        return;
+                    }
+                }
+            };
+            if exited {
+                #[cfg(all(windows, feature = "flutter-preview"))]
+                {
+                    self.preview_elevation = None;
+                }
                 self.elevated_pid = None;
                 self.run_mode = RunMode::None;
                 if self.state == CoreState::Stopping {
@@ -182,6 +216,11 @@ impl CoreManager {
                             self.kind.display_name()
                         ),
                     );
+                    #[cfg(all(windows, feature = "flutter-preview"))]
+                    let detail = match exit_code {
+                        Some(code) => format!("预览 TUN 助手已退出（退出码 {code}）\n{detail}"),
+                        None => detail,
+                    };
                     self.last_error = Some(map_core_startup_hint(&strip_ansi(&detail)));
                 }
             }
@@ -308,6 +347,27 @@ impl CoreManager {
         }
         #[cfg(all(windows, feature = "flutter-preview"))]
         if crate::flutter_backend::active() {
+            let deadline = std::time::Instant::now() + residue_wait;
+            while std::time::Instant::now() < deadline {
+                match preview_tun::has_tcp_listener(port) {
+                    Ok(false) => {}
+                    Ok(true) => break,
+                    Err(error) => {
+                        crate::app_log::warn(
+                            "core",
+                            format!("检查 TCP 监听端口 {port} 失败：{error}"),
+                        );
+                        break;
+                    }
+                }
+                std::thread::sleep(
+                    Duration::from_millis(50)
+                        .min(deadline.saturating_duration_since(std::time::Instant::now())),
+                );
+                if Self::is_port_free(port) {
+                    return Ok(());
+                }
+            }
             return Err(AppError::Core(format!("端口 {port} 已被占用")));
         }
         let mut killed = kill_listeners_on_port(port);
@@ -449,6 +509,9 @@ impl CoreManager {
         #[cfg(target_os = "windows")]
         let was_elevated = matches!(self.run_mode, RunMode::ElevatedPid);
         // Drop our own child first if still tracked.
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        self.stop()?;
+        #[cfg(not(all(windows, feature = "flutter-preview")))]
         let _ = self.stop();
         #[cfg(target_os = "macos")]
         let dropping_privilege = !elevated
@@ -664,19 +727,33 @@ impl CoreManager {
             escape_windows_arg(log_dir)
         );
 
-        let _elevated = match super::elevate::run_elevated(&helper, &args, None) {
+        #[cfg(feature = "flutter-preview")]
+        let (stop_event, args) = preview_tun::create_stop_event(&args).map_err(|error| {
+            self.preview_elevation_error(format!("创建预览 TUN 停止事件失败：{error}"))
+        })?;
+
+        let elevated = match super::elevate::run_elevated(&helper, &args, None) {
             Ok(c) => c,
             Err(e) => {
-                self.state = CoreState::Error;
-                self.last_error = Some(e.to_string());
+                #[cfg(feature = "flutter-preview")]
+                self.preview_elevation_error(e.to_string());
+                #[cfg(not(feature = "flutter-preview"))]
+                {
+                    self.state = CoreState::Error;
+                    self.last_error = Some(e.to_string());
+                }
                 return Err(e);
             }
         };
-        // run_elevated returns an ElevatedChild that closes the handle on drop;
-        // we only need the PID — we poll via OpenProcess later (elevate::pid_alive)
-        // and kill via taskkill. Dropping here is fine: closing the handle does
-        // NOT terminate the process.
-        let pid = _elevated.pid;
+        let pid = elevated.pid;
+        #[cfg(feature = "flutter-preview")]
+        {
+            let elevation = preview_tun::Elevation::new(stop_event, elevated);
+            if pid == 0 {
+                return Err(self.preview_elevation_error("无法读取预览 TUN 助手 PID".into()));
+            }
+            self.preview_elevation = Some(elevation);
+        }
 
         self.elevated_pid = Some(pid);
         self.run_mode = RunMode::ElevatedPid;
@@ -693,6 +770,10 @@ impl CoreManager {
             format!("{} failed to start: {err}", self.kind.display_name()),
         );
         self.state = CoreState::Error;
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        if self.preview_elevation.is_some() {
+            return AppError::Core(map_core_startup_hint(&err));
+        }
         self.run_mode = RunMode::None;
         AppError::Core(map_core_startup_hint(&err))
     }
@@ -721,15 +802,48 @@ impl CoreManager {
 
     fn process_tracked_alive(&self) -> bool {
         match self.run_mode {
+            #[cfg(all(windows, feature = "flutter-preview"))]
+            RunMode::ElevatedPid => {
+                self.preview_elevation.is_some() && self.state != CoreState::Error
+            }
+            #[cfg(not(all(windows, feature = "flutter-preview")))]
             RunMode::ElevatedPid => self.elevated_pid.map(pid_alive).unwrap_or(false),
             RunMode::Sidecar => self.child.is_some(),
             RunMode::None => false,
         }
     }
 
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    fn preview_elevation_error(&mut self, message: String) -> AppError {
+        if self.last_error.as_deref() != Some(message.as_str()) {
+            crate::app_log::error("core", message.clone());
+        }
+        self.state = CoreState::Error;
+        self.last_error = Some(message.clone());
+        AppError::Core(message)
+    }
+
     pub fn stop(&mut self) -> AppResult<()> {
         self.poll();
 
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        if let Some(elevation) = self.preview_elevation.as_ref() {
+            self.state = CoreState::Stopping;
+            if let Err(error) = elevation.stop() {
+                let pid = elevation.pid();
+                return Err(self.preview_elevation_error(format!(
+                    "停止预览 TUN 助手 (PID {pid}) 失败：{error}"
+                )));
+            }
+            self.preview_elevation = None;
+            self.elevated_pid = None;
+            self.run_mode = RunMode::None;
+            self.state = CoreState::Stopped;
+            self.last_error = None;
+            return Ok(());
+        }
+
+        #[cfg(not(all(windows, feature = "flutter-preview")))]
         if let Some(pid) = self.elevated_pid {
             self.state = CoreState::Stopping;
             elevated_kill(pid);
@@ -831,7 +945,11 @@ impl CoreManager {
     /// error. The managed sidecar/elevated PID is stopped directly above; any
     /// stale listener is handled by `ensure_ports_free` on the next startup.
     pub fn force_shutdown(&mut self) {
-        let _ = self.stop();
+        let _stop_result = self.stop();
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        if _stop_result.is_err() && self.preview_elevation.is_some() {
+            return;
+        }
         self.state = CoreState::Stopped;
         self.child = None;
         self.elevated_pid = None;
@@ -851,9 +969,22 @@ fn escape_windows_arg(path: &Path) -> String {
 #[cfg(target_os = "windows")]
 pub fn try_run_elevated_log_helper() -> Option<i32> {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(not(feature = "flutter-preview"))]
     let marker = args
         .iter()
         .position(|value| value == "--satelite-core-helper")?;
+    #[cfg(feature = "flutter-preview")]
+    let marker = {
+        if args.get(1)? != "--satelite-core-helper" {
+            return None;
+        }
+        if args.len() != 9 || args[5] != preview_tun::LIFETIME_MARKER {
+            eprintln!("[satelite-preview] invalid TUN helper arguments");
+            return Some(2);
+        }
+        1
+    };
+    #[cfg(not(feature = "flutter-preview"))]
     if args.len() <= marker + 3 {
         return Some(2);
     }
@@ -861,7 +992,34 @@ pub fn try_run_elevated_log_helper() -> Option<i32> {
     let config = PathBuf::from(&args[marker + 2]);
     let log_dir = PathBuf::from(&args[marker + 3]);
     let kind = CoreKind::from_binary_path(&binary);
-    if fs::create_dir_all(&log_dir).is_err() {
+    #[cfg(feature = "flutter-preview")]
+    if !preview_tun::is_core_path(&binary, &log_dir, kind) {
+        eprintln!("[satelite-preview] invalid TUN core path");
+        return Some(2);
+    }
+    #[cfg(feature = "flutter-preview")]
+    let report_error = |action: &str, error: &std::io::Error| {
+        let message = format!("[satelite-preview] {action}: {error}\n");
+        eprint!("{message}");
+        // The backend opened this hourly file before requesting elevation.
+        // Leave directory creation and log recovery to the normal writer.
+        let path = crate::log_retention::hourly_path(&log_dir, kind.log_prefix());
+        if let Ok(mut log) = OpenOptions::new().append(true).open(path) {
+            let _ = log.write_all(message.as_bytes());
+        }
+    };
+    #[cfg(feature = "flutter-preview")]
+    let owner = match preview_tun::Owner::open(&args[6], &args[7], &args[8]) {
+        Ok(owner) => owner,
+        Err(error) => {
+            report_error("bind TUN helper to its owner", &error);
+            return Some(6);
+        }
+    };
+
+    if let Err(_error) = fs::create_dir_all(&log_dir) {
+        #[cfg(feature = "flutter-preview")]
+        report_error("create core log directory", &_error);
         return Some(3);
     }
     let mut command = Command::new(&binary);
@@ -878,15 +1036,36 @@ pub fn try_run_elevated_log_helper() -> Option<i32> {
     if let Some(bin_dir) = binary.parent() {
         command.envs(kind.spawn_env(bin_dir));
     }
+    #[cfg(feature = "flutter-preview")]
+    if let Err(error) = owner.check_active() {
+        report_error("check TUN helper owner before starting core", &error);
+        return Some(6);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(_) => return Some(4),
+        Err(_error) => {
+            #[cfg(feature = "flutter-preview")]
+            report_error("spawn elevated core", &_error);
+            return Some(4);
+        }
     };
-    if super::job::ensure_child_killed_on_parent_exit(child.id()).is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Err(_error) = super::job::ensure_child_killed_on_parent_exit(child.id()) {
+        #[cfg(feature = "flutter-preview")]
+        {
+            report_error("bind elevated core to its job", &_error);
+            if let Err(error) = preview_tun::stop_core(&mut child) {
+                report_error("stop elevated core after job bind failure", &error);
+            }
+        }
+        #[cfg(not(feature = "flutter-preview"))]
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         return Some(5);
     }
+    #[cfg(feature = "flutter-preview")]
+    let log_dir = log_dir.clone();
     let writer = std::sync::Arc::new(std::sync::Mutex::new(RotatingCoreWriter::new(
         log_dir,
         kind.log_prefix(),
@@ -897,6 +1076,15 @@ pub fn try_run_elevated_log_helper() -> Option<i32> {
     if let Some(stderr) = child.stderr.take() {
         spawn_rotating_log_copy(stderr, writer);
     }
+    #[cfg(feature = "flutter-preview")]
+    return Some(match owner.wait_for_core(&mut child) {
+        Ok(code) => code,
+        Err(error) => {
+            report_error("wait for or stop elevated core", &error);
+            7
+        }
+    });
+    #[cfg(not(feature = "flutter-preview"))]
     Some(
         child
             .wait()
@@ -906,6 +1094,7 @@ pub fn try_run_elevated_log_helper() -> Option<i32> {
     )
 }
 
+#[cfg(not(all(windows, feature = "flutter-preview")))]
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -928,6 +1117,7 @@ fn pid_alive(pid: u32) -> bool {
 
 /// Terminate an elevated (non-service) sing-box process.
 /// Windows: parent retains PROCESS_TERMINATE. macOS legacy path: osascript.
+#[cfg(not(all(windows, feature = "flutter-preview")))]
 fn elevated_kill(pid: u32) {
     #[cfg(target_os = "macos")]
     {
@@ -950,6 +1140,7 @@ fn elevated_kill(pid: u32) {
     }
 }
 
+#[cfg(not(all(windows, feature = "flutter-preview")))]
 fn elevated_kill_force(pid: u32) {
     #[cfg(target_os = "macos")]
     {

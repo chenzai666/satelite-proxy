@@ -110,10 +110,14 @@ pub use subscription::parse_subscription;
 
 #[cfg(all(windows, feature = "flutter-preview"))]
 pub fn run_flutter_preview() -> i32 {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--flutter-backend")) {
-        flutter_backend::run()
-    } else {
-        2
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|arg| arg.to_str())
+    {
+        Some("--flutter-backend") => flutter_backend::run(),
+        Some("--satelite-core-helper") => core::manager::try_run_elevated_log_helper().unwrap_or(2),
+        _ => 2,
     }
 }
 

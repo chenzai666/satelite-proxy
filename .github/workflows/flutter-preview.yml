@@ -80,6 +80,10 @@ jobs:
       - name: 采集可见桌面窗口的真实进程内存
         run: ./scripts/flutter-preview/Measure-Preview.ps1 -WorkDir $env:PREVIEW_WORK
 
+      - name: 验证 Windows 系统代理、TUN 和退出恢复
+        timeout-minutes: 5
+        run: ./scripts/flutter-preview/Test-Capture.ps1 -WorkDir $env:PREVIEW_WORK
+
       - name: 上传可运行预览
         if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

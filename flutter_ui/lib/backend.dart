@@ -18,7 +18,8 @@ final class PreviewBackend {
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {
       _disconnect(BackendFailure.disconnected);
     });
-    _output = _process.stdout
+    // Stdout may still hold the final reply when exitCode completes.
+    _process.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(
@@ -26,10 +27,6 @@ final class PreviewBackend {
           onError: (Object _) => _disconnect(BackendFailure.disconnected),
           onDone: () => _disconnect(BackendFailure.disconnected),
         );
-    unawaited(_process.exitCode.then((_) {
-      _disconnect(BackendFailure.disconnected);
-      return _output.cancel();
-    }));
   }
 
   static Future<PreviewBackend> open() async {
@@ -56,7 +53,6 @@ final class PreviewBackend {
   static const _maxRequestBytes = 1024 * 1024;
   final _pending = <int, Completer<Object?>>{};
   final _disconnected = Completer<BackendFailure>();
-  late final StreamSubscription<String> _output;
   Future<void>? _closing;
   int _nextId = 0;
 
@@ -66,7 +62,7 @@ final class PreviewBackend {
   Future<Object?> request(
     String method, {
     Map<String, Object?>? params,
-    Duration timeout = const Duration(seconds: 15),
+    Duration? timeout = const Duration(seconds: 15),
   }) async {
     if (!connected) throw BackendFailure.disconnected;
     final id = ++_nextId;
@@ -81,13 +77,15 @@ final class PreviewBackend {
     _pending[id] = reply;
     try {
       // Subscribe before writing so a synchronous pipe failure is observed.
-      final result = reply.future.timeout(
-        timeout,
-        onTimeout: () {
-          _disconnect(BackendFailure.timeout);
-          throw BackendFailure.timeout;
-        },
-      );
+      final result = timeout == null
+          ? reply.future
+          : reply.future.timeout(
+              timeout,
+              onTimeout: () {
+                _disconnect(BackendFailure.timeout);
+                throw BackendFailure.timeout;
+              },
+            );
       try {
         _process.stdin.add(bytes);
         await _process.stdin.flush();
@@ -134,16 +132,15 @@ final class PreviewBackend {
 
   Future<void> close() => _closing ??= _closeInput();
 
+  Future<void> shutdown() async {
+    // Wait for the cleanup result. A rejected RPC leaves the pipes open so
+    // the controller can refresh status and the user can retry.
+    await request('shutdown', timeout: null);
+    await waitForExit();
+    await close();
+  }
+
   Future<void> _closeInput() async {
-    // An in-flight command will finish before the Rust process handles EOF.
-    // Do not enqueue shutdown behind work that is already in progress.
-    if (connected && _pending.isEmpty) {
-      try {
-        await request('shutdown', timeout: const Duration(seconds: 2));
-      } on BackendFailure {
-        // Older children may only support stdin EOF.
-      }
-    }
     try {
       await _process.stdin.close();
     } on Object {
@@ -163,6 +160,22 @@ String? textField(Object? value) =>
 
 int? integerField(Object? value) => value is int && value >= 0 ? value : null;
 
+enum CaptureMode {
+  off('关闭'),
+  system('系统代理'),
+  tun('TUN');
+
+  const CaptureMode(this.label);
+  final String label;
+
+  static CaptureMode? fromJson(Object? value) => switch (value) {
+    'off' => off,
+    'system' => system,
+    'tun' => tun,
+    _ => null,
+  };
+}
+
 final class ProxyStatus {
   ProxyStatus.fromJson(Map<String, Object?> json)
     : running = json['running'] == true,
@@ -176,7 +189,7 @@ final class ProxyStatus {
       mixedPort = integerField(json['mixed_port']),
       currentNodeId = textField(json['current_node_id']),
       outboundMode = textField(json['outbound_mode']),
-      captureMode = textField(json['capture_mode']),
+      captureMode = CaptureMode.fromJson(json['capture_mode']),
       memoryBytes = integerField(json['core_memory_bytes']),
       hasError = textField(json['error']) != null {
     if (json['running'] is! bool) throw BackendFailure.reply;
@@ -193,7 +206,7 @@ final class ProxyStatus {
   final int? mixedPort;
   final String? currentNodeId;
   final String? outboundMode;
-  final String? captureMode;
+  final CaptureMode? captureMode;
   final int? memoryBytes;
   final bool hasError;
 

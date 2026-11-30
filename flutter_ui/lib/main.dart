@@ -11,6 +11,7 @@ import 'appearance.dart';
 import 'dashboard.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
+import 'windows_tray.dart';
 
 const windowTitle = 'Satelite · Flutter';
 
@@ -19,6 +20,7 @@ Future<void> main() async {
   if (Platform.isWindows) {
     await windowManager.ensureInitialized();
     await windowManager.setTitle(windowTitle);
+    await windowManager.setPreventClose(true);
   }
   runApp(const SateliteApp());
 }
@@ -63,6 +65,8 @@ class _ShellState extends State<_Shell> {
   final _storage = PageStorageBucket();
   late final PreviewController _preview;
   late final AppLifecycleListener _lifecycle;
+  WindowsTray? _tray;
+  bool _windowVisible = true;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
   String? _nativeTitle;
@@ -74,22 +78,42 @@ class _ShellState extends State<_Shell> {
     _preview.addListener(_syncWindowTitle);
     _lifecycle = AppLifecycleListener(
       onStateChange: _updateVisibility,
-      onExitRequested: () async {
-        await _preview.close();
-        return AppExitResponse.exit;
-      },
+      onExitRequested: _handleExitRequest,
     );
+    if (Platform.isWindows) {
+      _tray = WindowsTray(_preview, windowTitle, _onWindowVisibility, _showNotice)
+        ..start();
+    }
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
     unawaited(_preview.connect());
   }
 
   void _updateVisibility(AppLifecycleState? state) {
     _preview.setVisible(
-      state == null ||
-          state == AppLifecycleState.detached ||
-          state == AppLifecycleState.resumed ||
-          state == AppLifecycleState.inactive,
+      _windowVisible &&
+          (state == null ||
+              state == AppLifecycleState.detached ||
+              state == AppLifecycleState.resumed ||
+              state == AppLifecycleState.inactive),
     );
+  }
+
+  void _onWindowVisibility(bool visible) {
+    if (!mounted) return;
+    _windowVisible = visible;
+    _updateVisibility(WidgetsBinding.instance.lifecycleState);
+  }
+
+  Future<AppExitResponse> _handleExitRequest() async {
+    final tray = _tray;
+    if (tray != null) {
+      return await tray.prepareExit()
+          ? AppExitResponse.exit
+          : AppExitResponse.cancel;
+    }
+    if (await _preview.shutdown()) return AppExitResponse.exit;
+    _showNotice(shutdownError);
+    return AppExitResponse.cancel;
   }
 
   void _syncWindowTitle() {
@@ -127,6 +151,7 @@ class _ShellState extends State<_Shell> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _tray?.dispose();
     _preview.removeListener(_syncWindowTitle);
     _preview.dispose();
     _search.dispose();
@@ -143,6 +168,9 @@ class _ShellState extends State<_Shell> {
         const SingleActivator(LogicalKeyboardKey.digit2, control: true):
             () => _navigate(_Page.nodes),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+        if (_tray case final tray?)
+          const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
+              () => unawaited(tray.exit()),
       },
       child: Focus(
         autofocus: true,
@@ -258,11 +286,19 @@ class _ShellState extends State<_Shell> {
                         const SizedBox(width: 8),
                         Expanded(child: Text(message)),
                         TextButton(
-                          onPressed: _preview.connecting ? null : _preview.connect,
+                          onPressed: _preview.canConnect ? _preview.connect : null,
                           child: const Text('重试'),
                         ),
                       ],
                     ),
+                  ),
+                ),
+              if (_preview.exiting)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text('正在等待后端完成退出清理…'),
                   ),
                 ),
               Expanded(

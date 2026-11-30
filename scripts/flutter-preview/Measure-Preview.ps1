@@ -14,6 +14,16 @@ Assert-Sha256 "$legacy/satelite-proxy.exe" $build.baseline.exe_sha256
 Assert-Sha256 $backend $build.backend_exe_sha256
 Assert-Sha256 $frontend $build.flutter_exe_sha256
 Add-Type -Path "$PSScriptRoot/WindowsNative.cs"
+Add-Type -Path "$PSScriptRoot/LoopbackTraffic.cs"
+$mixedPort = 42080
+$apiPort = 42090
+$socksPort = 43001
+$originPort = 43101
+$warmupSeconds = 15
+$intervalSeconds = 2
+$sampleCount = 5
+$expectedRequests = [LoopbackTraffic]::Lanes * [LoopbackTraffic]::RequestsPerLane
+$expectedPayloadBytes = $expectedRequests * [LoopbackTraffic]::PayloadBytes
 
 function Start-Captured([string]$Exe, [string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
@@ -79,7 +89,7 @@ function Test-Backend {
         $status = Invoke-BackendRpc $process 1 'status'
         $rows = Invoke-BackendRpc $process 2 'nodes'
         if ($status.running -ne $false -or $status.capture_mode -ne 'off' -or
-            $status.mixed_port -ne 42080 -or $rows.Count -ne $nodes.Count -or
+            $status.mixed_port -ne $mixedPort -or $rows.Count -ne $nodes.Count -or
             $rows[1].name -ne 'CI-Fixture-002') { throw 'Rust IPC 状态或节点与夹具不符。' }
         $import = Invoke-BackendRpc $process 3 'import_text' @{
             text = 'socks5://127.0.0.1:43100#CI-Smoke-Import'; name = 'CI Smoke'
@@ -107,13 +117,14 @@ function Test-Backend {
     } finally { Close-Captured $process }
 }
 
-function Get-Snapshot([PreviewJob]$Job, [string]$App) {
+function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe) {
     $ids = @($Job.ProcessIds())
     if ($Job.RootId -notin $ids) { throw "$App 主进程提前退出，PID $($Job.RootId)。" }
     $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join ' OR '
     $processes = @(Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 5)
     if ($processes.Count -ne $ids.Count) { return }
-    if (@($processes | Where-Object { $_.Name -in @('sing-box.exe','mihomo.exe','xray.exe') }).Count) {
+    $cores = @($processes | Where-Object { $_.Name -in @('sing-box.exe','mihomo.exe','xray.exe') })
+    if (-not $CoreExe -and $cores.Count) {
         throw "$App 在待机时启动了代理内核。"
     }
     $webview = @($processes | Where-Object Name -EQ 'msedgewebview2.exe')
@@ -128,6 +139,14 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App) {
         if ($webview.Count) { throw 'Flutter 预览启动了 WebView2。' }
         if ($backendChild.Count -ne 1) { return }
     }
+    $coreProcess = $null
+    if ($CoreExe) {
+        $parentId = if ($App -eq 'flutter') { $backendChild[0].ProcessId } else { $Job.RootId }
+        if (@($cores | Where-Object { $_.Name -ne 'sing-box.exe' -or $_.ExecutablePath -ne $CoreExe -or
+            $_.ParentProcessId -ne $parentId }).Count) { throw "$App 启动了未预期的代理内核。" }
+        if ($cores.Count -ne 1 -or $cores[0].CommandLine -notmatch '(?:^|\s)"?run"?\s+"?-c"?(?:\s|$)') { return }
+        $coreProcess = $cores[0]
+    }
     $byId = @{}
     foreach ($p in $processes) { $byId[[int]$p.ProcessId] = $p }
     $rows = foreach ($p in $processes) {
@@ -137,6 +156,9 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App) {
         } else { 'other-job-child' }
         $ancestor = $p
         while ($ancestor -and $ancestor.ProcessId -ne $Job.RootId) {
+            if ($coreProcess -and $ancestor.ProcessId -eq $coreProcess.ProcessId) {
+                $branch = 'sing-box'; break
+            }
             if ($App -eq 'flutter' -and $ancestor.ProcessId -eq $backendChild[0].ProcessId) {
                 $branch = 'rust-backend'; break
             }
@@ -163,6 +185,106 @@ function Get-Snapshot([PreviewJob]$Job, [string]$App) {
         }
     }
     if (@(Compare-Object $ids @($Job.ProcessIds())).Count -eq 0) { $rows }
+}
+
+function Assert-ProxyUnchanged {
+    $actual = Get-ItemProperty -LiteralPath $internet | Select-Object -Property $proxyFields
+    if (($proxyBefore | ConvertTo-Json -Compress) -cne ($actual | ConvertTo-Json -Compress)) {
+        throw '测量期间 Windows 代理配置发生变化。'
+    }
+}
+
+function Assert-PortsFree {
+    $occupied = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -In $reservedPorts)
+    if ($occupied.Count) { throw "测试端口已被占用：$($occupied.LocalPort -join ', ')。" }
+}
+
+function Get-CoreApi([string]$Path, [string]$Secret) {
+    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, "http://127.0.0.1:$apiPort/$Path")
+    $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Secret)
+    try {
+        $response = $http.Send($request)
+        try {
+            $null = $response.EnsureSuccessStatusCode()
+            $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable
+        } finally { $response.Dispose() }
+    } finally { $request.Dispose() }
+}
+
+function Get-ActiveCore([PreviewJob]$Job, [string]$App, [string]$DataRoot, [string]$CoreExe) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    $configPath = "$DataRoot/config/active.json"
+    $listeners = @()
+    $ports = @()
+    $runningCore = $null
+    do {
+        $runningCore = @(Get-Snapshot $Job $App $CoreExe | Where-Object branch -EQ 'sing-box')
+        if ($runningCore.Count -eq 1 -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -eq $runningCore[0].pid)
+            $ports = @($listeners | ForEach-Object LocalPort)
+            if ($mixedPort -in $ports -and $apiPort -in $ports) { break }
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($deadline.Elapsed.TotalSeconds -lt 45)
+    if ($runningCore.Count -ne 1 -or $mixedPort -notin $ports -or $apiPort -notin $ports) {
+        throw "$App 的 sing-box 未在作业内启动混合端口与 Clash API。"
+    }
+    if (@($listeners | Where-Object LocalAddress -NE '127.0.0.1').Count) {
+        throw "$App 的 sing-box 出现非回环 TCP 监听。"
+    }
+    Assert-Sha256 $CoreExe $build.baseline.core_sha256
+    Assert-ProxyUnchanged
+    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
+    $controller = $config.experimental.clash_api
+    $node = @($config.outbounds | Where-Object { $_.type -eq 'socks' -and
+        $_.server -eq '127.0.0.1' -and $_.server_port -eq $socksPort })
+    if ($controller.external_controller -cne "127.0.0.1:$apiPort" -or $controller.default_mode -cne 'global' -or
+        -not $controller.secret -or $config.route.final -cne 'proxy' -or $node.Count -ne 1 -or
+        @($config.inbounds | Where-Object { $_.listen -cne '127.0.0.1' -or $_.type -eq 'tun' }).Count) {
+        throw "$App 的 sing-box 活动配置与回环基准不符。"
+    }
+    $status = Get-Content -LiteralPath "$DataRoot/data/store.json" -Raw | ConvertFrom-Json -AsHashtable
+    if ($status.settings.capture_mode -cne 'off' -or $status.settings.tun_enabled -or $status.settings.allow_lan) {
+        throw "$App 的系统代理、TUN 或 LAN 配置与夹具不符。"
+    }
+    $version = Get-CoreApi 'version' $controller.secret
+    $selector = Get-CoreApi 'proxies/proxy' $controller.secret
+    if ($selector.now -cne $node[0].tag) { throw "$App 的 sing-box 未选中回环 SOCKS5 节点。" }
+    $null = Get-CoreApi 'connections' $controller.secret
+    [pscustomobject]@{
+        pid = $runningCore[0].pid; started_utc = $runningCore[0].started_utc; secret = $controller.secret
+        evidence = [ordered]@{
+            pid = $runningCore[0].pid; parent_pid = $runningCore[0].parent_pid
+            started_utc = $runningCore[0].started_utc; sha256 = $build.baseline.core_sha256
+            capture_mode = 'off'; outbound_tag = $selector.now; clash_version = $version
+            listeners = @($listeners | Sort-Object LocalPort | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
+        }
+    }
+}
+
+function Read-TrafficEvidence([LoopbackTraffic]$Fixture, $ActiveCore) {
+    $receipts = @($Fixture.Evidence())
+    $active = @($receipts | Where-Object { $_.SocksAccepted -and $_.HttpAccepted -and
+        $_.ReceivedPayloadBytes -gt 0 -and -not $_.Completed })
+    $snapshot = Get-CoreApi 'connections' $ActiveCore.secret
+    $sourcePorts = @($active | ForEach-Object { [string]$_.ClientPort })
+    $matched = @($snapshot.connections | Where-Object {
+        [string]$_.metadata.sourcePort -in $sourcePorts -and [string]$_.metadata.destinationPort -eq "$originPort" -and
+        $_.metadata.network -eq 'tcp' -and ($_.metadata.destinationIP -eq '127.0.0.1' -or $_.metadata.host -eq '127.0.0.1')
+    } | ForEach-Object {
+        [ordered]@{
+            id = $_.id; source_port = [int]$_.metadata.sourcePort; chains = @($_.chains)
+            download_bytes = [long]$_.download; upload_bytes = [long]$_.upload
+        }
+    })
+    [ordered]@{
+        active_connections = $active.Count
+        completed_requests = @($receipts | Where-Object Completed).Count
+        received_payload_bytes = [long]($receipts | Measure-Object ReceivedPayloadBytes -Sum).Sum
+        clash_matched_connections = $matched.Count; clash_connections = $matched
+        clash_download_total_bytes = [long]$snapshot.downloadTotal
+        clash_upload_total_bytes = [long]$snapshot.uploadTotal
+    }
 }
 
 function Read-Scenario([IntPtr]$Window, [string]$Scenario) {
@@ -216,18 +338,135 @@ function Save-Client([IntPtr]$Window, [string]$Path) {
     } catch { $_.Exception.Message }
 }
 
+function Assert-TrayForwarding([IntPtr]$Window, [PreviewJob]$Job, [string]$CoreExe, $ActiveCore,
+    [LoopbackTraffic]$Fixture) {
+    $before = Read-TrafficEvidence $Fixture $ActiveCore
+    if (-not [PreviewWindow]::PostMessage($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw '无法向 Flutter 窗口发送关闭消息。'
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (-not [PreviewWindow]::IsWindowVisible($Window)) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    if ([PreviewWindow]::IsWindowVisible($Window)) { throw 'Flutter 关闭窗口后没有隐藏到托盘。' }
+    $hidden = Read-TrafficEvidence $Fixture $ActiveCore
+    do {
+        Start-Sleep -Milliseconds 175
+        $after = Read-TrafficEvidence $Fixture $ActiveCore
+        if ($after.received_payload_bytes -gt $hidden.received_payload_bytes -and
+            $after.clash_matched_connections -gt 0) { break }
+    } while ($clock.Elapsed.TotalSeconds -lt 6)
+    $rows = @(Get-Snapshot $Job 'flutter' $CoreExe)
+    if ([PreviewWindow]::Find($Job.RootId) -ne [IntPtr]::Zero -or
+        @($rows | Where-Object { $_.pid -eq $ActiveCore.pid -and $_.started_utc -eq $ActiveCore.started_utc }).Count -ne 1 -or
+        $after.received_payload_bytes -le $hidden.received_payload_bytes -or $after.clash_matched_connections -eq 0) {
+        throw 'Flutter 隐藏后未观察到原 Rust 后端与 sing-box 继续转发。'
+    }
+    [ordered]@{
+        verified = $true; core_pid = $ActiveCore.pid
+        before_close = $before; first_hidden = $hidden; after_hidden = $after
+    }
+}
+
+function Measure-Page([string]$App, [int]$Round, [string]$Scenario, [IntPtr]$Window,
+    [PreviewJob]$Job, [string]$CoreExe, $ActiveCore, [int]$Width, [int]$Height, [int]$Dpi, $Check) {
+    $trial = [ordered]@{
+        app = $App; round = $Round; scenario = $Scenario; core = $ActiveCore.evidence
+        started_utc = [DateTime]::UtcNow.ToString('o'); verified = $false; tray_hide_verified = $false
+        expected_requests = $expectedRequests; expected_payload_bytes = $expectedPayloadBytes
+        tray = $null; failure = $null
+    }
+    $trafficTrials.Add($trial)
+    $fixture = $null
+    try {
+        $fixture = [LoopbackTraffic]::new($mixedPort, $socksPort, $originPort)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $transfer = $fixture.Start()
+        foreach ($index in 1..$sampleCount) {
+            $targetMs = 1000 * ($warmupSeconds + ($index - 1) * $intervalSeconds)
+            $waitMs = $targetMs - $clock.ElapsedMilliseconds
+            if ($waitMs -gt 0) { Start-Sleep -Milliseconds $waitMs }
+            $rows = @()
+            $evidence = $null
+            for ($attempt = 0; $attempt -lt 5; $attempt++) {
+                if ($transfer.IsCompleted) {
+                    $transfer.GetAwaiter().GetResult()
+                    throw "$App $Scenario 流量在完成采样前已经结束。"
+                }
+                $rows = @(Get-Snapshot $Job $App $CoreExe)
+                $sampledAt = [DateTime]::UtcNow.ToString('o')
+                $evidence = Read-TrafficEvidence $fixture $ActiveCore
+                if ($rows.Count -gt 0 -and $evidence.clash_matched_connections -gt 0) { break }
+                Start-Sleep -Milliseconds 225
+            }
+            if ($rows.Count -eq 0 -or $evidence.clash_matched_connections -eq 0 -or
+                @($rows | Where-Object { $_.pid -eq $ActiveCore.pid -and $_.started_utc -eq $ActiveCore.started_utc }).Count -ne 1 -or
+                [PreviewWindow]::Find($Job.RootId) -ne $Window -or [PreviewWindow]::GetForegroundWindow() -ne $Window) {
+                $trial.last_sample_evidence = $evidence
+                throw "$App $Scenario 采样时窗口、内核进程或活跃 SOCKS5 流量不稳定。"
+            }
+            $area = [PreviewWindow]::ClientBounds($Window)
+            if ($area.Width -ne $Width -or $area.Height -ne $Height) {
+                throw "$App 客户区为 $($area.Width)×$($area.Height)，期望 ${Width}×${Height}。"
+            }
+            $samples.Add([ordered]@{
+                app = $App; scenario = $Scenario; round = $Round; index = $index
+                sampled_utc = $sampledAt; elapsed_ms = $clock.ElapsedMilliseconds
+                hwnd = ('0x{0:X}' -f $Window.ToInt64()); client_width = $area.Width; client_height = $area.Height; dpi = $Dpi
+                core_pid = $ActiveCore.pid; processes = $rows; traffic = $evidence
+            })
+        }
+        $Check.screenshot = Save-Client $Window "$out/$App-$Round-$Scenario.png"
+        if ($App -eq 'flutter' -and $Scenario -eq 'nodes') {
+            $trial.tray = Assert-TrayForwarding $Window $Job $CoreExe $ActiveCore $fixture
+            $trial.tray_hide_verified = $true
+        }
+        $transfer.WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
+        $trial.elapsed_ms = $clock.ElapsedMilliseconds
+        $receipts = @($fixture.Evidence())
+        if ($receipts.Count -ne $expectedRequests -or @($receipts | Where-Object {
+            -not $_.SocksAccepted -or -not $_.HttpAccepted -or -not $_.Completed -or
+            $_.ReceivedPayloadBytes -ne [LoopbackTraffic]::PayloadBytes
+        }).Count -or $fixture.RejectedConnections) {
+            throw "$App $Scenario 的 SOCKS5、源站或客户端流量校验失败。"
+        }
+        $trial.verified = $true
+        Write-Host "$App 第 $Round 轮 $Scenario：已验证 $expectedRequests 个 SOCKS5 请求、$expectedPayloadBytes 字节。"
+    } catch {
+        $trial.failure = $_.Exception.Message
+        throw
+    } finally {
+        if ($fixture) {
+            try { $fixture.Dispose() } finally {
+                $receipts = @($fixture.Evidence())
+                $trial.requests = $receipts
+                $trial.socks_requests = @($receipts | Where-Object SocksAccepted).Count
+                $trial.origin_requests = @($receipts | Where-Object HttpAccepted).Count
+                $trial.completed_requests = @($receipts | Where-Object Completed).Count
+                $trial.received_payload_bytes = [long]($receipts | Measure-Object ReceivedPayloadBytes -Sum).Sum
+                $trial.rejected_connections = $fixture.RejectedConnections
+                $trial.refused_socks_destinations = $fixture.RefusedDestinations
+            }
+        }
+    }
+}
+
 function Measure-App([string]$App, [int]$Round, [string]$Exe) {
     $root = Split-Path $Exe -Parent
+    $dataRoot = $dataRoots["$App-$Round"]
+    $coreExe = $stagedCores["$App-$Round"]
+    Assert-PortsFree
     if ($App -eq 'flutter') {
-        $env:SATELITE_PREVIEW_DATA_DIR = "$work/fixture-flutter-$Round"
+        $env:SATELITE_PREVIEW_DATA_DIR = $dataRoot
         $env:SATELITE_PREVIEW_BACKEND = $backendExe
-        Install-Fixture $env:SATELITE_PREVIEW_DATA_DIR
     } else {
         Remove-Item Env:SATELITE_PREVIEW_DATA_DIR, Env:SATELITE_PREVIEW_BACKEND -ErrorAction SilentlyContinue
-        Install-Fixture $root
     }
     $job = [PreviewJob]::new($Exe, $root)
     $window = [IntPtr]::Zero
+    $shutdown = [ordered]@{ app = $App; round = $Round; pid = $job.RootId; requested = $false; forced = $false; exited = $false }
+    $shutdowns.Add($shutdown)
     try {
         Write-Host "启动 $App，轮次 $Round，PID $($job.RootId)。"
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -244,6 +483,7 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
         if (-not [PreviewWindow]::Resize($window, $targetWidth, $targetHeight)) {
             throw "$App 无法调整客户区。"
         }
+        $activeCore = $null
         foreach ($scenario in @('overview','nodes')) {
             $null = [PreviewWindow]::SetForegroundWindow($window)
             Start-Sleep -Milliseconds 350
@@ -256,42 +496,59 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
             $check = [ordered]@{ app = $App; round = $Round; scenario = $scenario; uia = $uia; screenshot = $null }
             $checks.Add($check)
             if (-not $uia.confirmed) { throw "$App $scenario 页面确认失败。" }
-            Start-Sleep -Seconds 15
-            foreach ($index in 1..5) {
-                $rows = @()
-                for ($attempt = 0; $attempt -lt 5; $attempt++) {
-                    $rows = @(Get-Snapshot $job $App)
-                    if ($rows.Count -gt 0) { break }
-                    Start-Sleep -Milliseconds 350
+            if ($scenario -eq 'overview') {
+                Assert-PortsFree
+                if ($App -eq 'flutter') {
+                    # 概览已核对原生标题。960-DIP 客户区内的代理按钮位于状态卡左侧。
+                    $clicked = [PreviewWindow]::ClickClient($window, 315, 241)
+                    $check.proxy_start = @{ method = 'native_click'; clicked = $clicked }
+                    if (-not $clicked) { throw '无法点击 Flutter 概览的代理启动按钮。' }
+                } else {
+                    $check.proxy_start = Read-Scenario $window 'start-proxy'
+                    if (-not $check.proxy_start.confirmed) { throw '无法通过 Windows UIA 启动旧版代理。' }
                 }
-                if ($rows.Count -eq 0 -or [PreviewWindow]::Find($job.RootId) -ne $window -or
-                    [PreviewWindow]::GetForegroundWindow() -ne $window) {
-                    throw "$App 采样时窗口或进程树不稳定。"
+                $activeCore = Get-ActiveCore $job $App $dataRoot $coreExe
+                if ($App -eq 'legacy') {
+                    $check.proxy_running = Read-Scenario $window 'proxy-running'
+                    if (-not $check.proxy_running.confirmed) { throw '旧版概览未显示代理已启动。' }
                 }
-                $area = [PreviewWindow]::ClientBounds($window)
-                if ($area.Width -ne $targetWidth -or $area.Height -ne $targetHeight) {
-                    throw "$App 客户区为 $($area.Width)×$($area.Height)，期望 ${targetWidth}×${targetHeight}。"
-                }
-                $samples.Add([ordered]@{
-                    app = $App; scenario = $scenario; round = $Round; index = $index
-                    sampled_utc = [DateTime]::UtcNow.ToString('o'); hwnd = ('0x{0:X}' -f $window.ToInt64())
-                    client_width = $area.Width; client_height = $area.Height; dpi = $dpi; processes = $rows
-                })
-                if ($index -lt 5) { Start-Sleep -Seconds 2 }
             }
-            $check.screenshot = Save-Client $window "$out/$App-$Round-$scenario.png"
+            Measure-Page $App $Round $scenario $window $job $coreExe $activeCore $targetWidth $targetHeight $dpi $check
         }
+        Assert-ProxyUnchanged
+    } catch {
+        $shutdown.failure = $_.Exception.Message
+        if ($window -ne [IntPtr]::Zero -and [PreviewWindow]::Find($job.RootId) -eq $window) {
+            $shutdown.failure_screenshot = Save-Client $window "$out/$App-$Round-failure.png"
+        }
+        throw
     } finally {
         try {
-            if ($window -ne [IntPtr]::Zero -and [PreviewWindow]::Find($job.RootId) -eq $window) {
-                $null = [PreviewWindow]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+            if ($window -ne [IntPtr]::Zero -and $job.RootId -in $job.ProcessIds()) {
+                if ($App -eq 'flutter') {
+                    if (-not [PreviewWindow]::IsWindowVisible($window)) {
+                        $null = [PreviewWindow]::ShowWindowAsync($window, 5)
+                        Start-Sleep -Milliseconds 300
+                    }
+                    if ([PreviewWindow]::Find($job.RootId) -eq $window) {
+                        $null = [PreviewWindow]::SetForegroundWindow($window)
+                        Start-Sleep -Milliseconds 150
+                        $shutdown.requested = [PreviewWindow]::RequestExit($window)
+                    }
+                    $shutdown.method = 'ctrl-q'
+                } elseif ([PreviewWindow]::Find($job.RootId) -eq $window) {
+                    $shutdown.requested = [PreviewWindow]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+                    $shutdown.method = 'wm_close'
+                }
             }
-            for ($i = 0; $i -lt 12 -and $job.ProcessIds().Count; $i++) { Start-Sleep -Milliseconds 250 }
+            for ($i = 0; $i -lt 40 -and $job.ProcessIds().Count; $i++) { Start-Sleep -Milliseconds 250 }
             if ($job.ProcessIds().Count) {
+                $shutdown.forced = $true
                 $job.Terminate()
                 for ($i = 0; $i -lt 20 -and $job.ProcessIds().Count; $i++) { Start-Sleep -Milliseconds 250 }
             }
             if ($job.ProcessIds().Count) { throw "$App 作业内仍有进程。" }
+            $shutdown.exited = $true
         } finally { $job.Dispose() }
     }
 }
@@ -317,7 +574,7 @@ $webviewExe = Join-Path $runtime.FullName 'msedgewebview2.exe'
 Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
 
 $nodes = @(1..24 | ForEach-Object {
-    $port = 43000 + $_
+    $port = $socksPort - 1 + $_
     $key = [Text.Encoding]::UTF8.GetBytes(('127.0.0.1|{0}|socks5||' -f $port))
     $digest = [Security.Cryptography.SHA256]::HashData($key)
     @{
@@ -336,10 +593,11 @@ Write-JsonFile "$out/fixture.json" @{
     })
     nodes = $nodes; node_order = @($nodes | ForEach-Object { $_.id })
     settings = @{
-        mixed_port = 42080; api_port = 42090; allow_lan = $false; capture_mode = 'off'; tun_enabled = $false
+        mixed_port = $mixedPort; api_port = $apiPort; allow_lan = $false; capture_mode = 'off'; tun_enabled = $false
         auto_start_proxy = $false; silent_start = $false; launch_at_login = $false; close_to_tray = $false
         auto_select = 'off'; mix_mode = $true; locale = 'en'; current_node_id = $nodes[0].id
-        probe_url = 'http://127.0.0.1:9/'
+        core_type = 'singbox'; runtime_source = 'generated'; multi_core_enabled = $false
+        outbound_mode = 'global'; bypass_lan = $false; probe_url = 'http://127.0.0.1:9/'
     }
 }
 $fixtureHash = (Get-FileHash -LiteralPath "$out/fixture.json").Hash.ToLowerInvariant()
@@ -350,27 +608,62 @@ $legacyRuns = @(1..2 | ForEach-Object {
 })
 $backendExe = (Resolve-Path -LiteralPath $backend).Path
 $frontendExe = (Resolve-Path -LiteralPath $frontend).Path
+$dataRoots = [ordered]@{}
+$stagedCores = [ordered]@{}
+foreach ($app in @('legacy','flutter')) {
+    foreach ($round in 1..2) {
+        $key = "$app-$round"
+        $dataRoot = if ($app -eq 'legacy') { Split-Path $legacyRuns[$round - 1] -Parent } else { "$work/fixture-$key" }
+        $dataRoot = [IO.Path]::GetFullPath($dataRoot)
+        if ($app -eq 'flutter') { $null = New-Item -ItemType Directory -Path $dataRoot }
+        Install-Fixture $dataRoot
+        # Both builds prefer the staged app-data binary over the bundled file.
+        # Stage the pinned copy before installing executable-path firewall rules.
+        $null = New-Item -ItemType Directory -Path "$dataRoot/bin" -Force
+        $staged = [IO.Path]::GetFullPath((Join-Path $dataRoot 'bin/sing-box.exe'))
+        Copy-Item -LiteralPath "$legacy/$core" -Destination $staged
+        Assert-Sha256 $staged $build.baseline.core_sha256
+        $dataRoots[$key] = $dataRoot
+        $stagedCores[$key] = $staged
+    }
+}
+$subscriptionPort = 49152 + (($mixedPort * 31 + $apiPort) % 16384)
+$reservedPorts = @($mixedPort, $apiPort, $socksPort, $originPort, $subscriptionPort, 26487)
 $samples = [Collections.Generic.List[object]]::new()
 $checks = [Collections.Generic.List[object]]::new()
+$trafficTrials = [Collections.Generic.List[object]]::new()
+$shutdowns = [Collections.Generic.List[object]]::new()
 $rules = [Collections.Generic.List[string]]::new()
 $failure = $null
+$proxyVerified = $false
+$ruleCleanupErrors = [Collections.Generic.List[string]]::new()
+$httpHandler = [Net.Http.HttpClientHandler]::new()
+$httpHandler.UseProxy = $false
+$httpHandler.AllowAutoRedirect = $false
+$http = [Net.Http.HttpClient]::new($httpHandler)
+$http.Timeout = [TimeSpan]::FromSeconds(2)
 try {
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object Enabled -NE True).Count) {
         throw 'Windows Defender 防火墙配置未启用，跳过应用执行。'
     }
     $internet = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-    $proxyFields = @('ProxyEnable','ProxyServer','AutoConfigURL')
+    $proxyFields = @('ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL')
     $proxyBefore = Get-ItemProperty -LiteralPath $internet | Select-Object -Property $proxyFields
-    if ($proxyBefore.ProxyEnable) { throw 'runner 已启用系统代理。' }
+    if ($proxyBefore.ProxyEnable -or $proxyBefore.AutoConfigURL) { throw 'runner 已启用系统代理或 PAC。' }
     $programs = @($frontendExe, $backendExe, $webviewExe, "$preview/$core") + $legacyRuns +
-        @($legacyRuns | ForEach-Object { Join-Path (Split-Path $_ -Parent) $core })
+        @($legacyRuns | ForEach-Object { Join-Path (Split-Path $_ -Parent) $core }) + @($stagedCores.Values)
+    # Preserve local app/IPC traffic while denying every routable non-loopback
+    # IPv4/IPv6 target for the benchmark executables and the WebView2 Runtime.
+    $blockedAddresses = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255',
+        '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
     foreach ($program in $programs) {
         $rule = "SatelitePreview-$([guid]::NewGuid().ToString('N'))"
         $rules.Add($rule)
         $argsForRule = @{
             Name = $rule; DisplayName = $rule; Direction = 'Outbound'; Action = 'Block'
             Enabled = 'True'; Profile = 'Any'; Program = (Resolve-Path -LiteralPath $program).Path
+            RemoteAddress = $blockedAddresses
         }
         $null = New-NetFirewallRule @argsForRule
         $null = Get-NetFirewallRule -Name $rule -PolicyStore ActiveStore
@@ -390,30 +683,48 @@ try {
     Measure-App 'flutter' 1 $frontendExe
     Measure-App 'flutter' 2 $frontendExe
     Measure-App 'legacy' 2 $legacyRuns[1]
-    $proxyAfter = Get-ItemProperty -LiteralPath $internet | Select-Object -Property $proxyFields
-    if (($proxyBefore | ConvertTo-Json -Compress) -cne ($proxyAfter | ConvertTo-Json -Compress)) {
-        throw '测量期间 Windows 代理配置发生变化。'
-    }
+    Assert-ProxyUnchanged
+    Assert-PortsFree
+    $proxyVerified = $true
 } catch {
     $failure = $_
 } finally {
     try {
+        $http.Dispose()
         foreach ($rule in $rules) {
-            Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            try {
+                Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+                if (Get-NetFirewallRule -Name $rule -PolicyStore ActiveStore -ErrorAction SilentlyContinue) {
+                    throw '规则仍在生效。'
+                }
+            } catch { $ruleCleanupErrors.Add("$rule $($_.Exception.Message)") }
         }
     } finally {
         Write-JsonFile "$out/samples.json" $samples.ToArray()
         Write-JsonFile "$out/window-checks.json" $checks.ToArray()
+        Write-JsonFile "$out/traffic.json" $trafficTrials.ToArray()
         Write-JsonFile "$out/environment.json" @{
             os = [Environment]::OSVersion.VersionString; logical_processors = [Environment]::ProcessorCount
             runner_image = $env:ImageOS; runner_image_version = $env:ImageVersion
             webview2_version = $runtime.Name; fixture_sha256 = $fixtureHash
-            rounds = 2; warmup_seconds = 15; interval_seconds = 2; sample_count_per_trial = 5
-            capture_mode = 'off'; core_running = $false; test_traffic = $false; cdp = $false
-            mixed_port = 42080; api_port = 42090
+            rounds = 2; warmup_seconds = $warmupSeconds; interval_seconds = $intervalSeconds; sample_count_per_trial = $sampleCount
+            capture_mode = 'off'; core_running = $samples.Count -eq (8 * $sampleCount)
+            test_traffic = @($trafficTrials.ToArray() | Where-Object { $_.verified }).Count -eq 8
+            tray_hide_verified = @($trafficTrials.ToArray() | Where-Object { $_.tray_hide_verified }).Count -eq 2
+            windows_proxy_unchanged = $proxyVerified; cdp = $false
+            mixed_port = $mixedPort; api_port = $apiPort
+            app_shutdown = $shutdowns.ToArray()
+            firewall_cleanup_errors = $ruleCleanupErrors.ToArray()
+            traffic = @{
+                scheme = 'socks5'; bind_address = '127.0.0.1'; outbound_socks_port = $socksPort; http_origin_port = $originPort
+                concurrency = [LoopbackTraffic]::Lanes; requests_per_page = $expectedRequests
+                payload_bytes_per_request = [LoopbackTraffic]::PayloadBytes; payload_bytes_per_page = $expectedPayloadBytes
+                paced_chunk_bytes = [LoopbackTraffic]::ChunkBytes; paced_chunk_interval_ms = [LoopbackTraffic]::ChunkIntervalMs
+            }
             failure = if ($failure) { $failure.Exception.Message } else { $null }
         }
     }
 }
 if ($failure) { throw $failure }
+if ($ruleCleanupErrors.Count) { throw "runner 防火墙规则清理失败：$($ruleCleanupErrors -join '；')" }
 & "$PSScriptRoot/Write-Comparison.ps1" -Directory $out

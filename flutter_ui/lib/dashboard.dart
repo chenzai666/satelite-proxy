@@ -130,7 +130,7 @@ class _PowerPanel extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    const Text('预览仅提供本地代理', style: TextStyle(color: muted)),
+                    const Text('关闭接管时可使用本地混合端口', style: TextStyle(color: muted)),
                     const SizedBox(height: 19),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -151,9 +151,10 @@ class _PowerPanel extends StatelessWidget {
                       runSpacing: 7,
                       children: [
                         Tag('出站 · ${_outbound(status?.outboundMode)}'),
-                        Tag('接管 · ${_capture(status?.captureMode)}'),
                       ],
                     ),
+                    const SizedBox(height: 12),
+                    _CaptureControl(controller: controller, mode: status?.captureMode),
                   ],
                 ),
               ),
@@ -172,12 +173,50 @@ String _outbound(String? mode) => switch (mode) {
   _ => '—',
 };
 
-String _capture(String? mode) => switch (mode) {
-  'off' => '关闭',
-  'system' => '系统代理',
-  'tun' => 'TUN',
-  _ => '—',
-};
+class _CaptureControl extends StatelessWidget {
+  const _CaptureControl({required this.controller, required this.mode});
+
+  final PreviewController controller;
+  final CaptureMode? mode;
+
+  @override
+  Widget build(BuildContext context) {
+    final switching = controller.operation == 'set_capture_mode';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('流量接管', style: TextStyle(color: muted)),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final choice in CaptureMode.values)
+              MergeSemantics(
+                child: Semantics(
+                  identifier: 'capture-mode-${choice.name}',
+                  child: ChoiceChip(
+                    label: Text(choice.label, semanticsLabel: '流量接管 ${choice.label}'),
+                    selected: mode == choice,
+                    onSelected: controller.canAct
+                        ? (selected) {
+                            if (selected) controller.setCaptureMode(choice);
+                          }
+                        : null,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (switching)
+          const Semantics(
+            liveRegion: true,
+            child: Text('正在切换接管模式', style: TextStyle(color: muted)),
+          ),
+      ],
+    );
+  }
+}
 
 class _ExitPanel extends StatelessWidget {
   const _ExitPanel({

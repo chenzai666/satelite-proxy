@@ -103,6 +103,12 @@ pub fn cleanup_stale_owned_proxy(app_data_dir: &Path, current_port: u16) -> AppR
     let backend = create_system_proxy();
     let marker_file_exists = owner_path(app_data_dir).exists();
     let marker = load_ownership(app_data_dir);
+    // Flutter preview has no pre-marker releases. Another installation can
+    // legitimately be listening on an identical port, so do not guess ownership.
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    if crate::flutter_backend::active() && marker.is_none() {
+        return Ok(false);
+    }
     let targets = cleanup_targets(marker.as_ref(), current_port);
     for (host, port) in targets {
         if let Some(snapshot) = backend.detect_owned(&host, port)? {

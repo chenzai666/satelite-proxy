@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -35,6 +36,18 @@ struct NodeRow<'a> {
     favorite: bool,
 }
 
+struct StopMonitor<'a> {
+    stop: &'a AtomicBool,
+    thread: std::thread::Thread,
+}
+
+impl Drop for StopMonitor<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
 pub(crate) fn run() -> i32 {
     ACTIVE.store(true, Ordering::Relaxed);
     match serve() {
@@ -54,6 +67,14 @@ fn serve() -> Result<(), String> {
     crate::app_log::init(data.join("logs"));
     let state = AppState::load(data, Some(resources.to_path_buf())).map_err(|e| e.to_string())?;
     configure_preview(&state)?;
+    // A marker from this same isolated data directory is required before
+    // touching Windows proxy state left by an interrupted preview.
+    let port = state.proxy_status().map_err(|e| e.to_string())?.mixed_port;
+    if crate::core::manager::CoreManager::is_port_free(port) {
+        state
+            .cleanup_stale_system_proxy()
+            .map_err(|e| e.to_string())?;
+    }
     let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -61,12 +82,27 @@ fn serve() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // Keep synchronous core operations outside a Tokio worker. Only the existing
     // async diagnostics and delay probes enter its reactor.
-    let result = serve_requests(
-        &state,
-        &async_runtime,
-        io::stdin().lock(),
-        io::stdout().lock(),
-    );
+    let stop_monitor = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        let monitor = scope.spawn(|| {
+            while !stop_monitor.load(Ordering::Acquire) {
+                std::thread::park_timeout(Duration::from_secs(2));
+                if !stop_monitor.load(Ordering::Acquire) {
+                    state.restore_preview_proxy_after_core_exit();
+                }
+            }
+        });
+        let _monitor = StopMonitor {
+            stop: &stop_monitor,
+            thread: monitor.thread().clone(),
+        };
+        serve_requests(
+            &state,
+            &async_runtime,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )
+    });
     state.shutdown_runtime();
     crate::app_log::flush();
     result.map_err(|e| e.to_string())
@@ -117,16 +153,13 @@ fn configure_preview(state: &AppState) -> Result<(), String> {
     state
         .with_store_mut(|store| {
             let settings = &mut store.settings;
-            // Use separate local ports and keep Windows proxy/TUN and auxiliary
-            // listeners out of the preview's lifecycle.
+            // Keep this preview's local listeners separate from the installed app.
             if settings.mixed_port == 2080 {
                 settings.mixed_port = 42080;
             }
             if settings.api_port == 19090 {
                 settings.api_port = 42090;
             }
-            settings.capture_mode = CaptureMode::Off;
-            settings.tun_enabled = false;
             settings.allow_lan = false;
             settings.extra_inbounds.clear();
             settings.multi_core_enabled = false;
@@ -163,14 +196,16 @@ fn serve_requests(
                 continue;
             }
         };
-        let response = match handle_request(state, runtime, &request) {
+        let result = handle_request(state, runtime, &request);
+        let shutdown = request.method == "shutdown" && result.is_ok();
+        let response = match result {
             Ok(result) => json!({"id": request.id, "result": result}),
             Err(error) => json!({"id": request.id, "error": error}),
         };
         serde_json::to_writer(&mut output, &response).map_err(io::Error::other)?;
         output.write_all(b"\n")?;
         output.flush()?;
-        if request.method == "shutdown" {
+        if shutdown {
             break;
         }
     }
@@ -228,11 +263,14 @@ fn handle_request(
             };
             serialize(status.map_err(|e| e.to_string())?)
         }
-        "start" => serialize(
-            state
-                .start_proxy(state.resource_dir.as_deref(), false)
-                .map_err(|e| e.to_string())?,
-        ),
+        "start" => serialize(start_preview(state)?),
+        "set_capture_mode" => {
+            let mode = request.params["mode"]
+                .as_str()
+                .and_then(CaptureMode::parse)
+                .ok_or("流量接管模式无效")?;
+            serialize(change_capture(state, mode)?)
+        }
         "stop" => serialize(state.stop_proxy().map_err(|e| e.to_string())?),
         "import_text" => import_text(state, &request.params),
         "exit_ip" => {
@@ -252,8 +290,65 @@ fn handle_request(
             let row = result.results.first().ok_or("未找到节点")?;
             serialize(row)
         }
-        "shutdown" => Ok(Value::Null),
+        "shutdown" => {
+            state.stop_proxy().map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
         _ => Err("预览版不支持此操作".into()),
+    }
+}
+
+fn start_preview(state: &AppState) -> Result<crate::runtime::ProxyStatus, String> {
+    let was_running = state.is_core_running();
+    state
+        .start_proxy(state.resource_dir.as_deref(), false)
+        .map_err(|error| {
+            if !was_running
+                && state
+                    .proxy_status()
+                    .is_ok_and(|s| s.running || s.system_proxy)
+            {
+                if let Err(rollback) = state.stop_proxy() {
+                    return format!("启动失败：{error}。停止与恢复失败：{rollback}");
+                }
+            }
+            error.to_string()
+        })
+}
+
+fn change_capture(
+    state: &AppState,
+    target: CaptureMode,
+) -> Result<crate::runtime::ProxyStatus, String> {
+    let before = state.proxy_status().map_err(|e| e.to_string())?;
+    let previous = CaptureMode::parse(&before.capture_mode).ok_or("无法读取当前接管模式")?;
+    let resources = state.resource_dir.as_deref();
+    // Restore Windows proxy settings before a TUN restart can drop the listener.
+    if before.system_proxy && target == CaptureMode::Tun {
+        state
+            .set_capture_mode("off", resources)
+            .map_err(|e| e.to_string())?;
+    }
+    match state.set_capture_mode(target.as_str(), resources) {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            let restored = state
+                .set_capture_mode(previous.as_str(), resources)
+                .map_err(|e| e.to_string())
+                .and_then(|status| {
+                    if before.running && !status.running {
+                        start_preview(state)
+                    } else {
+                        Ok(status)
+                    }
+                });
+            match restored {
+                Ok(_) => Err(format!("切换接管失败：{error}。已恢复原接管模式。")),
+                Err(rollback) => Err(format!(
+                    "切换接管失败：{error}。恢复原接管模式失败：{rollback}"
+                )),
+            }
+        }
     }
 }
 

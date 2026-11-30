@@ -15,6 +15,10 @@ on:
         description: 在日志中查看已完成的 Flutter 内存报告
         type: string
         default: ''
+      preview_release_run:
+        description: 发布通过流量对照及接管测试的 Flutter 预览任务编号
+        type: string
+        default: ''
   push:
     branches:
       - main
@@ -30,7 +34,7 @@ concurrency:
 
 jobs:
   flutter-preview:
-    if: github.ref_name == 'flutter-preview' && inputs.flutter_preview && inputs.preview_report_run == ''
+    if: github.ref_name == 'flutter-preview' && inputs.flutter_preview && inputs.preview_report_run == '' && inputs.preview_release_run == ''
     uses: ./.github/workflows/flutter-preview.yml
     with:
       reuse_preview_run: ${{ inputs.preview_build_run }}
@@ -71,6 +75,24 @@ jobs:
           jq '[.[] | {app,scenario,round,confirmed:.uia.confirmed,screenshot}]' window-checks.json
           jq '{os,runner_image,webview2_version,rounds,sample_count_per_trial,core_running,test_traffic}' environment.json
           jq '{source_commit,flutter_exe}' build.json
+
+  flutter-release:
+    if: github.ref_name == 'flutter-preview' && inputs.preview_release_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_RUN: ${{ inputs.preview_release_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 发布独立的 Windows Flutter 预览 ZIP
+        shell: bash
+        run: bash scripts/flutter-preview/publish-release.sh
 
   build:
     if: github.ref_name != 'flutter-preview'

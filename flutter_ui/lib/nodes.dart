@@ -82,7 +82,7 @@ class NodesPage extends StatelessWidget {
                       ),
                     IconButton(
                       tooltip: '刷新节点列表',
-                      onPressed: controller.ready && controller.operation == null
+                      onPressed: controller.canRequest
                           ? controller.refreshNodes
                           : null,
                       icon: const Icon(Icons.refresh_rounded),

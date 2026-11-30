@@ -167,7 +167,7 @@ public static class PreviewWindow
     delegate bool EnumProc(IntPtr hwnd, IntPtr unused);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr unused);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam,
@@ -180,6 +180,7 @@ public static class PreviewWindow
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int length);
@@ -188,6 +189,7 @@ public static class PreviewWindow
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 
     public static string Title(IntPtr hwnd)
     {
@@ -200,7 +202,19 @@ public static class PreviewWindow
 
     // At the benchmark's 960-DIP width the sidebar's second row is centered at
     // (80, 162) from the client origin. Verify the native hit before clicking.
-    public static bool OpenNodes(IntPtr hwnd)
+    public static bool OpenNodes(IntPtr hwnd) => ClickClient(hwnd, 80, 162);
+
+    public static bool RequestExit(IntPtr hwnd)
+    {
+        if (GetForegroundWindow() != hwnd) return false;
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        keybd_event(0x51, 0, 0, UIntPtr.Zero);
+        keybd_event(0x51, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+        return true;
+    }
+
+    public static bool ClickClient(IntPtr hwnd, int xDip, int yDip)
     {
         if (GetForegroundWindow() != hwnd) return false;
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -210,10 +224,11 @@ public static class PreviewWindow
             double scale = Dpi(hwnd) / 96.0;
             var target = new Point
             {
-                x = area.Left + (int)Math.Round(80 * scale),
-                y = area.Top + (int)Math.Round(162 * scale),
+                x = area.Left + (int)Math.Round(xDip * scale),
+                y = area.Top + (int)Math.Round(yDip * scale),
             };
-            if (GetAncestor(WindowFromPoint(target), 2) != hwnd ||
+            if (target.x < area.Left || target.x >= area.Right || target.y < area.Top || target.y >= area.Bottom ||
+                GetAncestor(WindowFromPoint(target), 2) != hwnd ||
                 !SetCursorPos(target.x, target.y)) return false;
             mouse_event(2, 0, 0, 0, UIntPtr.Zero);
             mouse_event(4, 0, 0, 0, UIntPtr.Zero);
