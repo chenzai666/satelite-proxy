@@ -43,16 +43,24 @@ final class WindowsTray with WindowListener, TrayListener {
       _ready = !_disposed;
     } on Object {
       await _removeIcon();
-      if (!_disposed) _notice('托盘初始化失败，仍可通过窗口关闭按钮或 Ctrl+Q 退出。');
+      if (!_disposed) _notice('托盘初始化失败。关闭按钮会最小化窗口，Ctrl+Q 可退出。');
     }
   }
 
   @override
-  void onWindowClose() {
-    if (!_ready) {
-      unawaited(exit());
-    } else {
-      unawaited(_setWindowVisible(false));
+  void onWindowClose() => unawaited(requestWindowClose());
+
+  Future<void> requestWindowClose() async {
+    await _initializing;
+    if (_disposed || _exitRequested) return;
+    if (_ready) {
+      await _setWindowVisible(false);
+      return;
+    }
+    try {
+      await windowManager.minimize();
+    } on Exception {
+      _notice('无法最小化窗口，可使用 Ctrl+Q 退出。');
     }
   }
 
@@ -127,7 +135,7 @@ final class WindowsTray with WindowListener, TrayListener {
     }
   }
 
-  Future<bool> prepareExit() async {
+  Future<bool> _prepareExit() async {
     if (!await _preview.shutdown()) {
       await _setWindowVisible(true);
       _notice(shutdownError);
@@ -142,7 +150,7 @@ final class WindowsTray with WindowListener, TrayListener {
     if (_disposed || _exitRequested) return;
     _exitRequested = true;
     try {
-      if (await prepareExit()) await windowManager.destroy();
+      if (await _prepareExit()) await windowManager.destroy();
     } on Exception {
       await _setWindowVisible(true);
       _notice('无法关闭预览窗口，请重试退出。');

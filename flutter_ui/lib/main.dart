@@ -107,9 +107,8 @@ class _ShellState extends State<_Shell> {
   Future<AppExitResponse> _handleExitRequest() async {
     final tray = _tray;
     if (tray != null) {
-      return await tray.prepareExit()
-          ? AppExitResponse.exit
-          : AppExitResponse.cancel;
+      await tray.requestWindowClose();
+      return AppExitResponse.cancel;
     }
     if (await _preview.shutdown()) return AppExitResponse.exit;
     _showNotice(shutdownError);

@@ -148,7 +148,7 @@ $null = New-Item -ItemType Directory -Path $preview
 Get-ChildItem -LiteralPath $release | Copy-Item -Destination $preview -Recurse
 $previewExe = "$preview/$projectName.exe"
 foreach ($required in @($previewExe, "$preview/flutter_windows.dll", "$preview/data/app.so",
-                         "$preview/data/icudtl.dat")) {
+                         "$preview/data/icudtl.dat", "$preview/data/flutter_assets/lib/assets/satelite-tray.ico")) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Flutter 产物缺少 $required" }
 }
 Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/satelite-proxy.exe", "$legacy/resources" -Destination $preview -Recurse

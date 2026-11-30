@@ -383,6 +383,7 @@ function Assert-TrayForwarding([IntPtr]$Window, [PreviewJob]$Job, [string]$CoreE
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 5)
     if ([PreviewWindow]::IsWindowVisible($Window)) { throw 'Flutter 关闭窗口后没有隐藏到托盘。' }
+    if ($Job.RootId -notin @($Job.ProcessIds())) { throw 'Flutter 窗口关闭后程序已退出。' }
     $hidden = Read-TrafficEvidence $Fixture $ActiveCore
     do {
         Start-Sleep -Milliseconds 175
