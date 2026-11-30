@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+2026-11-30 Flutter 桌面预览：`flutter_ui/` 使用 Dart/Flutter 做概览、节点页和侧栏；Windows Actions 生成标准 runner。Rust 通过 `flutter-preview` 特性和 `--flutter-backend` 启用子进程，分流入口、解析、存储、测速与运行状态复用既有实现；IPC 只走父子进程标准输入输出，数据目录和端口独立，端口占用即失败。基准与正式 v1.0.46 的固定构建比较，使用合成配置、同机同场景，分别保留私有提交与工作集。预览分支及 Actions 产物单独交付。
+
 2026-11-13 节点网格与SOCKS导入：更多按钮必须使用icon-btn并参与卡片头部布局，不能被全局主按钮规则染色或绝对定位盖协议。网格列数按实际容器宽度计算并同步虚拟行，不再仅按window断点猜测。SOCKS的URI先分离userinfo再解析地址，兼容含/的标准Base64；有显式冒号按组件解码一次，无冒号仅对有效UTF-8且含冒号的Base64凭据对解码，内部凭据不再percent decode；普通用户名及空认证保留。SS2022本轮已取消，不夹带修改。新增合成导入/导出回归与真实节点网格浏览器检查，Rust/浏览器/打包仅Actions，版本1.0.46。
 
 2026-11-13 订阅收录手动节点：upsert_subscription在源ID稳定匹配后，根据完整protocol/server/port/config/TLS/transport/UDP及编辑前baseline匹配同订阅appended；完整快照双向唯一才接管，采用手动ID放回源位置、清appended、保留本地编辑及其他手动节点。旧版已有远端副本时迁移选点/收藏/选核/规则/池/链引用，池成员去重后同步单点。未知协议、歧义、源副本已有独立编辑、明确clone、链同时使用双方时保持独立。Rust测试仅Actions，保持1.0.46，本轮不直接修改活动store。

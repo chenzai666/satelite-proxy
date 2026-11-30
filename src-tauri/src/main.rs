@@ -4,7 +4,10 @@
 fn main() {
     #[cfg(target_os = "linux")]
     apply_webkitgtk_workarounds();
-    satelite_proxy_lib::run()
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    std::process::exit(satelite_proxy_lib::run_flutter_preview());
+    #[cfg(not(all(windows, feature = "flutter-preview")))]
+    satelite_proxy_lib::run();
 }
 
 // WebKitGTK ≥2.42 的 DMA-BUF 渲染器在部分 Wayland/Mesa/NVIDIA 栈上创建 surfaceless EGL

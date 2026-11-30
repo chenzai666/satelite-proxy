@@ -306,6 +306,10 @@ impl CoreManager {
         if Self::is_port_free(port) {
             return Ok(());
         }
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        if crate::flutter_backend::active() {
+            return Err(AppError::Core(format!("端口 {port} 已被占用")));
+        }
         let mut killed = kill_listeners_on_port(port);
 
         // No visible listener can still mean teardown residue. Wait a bounded

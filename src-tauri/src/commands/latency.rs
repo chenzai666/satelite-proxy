@@ -28,7 +28,7 @@ fn stream_result(channel: &Channel<LatencyResult>, r: &LatencyResult) {
 /// current display order, so probes launch — and stream back — top to
 /// bottom instead of in store insertion order.
 fn load_nodes_in_display_order(
-    state: &State<'_, AppState>,
+    state: &AppState,
     ids: &Option<Vec<String>>,
 ) -> Result<Vec<crate::domain::ProxyNode>, String> {
     state
@@ -66,7 +66,19 @@ pub async fn test_nodes_latency(
     timeout_ms: Option<u64>,
     on_result: Channel<LatencyResult>,
 ) -> Result<LatencyBatchResult, String> {
-    let nodes = load_nodes_in_display_order(&state, &ids)?;
+    run_latency_test(&state, ids, timeout_ms, |result| {
+        stream_result(&on_result, result)
+    })
+    .await
+}
+
+pub(crate) async fn run_latency_test(
+    state: &AppState,
+    ids: Option<Vec<String>>,
+    timeout_ms: Option<u64>,
+    on_result: impl Fn(&LatencyResult) + Send,
+) -> Result<LatencyBatchResult, String> {
+    let nodes = load_nodes_in_display_order(state, &ids)?;
 
     if nodes.is_empty() {
         return Ok(LatencyBatchResult {
@@ -123,7 +135,7 @@ pub async fn test_nodes_latency(
             fragment,
             fragment_singbox,
             policy,
-            |r| stream_result(&on_result, r),
+            on_result,
         )
         .await?
     } else {
@@ -134,7 +146,7 @@ pub async fn test_nodes_latency(
             Some(30),
             clash,
             probe_url,
-            |r| stream_result(&on_result, r),
+            on_result,
             false,
         )
         .await

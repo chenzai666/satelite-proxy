@@ -1,5 +1,7 @@
 # Satelite
 
+Windows Flutter 预览与现有版本的内存对照见[Flutter 桌面预览说明](docs/flutter-desktop-preview.md)。
+
 ## 本分支 1.0.46
 
 节点网格的更多操作使用独立小号图标按钮，协议标签与按钮分开排列；列数按实际内容宽度调整，避免侧栏或缩放挤压卡片。SOCKS/SOCKS5 链接兼容普通凭据和 Base64 编码的用户名／密码组合，支持标准与 URL-safe Base64；百分号仅在 URI 组件边界解码一次，保留密码内的加号、冒号与字面百分号。

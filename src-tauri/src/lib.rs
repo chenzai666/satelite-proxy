@@ -9,6 +9,8 @@ mod core;
 mod core_selection;
 mod domain;
 mod error;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_backend;
 mod log_listener;
 mod log_retention;
 mod portable;
@@ -105,6 +107,15 @@ pub use domain::{
     TlsConfig, Transport,
 };
 pub use subscription::parse_subscription;
+
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub fn run_flutter_preview() -> i32 {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--flutter-backend")) {
+        flutter_backend::run()
+    } else {
+        2
+    }
+}
 
 pub async fn download_core_to(
     app_data_dir: &std::path::Path,

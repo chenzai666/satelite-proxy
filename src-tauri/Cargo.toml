@@ -9,6 +9,9 @@ edition = "2021"
 name = "satelite_proxy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+flutter-preview = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -42,6 +42,10 @@ pub fn diagnose_network() -> NetworkDiagnosticsResult {
 /// 这样可以验证浏览器/CLIProxy 等应用看到的是否为代理出口。
 #[tauri::command]
 pub async fn check_exit_ip(state: State<'_, AppState>) -> Result<ExitIpInfo, String> {
+    get_exit_ip(&state).await
+}
+
+pub(crate) async fn get_exit_ip(state: &AppState) -> Result<ExitIpInfo, String> {
     use crate::services::network_probe::{route_for_status, same_session};
     if state.is_core_transitioning() {
         return Err("内核正在切换，请稍后检测".into());
