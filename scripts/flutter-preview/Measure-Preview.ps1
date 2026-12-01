@@ -63,10 +63,12 @@ function Invoke-Captured([string]$Exe, [string[]]$Arguments, [int]$Timeout) {
     } finally { Close-Captured $process }
 }
 
-function Install-Fixture([string]$Root) {
+function Install-Fixture([string]$Root, [switch]$CloseToTray) {
     $null = New-Item -ItemType Directory -Path "$Root/data"
-    Copy-Item -LiteralPath "$out/fixture.json" -Destination "$Root/data/store.json"
-    Assert-Sha256 "$Root/data/store.json" $fixtureHash
+    $file = if ($CloseToTray) { 'fixture-flutter.json' } else { 'fixture.json' }
+    $hash = if ($CloseToTray) { $flutterFixtureHash } else { $fixtureHash }
+    Copy-Item -LiteralPath "$out/$file" -Destination "$Root/data/store.json"
+    Assert-Sha256 "$Root/data/store.json" $hash
 }
 
 function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null, [switch]$ExpectError, [int]$TimeoutSeconds = 15) {
@@ -867,6 +869,12 @@ Write-JsonFile "$out/fixture.json" @{
     }
 }
 $fixtureHash = (Get-FileHash -LiteralPath "$out/fixture.json").Hash.ToLowerInvariant()
+$flutterFixture = Get-Content -LiteralPath "$out/fixture.json" -Raw | ConvertFrom-Json -AsHashtable
+# The old host should exit on WM_CLOSE, while the Flutter test separately
+# validates that its persisted tray preference keeps the live core forwarding.
+$flutterFixture.settings.close_to_tray = $true
+Write-JsonFile "$out/fixture-flutter.json" $flutterFixture
+$flutterFixtureHash = (Get-FileHash -LiteralPath "$out/fixture-flutter.json").Hash.ToLowerInvariant()
 $legacyRuns = @(1..2 | ForEach-Object {
     $target = "$work/legacy-$_"
     Copy-Item -LiteralPath $legacy -Destination $target -Recurse
@@ -882,7 +890,7 @@ foreach ($app in @('legacy','flutter')) {
         $dataRoot = if ($app -eq 'legacy') { Split-Path $legacyRuns[$round - 1] -Parent } else { "$work/fixture-$key" }
         $dataRoot = [IO.Path]::GetFullPath($dataRoot)
         if ($app -eq 'flutter') { $null = New-Item -ItemType Directory -Path $dataRoot }
-        Install-Fixture $dataRoot
+        Install-Fixture $dataRoot -CloseToTray:($app -eq 'flutter')
         # Both builds prefer the staged app-data binary over the bundled file.
         # Stage the pinned copy before installing executable-path firewall rules.
         $null = New-Item -ItemType Directory -Path "$dataRoot/bin" -Force
@@ -973,6 +981,7 @@ try {
             os = [Environment]::OSVersion.VersionString; logical_processors = [Environment]::ProcessorCount
             runner_image = $env:ImageOS; runner_image_version = $env:ImageVersion
             webview2_version = $runtime.Name; fixture_sha256 = $fixtureHash
+            flutter_fixture_sha256 = $flutterFixtureHash
             rounds = 2; warmup_seconds = $warmupSeconds; interval_seconds = $intervalSeconds; sample_count_per_trial = $sampleCount
             capture_mode = 'off'; core_running = $samples.Count -eq (8 * $sampleCount)
             test_traffic = @($trafficTrials.ToArray() | Where-Object { $_.verified }).Count -eq 8
