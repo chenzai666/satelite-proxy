@@ -261,7 +261,7 @@ void main() {
         onSort: (_) {},
         grid: false,
         onGrid: (_) {},
-        onNodeEditorRequest: (_, _) => throw StateError('read-only'),
+        onNodeEditorRequest: (_, __) => throw StateError('read-only'),
       )),
     ));
     expect(find.text('自写配置节点为只读'), findsOneWidget);

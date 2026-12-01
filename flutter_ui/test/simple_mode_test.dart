@@ -54,7 +54,7 @@ void main() {
     await tester.ensureVisible(openPro);
     await tester.tap(openPro);
     expect(openedPro, 1);
-    expect(tester.takeException(), isNull());
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

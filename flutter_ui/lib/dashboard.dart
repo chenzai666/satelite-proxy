@@ -732,7 +732,7 @@ class _QuickControls extends StatelessWidget {
     final custom = status?.runtimeProfileId != null;
     final hasNode = status?.currentNodeId != null || (controller.nodes?.isNotEmpty ?? false);
     final controls = [
-      _ModeControl(
+      _ModeControl<OutboundMode>(
         title: '路由模式',
         id: 'outbound-mode',
         options: OutboundMode.values,
@@ -743,7 +743,7 @@ class _QuickControls extends StatelessWidget {
           await controller.setOutboundMode(mode);
         } : null,
       ),
-      _ModeControl(
+      _ModeControl<DashboardAutoSelect>(
         title: '自动选择',
         id: 'auto-select',
         options: DashboardAutoSelect.values,
@@ -761,7 +761,7 @@ class _QuickControls extends StatelessWidget {
         },
         onSelect: canAct && !custom && core != 'mihomo' ? onAutoSelect : null,
       ),
-      _ModeControl(
+      _ModeControl<CaptureMode>(
         title: '流量接管',
         id: 'capture-mode',
         options: CaptureMode.values,

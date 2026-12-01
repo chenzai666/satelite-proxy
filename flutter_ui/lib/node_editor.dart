@@ -569,9 +569,9 @@ class _NodeEditorState extends State<_NodeEditor> {
                   ),
                 ),
               if (_saved)
-                const Padding(
-                  padding: EdgeInsets.only(top: 12),
-                  child: Semantics(liveRegion: true, child: Text('节点已保存。')),
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Semantics(liveRegion: true, child: const Text('节点已保存。')),
                 ),
               if (draft == null && !_loading)
                 TextButton(onPressed: _load, child: const Text('重新读取')),
