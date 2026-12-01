@@ -1,6 +1,6 @@
 # Satelite Flutter 桌面预览
 
-预览版用 Dart 和 Flutter 绘制 Windows 窗口。第一阶段覆盖概览、节点页和侧栏。概览显示当前节点、出口、内核状态和流量，节点页支持搜索、选择、单点测速与粘贴导入。侧栏采用滑动选中背景，页面过渡简短，首页动效按需执行。
+预览版用 Dart 和 Flutter 绘制 Windows 窗口，覆盖概览、节点页和侧栏。概览将出口 IP、节点名称、代理启停与流量接管集中在状态卡，下面显示实时流量与内核运行信息。点击出口左侧的国家代码或地球图标可刷新出口。节点页支持搜索、选择、单点测速与粘贴导入。侧栏采用滑动选中背景。代理运行时，启停按钮周围显示环形动效，系统减少动效或窗口收进托盘时暂停。
 
 Flutter 通过子进程的标准输入和输出调用现有 Rust 应用状态。Rust 负责订阅解析、节点排序、选点、配置生成、内核启停和测速。预览可执行文件旁的 `preview-data` 保存独立的数据，默认混合端口 `42080`，管理端口 `42090`。
 
@@ -8,7 +8,7 @@ Flutter 通过子进程的标准输入和输出调用现有 Rust 应用状态。
 
 ## 构建与对照
 
-Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特性的 Rust 后端。独立的 Flutter GitHub 预发布版提供 Windows x64 便携 ZIP 及实测报告。解压后打开 `satelite_flutter.exe`。
+Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特性的 Rust 后端。从 0.2.1 起，独立 Flutter 预发布版提供 Windows x64 安装 EXE、便携 ZIP 及实测报告。安装包安装到当前用户目录，提供开始菜单入口，卸载保留 `preview-data`。便携包解压后运行 `satelite_flutter.exe`。
 
 对照使用独立合成订阅和本机 SOCKS 转发负载。基线固定为已发布的 Satelite 1.0.46（`cff1205`），两版在同一台 Windows runner 上交叉运行。记录概览、节点页的完整进程树私有提交和工作集，包含代理内核。系统代理配置恢复和 TUN 网卡、接管路由及退出清理单独验证。
 

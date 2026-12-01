@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: 发布独立的 Windows Flutter 预览 ZIP
+      - name: 发布 Windows Flutter 安装包、便携包和实测报告
         shell: bash
         run: bash scripts/flutter-preview/publish-release.sh
 

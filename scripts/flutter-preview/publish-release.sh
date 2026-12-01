@@ -3,7 +3,8 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF_NAME:-}" == flutter-preview ]]
 [[ "${RELEASE_RUN:-}" =~ ^[0-9]+$ ]]
 
-tag=flutter-preview-v0.2.0
+version=0.2.1
+tag="flutter-preview-v$version"
 stage="$(mktemp -d "$RUNNER_TEMP/satelite-preview-publish.XXXXXX")"
 run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN")"
 jq -e --arg repo "$GITHUB_REPOSITORY" '
@@ -16,7 +17,8 @@ jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN/jobs")"
 jq -e '
   any(.jobs[]; .conclusion == "success" and
     any(.steps[]; .name == "采集可见桌面窗口的真实进程内存" and .conclusion == "success") and
-    any(.steps[]; .name == "验证 Windows 系统代理、TUN 和退出恢复" and .conclusion == "success"))
+    any(.steps[]; .name == "验证 Windows 系统代理、TUN 和退出恢复" and .conclusion == "success") and
+    any(.steps[]; .name == "构建并验证 Flutter Windows 安装包" and .conclusion == "success"))
 ' <<< "$jobs" >/dev/null
 
 gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
@@ -26,7 +28,10 @@ gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
 
 cd "$stage"
 cmp package/build.json report/build.json
-sha="$(jq -er 'select(.flutter_exe == "satelite_flutter.exe") | .source_commit | select(test("^[0-9a-f]{40}$"))' package/build.json)"
+sha="$(jq -er --arg version "$version" '
+  select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
+  | .source_commit | select(test("^[0-9a-f]{40}$"))
+' package/build.json)"
 if [[ "$sha" != "$test_sha" ]]; then
   git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
   git -C "$GITHUB_WORKSPACE" diff --exit-code "$sha" "$test_sha" -- flutter_ui src-tauri src index.html \
@@ -44,22 +49,33 @@ for binary in satelite_flutter.exe satelite-proxy.exe; do
   printf '%s  %s\n' "$expected" "package/Satelite-Flutter-Preview/$binary" | sha256sum -c -
 done
 
-portable=Satelite_Flutter_0.2.0_Windows_x64_portable.zip
-evidence=Satelite_Flutter_0.2.0_Windows_x64_memory.zip
-find package report -type f -exec touch -t 202611300000.00 {} +
+installer="Satelite_Flutter_${version}_Windows_x64_setup.exe"
+portable="Satelite_Flutter_${version}_Windows_x64_portable.zip"
+evidence="Satelite_Flutter_${version}_Windows_x64_memory.zip"
+installer_sha="$(jq -er --arg sha "$sha" --arg version "$version" --arg filename "$installer" '
+  select(.schema_version == 1 and .passed == true and .source_commit == $sha and .architecture == "x64"
+    and .version == $version and .installer_asset == $filename and .install_exit_code == 0 and .uninstall_exit_code == 0
+    and .checks.preview_data_retained == true and .checks.installed_payload_hashes == true
+    and .checks.proxy_settings_unchanged == true)
+  | .installer_sha256 | select(test("^[0-9a-f]{64}$"))
+' report/installer-smoke.json)"
+printf '%s  %s\n' "$installer_sha" "package/$installer" | sha256sum -c -
+mv "package/$installer" "$installer"
+find package report -type f -exec touch -t 202612010000.00 {} +
 (cd package && find Satelite-Flutter-Preview build.json -type f | LC_ALL=C sort | zip -q -X "../$portable" -@)
 (cd report && find . -type f | LC_ALL=C sort | zip -q -X "../$evidence" -@)
-sha256sum "$portable" "$evidence" > SHA256SUMS.txt
+sha256sum "$installer" "$portable" "$evidence" > SHA256SUMS.txt
 {
   cat <<'EOF'
-Windows x64 Flutter 预览版。解压便携 ZIP 后运行 `satelite_flutter.exe`，数据写入包内的 `preview-data`。请保留整套文件。
+Windows x64 Flutter 预览版提供安装 EXE 和便携 ZIP。安装包使用当前用户范围，安装后可从开始菜单打开。解压便携包后运行 `satelite_flutter.exe`，请保留整套文件。两种形式均使用各自程序目录中的 `preview-data`。
 
+- 概览重新布局。出口 IP、节点名称、启停动效同卡呈现，实时流量与运行信息紧凑排布。
 - 窗口关闭后收进托盘。点击托盘图标恢复界面，从托盘菜单退出并恢复 Windows 接管设置。
 - 在概览选择关闭、系统代理或 TUN。TUN 需要 Windows 管理员授权。
 - 代理配置、选点、内核启动与停止继续由 Rust 处理。
 - 如需与旧版并排比较，请在任一时刻只让一个客户端接管系统代理或 TUN。
 
-Windows CI 已检查关闭窗口后内核继续转发、系统代理写入与恢复、TUN 网卡和接管路由建立、切回系统代理及退出恢复。
+Windows CI 已检查安装、卸载及数据保留，另检查关窗后继续转发、系统代理和 TUN 的切换与退出恢复。
 
 EOF
   cat report/comparison.md
@@ -70,13 +86,13 @@ EOF
 } > release-notes.md
 
 if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-  gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$sha" --draft \
-    --prerelease --latest=false --title 'Satelite Flutter 0.2.0 预览版' --notes-file release-notes.md
+  gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$test_sha" --draft \
+    --prerelease --latest=false --title "Satelite Flutter $version 预览版" --notes-file release-notes.md
 fi
 release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease,targetCommitish)"
-jq -e --arg sha "$sha" '.isDraft and .isPrerelease and .targetCommitish == $sha' <<< "$release" >/dev/null
+jq -e --arg sha "$test_sha" '.isDraft and .isPrerelease and .targetCommitish == $sha' <<< "$release" >/dev/null
 release_id="$(jq -er .databaseId <<< "$release")"
-for file in "$portable" "$evidence" SHA256SUMS.txt; do
+for file in "$installer" "$portable" "$evidence" SHA256SUMS.txt; do
   expect="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
   current="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
     jq -r --arg name "$file" '.assets[] | select(.name == $name) | .digest')"
@@ -93,4 +109,4 @@ for file in "$portable" "$evidence" SHA256SUMS.txt; do
 done
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
   --notes-file release-notes.md
-[[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$sha" ]]
+[[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$test_sha" ]]
