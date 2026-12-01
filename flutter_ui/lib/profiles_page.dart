@@ -428,7 +428,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
           ],
         ),
         const SizedBox(height: 8),
-        if (_busy)
+        if (_busy && (ModalRoute.of(context)?.isCurrent ?? true))
           const LinearProgressIndicator(semanticsLabel: '正在处理配置'),
         if (_isApplying)
           const Padding(
