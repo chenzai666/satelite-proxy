@@ -32,6 +32,10 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
+if [[ "$version" == 0.2.3 ]]; then
+  jq -e '.service_status_verified == true' package/build.json >/dev/null
+  jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
+fi
 if [[ "$sha" != "$test_sha" ]]; then
   git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
   git -C "$GITHUB_WORKSPACE" diff --exit-code "$sha" "$test_sha" -- flutter_ui src-tauri src index.html \
@@ -80,9 +84,15 @@ Windows x64 Flutter 预览版提供安装 EXE 和便携 ZIP。安装包使用当
 Windows CI 已检查安装、卸载及数据保留，另检查关窗后继续转发、系统代理和 TUN 的切换与退出恢复。
 
 EOF
-  if [[ "$version" == 0.2.2 ]]; then
+  if [[ "$version" == 0.2.2 || "$version" == 0.2.3 ]]; then
     cat <<'EOF'
-本次扩展配置和流量页。配置可浏览、查看详情及在停核时选用，流量可过滤实时、历史和失败记录。侧栏扩展为六个页面。外观提供深浅主题、强调色和独立辉光色；节点支持列表／网格、排序、收藏和复制分享链接。正式版高级规则、订阅自动更新和服务分流诊断仍在迁移。
+配置可浏览、查看详情及在停核时选用，流量可过滤实时、历史和失败记录。侧栏有六个页面。外观提供深浅主题、强调色和独立辉光色。节点支持列表／网格、排序、收藏和复制分享链接。
+
+EOF
+  fi
+  if [[ "$version" == 0.2.3 ]]; then
+    cat <<'EOF'
+服务卡接入正式版同一套 Rust 检测。展开可查看 13 项服务，可重测单项或全部，也可选 1–4 项放在概览。每项按请求显示出口 IP、命中规则、策略链和证据来源。主请求与辅助请求各自显示结果。页面或窗口不可见时暂停自动复测，回到窗口后复用有效结果。
 
 EOF
   fi

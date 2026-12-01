@@ -163,6 +163,7 @@ class _ShellState extends State<_Shell> {
     if (_page == page) return;
     _searchFocus.unfocus();
     setState(() => _page = page);
+    _preview.setDashboardVisible(page == _Page.dashboard);
     _syncWindowTitle();
   }
 

@@ -53,6 +53,7 @@ final class PreviewBackend {
   static const _maxRequestBytes = 1024 * 1024;
   final _pending = <int, Completer<Object?>>{};
   final _disconnected = Completer<BackendFailure>();
+  Future<void> _pipeWrites = Future.value();
   Future<void>? _closing;
   int _nextId = 0;
 
@@ -63,6 +64,7 @@ final class PreviewBackend {
     String method, {
     Map<String, Object?>? params,
     Duration? timeout = const Duration(seconds: 15),
+    bool disconnectOnTimeout = true,
   }) async {
     if (!connected) throw BackendFailure.disconnected;
     final id = ++_nextId;
@@ -82,16 +84,18 @@ final class PreviewBackend {
           : reply.future.timeout(
               timeout,
               onTimeout: () {
-                _disconnect(BackendFailure.timeout);
+                if (disconnectOnTimeout) _disconnect(BackendFailure.timeout);
                 throw BackendFailure.timeout;
               },
             );
-      try {
+      final write = _pipeWrites.then<void>((_) async {
+        if (!connected || !_pending.containsKey(id)) return;
         _process.stdin.add(bytes);
         await _process.stdin.flush();
-      } on Object {
+      });
+      _pipeWrites = write.then<void>((_) {}, onError: (Object _) {
         _disconnect(BackendFailure.disconnected);
-      }
+      });
       return await result;
     } finally {
       _pending.remove(id);
@@ -142,6 +146,7 @@ final class PreviewBackend {
 
   Future<void> _closeInput() async {
     try {
+      await _pipeWrites;
       await _process.stdin.close();
     } on Object {
       // A child that already exited may have closed the input pipe.
@@ -198,6 +203,9 @@ final class ProxyStatus {
       outboundMode = textField(json['outbound_mode']),
       captureMode = CaptureMode.fromJson(json['capture_mode']),
       coreStartedAt = integerField(json['core_started_at']),
+      runtimeProfileId = textField(json['runtime_profile_id']),
+      customInboundPort = integerField(json['custom_inbound_port']),
+      serviceRouteEpoch = integerField(json['service_route_epoch']),
       memoryBytes = integerField(json['core_memory_bytes']),
       hasError = textField(json['error']) != null {
     if (json['running'] is! bool) throw BackendFailure.reply;
@@ -216,11 +224,17 @@ final class ProxyStatus {
   final String? outboundMode;
   final CaptureMode? captureMode;
   final int? coreStartedAt;
+  final String? runtimeProfileId;
+  final int? customInboundPort;
+  final int? serviceRouteEpoch;
   final int? memoryBytes;
   final bool hasError;
 
   bool get transitioning => coreState == 'starting' || coreState == 'stopping';
-  Object get routeKey => (running, coreType, currentNodeId, outboundMode, captureMode);
+  Object get routeKey => (
+    running, coreType, coreStartedAt, runtimeProfileId, outboundMode,
+    currentNodeId, mixedPort, captureMode, customInboundPort,
+  );
 }
 
 final class ProxyNode {

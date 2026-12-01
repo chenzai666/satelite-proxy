@@ -5,6 +5,7 @@ import 'backend.dart';
 import 'dashboard_metrics.dart';
 import 'dashboard_visual.dart';
 import 'preview_controller.dart';
+import 'service_status_card.dart';
 
 class DashboardPage extends StatelessWidget {
   const DashboardPage({
@@ -24,6 +25,8 @@ class DashboardPage extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 16),
       children: [
         _ConnectionCard(controller: controller, status: status, openNodes: openNodes),
+        const SizedBox(height: 14),
+        ServiceStatusCard(monitor: controller.serviceStatus),
         const SizedBox(height: 14),
         DashboardMetrics(status: status, samples: controller.traffic),
       ],

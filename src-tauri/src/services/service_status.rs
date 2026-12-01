@@ -160,6 +160,15 @@ fn select_services(ids: &[String]) -> Result<Vec<Service>, String> {
     Ok(selected)
 }
 
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) fn validate_preview_service_ids(ids: &[String]) -> Result<(), String> {
+    let selected = select_services(ids)?;
+    if selected.len() != ids.len() {
+        return Err("服务 ID 重复".into());
+    }
+    Ok(())
+}
+
 fn http_status(status: u16) -> ServiceStatus {
     match status {
         200..=299 => ServiceStatus::Reachable,

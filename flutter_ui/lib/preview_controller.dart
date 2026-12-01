@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'backend.dart';
 import 'dashboard_appearance.dart';
 import 'dashboard_visual.dart';
+import 'service_status.dart';
 
 final class PreviewController extends ChangeNotifier {
   PreviewController(this._notice);
@@ -13,6 +14,10 @@ final class PreviewController extends ChangeNotifier {
   final void Function(String) _notice;
   final status = ValueNotifier<ProxyStatus?>(null);
   final _readings = <String, LatencyReading>{};
+  late final serviceStatus = ServiceStatusMonitor(
+    check: _checkServices,
+    saveSelection: _saveServiceSelection,
+  );
 
   PreviewBackend? _backend;
   Future<void>? _opening;
@@ -22,8 +27,10 @@ final class PreviewController extends ChangeNotifier {
   Future<bool>? _shutdownFlight;
   Timer? _nextPoll;
   bool _visible = false;
+  bool _dashboardVisible = true;
   bool _closed = false;
   int _backendGeneration = 0;
+  int? _serviceRouteEpoch;
 
   String? operation;
   String? testingNode;
@@ -84,6 +91,7 @@ final class PreviewController extends ChangeNotifier {
       final backend = await PreviewBackend.open();
       _backend = backend;
       _backendGeneration++;
+      _serviceRouteEpoch = null;
       if (_closed) {
         unawaited(backend.close());
         return;
@@ -108,6 +116,12 @@ final class PreviewController extends ChangeNotifier {
           if (!_closed) _notice('无法读取首页动效设置。');
         }
         try {
+          final selection = await backend.request('get_service_card_selection');
+          if (!_closed) serviceStatus.restoreSelection(selection);
+        } on BackendFailure {
+          if (!_closed) serviceStatus.selectionUnavailable();
+        }
+        try {
           await _loadNodes(backend);
         } on BackendFailure {
           if (!_closed) nodesError = '无法读取节点，请重试。';
@@ -123,11 +137,49 @@ final class PreviewController extends ChangeNotifier {
   void setVisible(bool visible) {
     if (_visible == visible || _closed) return;
     _visible = visible;
+    _syncServiceStatus();
     if (visible) {
       _schedule(immediate: true);
     } else {
       _nextPoll?.cancel();
     }
+  }
+
+  void setDashboardVisible(bool visible) {
+    if (_dashboardVisible == visible || _closed) return;
+    _dashboardVisible = visible;
+    _syncServiceStatus();
+  }
+
+  void _syncServiceStatus() {
+    final current = status.value;
+    final session = current == null || !connected
+        ? null : (_backendGeneration, current.routeKey, _serviceRouteEpoch);
+    serviceStatus.update(
+      session: session,
+      enabled: _visible && _dashboardVisible && canAct,
+    );
+  }
+
+  Future<Object?> _checkServices(List<ServiceId> ids) async {
+    final backend = _backend;
+    if (!canAct || backend == null) throw BackendFailure.unavailable;
+    return backend.request(
+      'check_service_status',
+      params: {'ids': ids.map((id) => id.name).toList(growable: false)},
+      timeout: const Duration(seconds: 40),
+      disconnectOnTimeout: false,
+    );
+  }
+
+  Future<Object?> _saveServiceSelection(List<ServiceId> ids) async {
+    final backend = _backend;
+    if (!ready || _closed || exiting || backend == null) throw BackendFailure.unavailable;
+    return backend.request(
+      'set_service_card_selection',
+      params: {'ids': ids.map((id) => id.name).toList(growable: false)},
+      disconnectOnTimeout: false,
+    );
   }
 
   void _schedule({bool immediate = false}) {
@@ -176,6 +228,9 @@ final class PreviewController extends ChangeNotifier {
   void _setStatus(ProxyStatus next, {bool sample = false}) {
     final previous = status.value;
     final changedRoute = previous?.routeKey != next.routeKey;
+    final epoch = next.serviceRouteEpoch;
+    final changedServiceEpoch = epoch != null && epoch != _serviceRouteEpoch;
+    _serviceRouteEpoch = epoch ?? _serviceRouteEpoch;
     if (changedRoute) {
       exitInfo = null;
       traffic = const [];
@@ -189,7 +244,7 @@ final class PreviewController extends ChangeNotifier {
       ]);
     }
     status.value = next;
-    if (changedRoute || previous?.transitioning != next.transitioning) {
+    if (changedRoute || changedServiceEpoch || previous?.transitioning != next.transitioning) {
       _notify();
     }
   }
@@ -450,7 +505,9 @@ final class PreviewController extends ChangeNotifier {
   }
 
   void _notify() {
-    if (!_closed) notifyListeners();
+    if (_closed) return;
+    _syncServiceStatus();
+    notifyListeners();
   }
 
   Future<bool> shutdown() {
@@ -492,6 +549,7 @@ final class PreviewController extends ChangeNotifier {
     if (_closed) return;
     _closed = true;
     _nextPoll?.cancel();
+    _syncServiceStatus();
     try {
       await _opening?.timeout(const Duration(seconds: 3));
     } on TimeoutException {
@@ -510,6 +568,7 @@ final class PreviewController extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(close());
+    serviceStatus.dispose();
     status.dispose();
     super.dispose();
   }

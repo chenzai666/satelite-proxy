@@ -43,6 +43,13 @@ pub async fn check_service_status(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> Result<ServiceStatusBatch, String> {
+    check_service_status_for_state(&state, ids).await
+}
+
+pub(crate) async fn check_service_status_for_state(
+    state: &AppState,
+    ids: Vec<String>,
+) -> Result<ServiceStatusBatch, String> {
     if state.is_core_transitioning() {
         return Err(TRANSITION_ERROR.into());
     }

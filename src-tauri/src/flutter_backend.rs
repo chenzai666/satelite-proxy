@@ -16,6 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -115,7 +116,8 @@ fn serve() -> Result<(), String> {
     let data = preview_data_dir(resources)?;
     let _data_lock = lock_data_dir(&data)?;
     crate::app_log::init(data.join("logs"));
-    let state = AppState::load(data, Some(resources.to_path_buf())).map_err(|e| e.to_string())?;
+    let state =
+        Arc::new(AppState::load(data, Some(resources.to_path_buf())).map_err(|e| e.to_string())?);
     configure_preview(&state)?;
     // A marker from this same isolated data directory is required before
     // touching Windows proxy state left by an interrupted preview.
@@ -146,12 +148,7 @@ fn serve() -> Result<(), String> {
             stop: &stop_monitor,
             thread: monitor.thread().clone(),
         };
-        serve_requests(
-            &state,
-            &async_runtime,
-            io::stdin().lock(),
-            io::stdout().lock(),
-        )
+        serve_requests(&state, &async_runtime, io::stdin().lock(), io::stdout())
     });
     state.shutdown_runtime();
     crate::app_log::flush();
@@ -229,11 +226,13 @@ fn configure_preview(state: &AppState) -> Result<(), String> {
 }
 
 fn serve_requests(
-    state: &AppState,
+    state: &Arc<AppState>,
     runtime: &tokio::runtime::Runtime,
     mut input: impl BufRead,
-    mut output: impl Write,
+    output: impl Write + Send + 'static,
 ) -> io::Result<()> {
+    let output = Arc::new(Mutex::new(output));
+    let mut service_task = ServiceTask::default();
     let mut line = Vec::new();
     while read_request_line(&mut input, &mut line)? {
         let request: Request = match serde_json::from_slice(&line) {
@@ -241,25 +240,101 @@ fn serve_requests(
             Err(_) => {
                 // The parent can retry after a malformed request. Never echo a
                 // request body, since an import may contain credentials.
-                writeln!(output, r#"{{"id":null,"error":"请求格式无效"}}"#)?;
-                output.flush()?;
+                write_reply(&output, json!({"id": null, "error": "请求格式无效"}))?;
                 continue;
             }
         };
+        if request.method == "check_service_status" {
+            if let Err(error) = service_task.start(state, runtime, &output, &request) {
+                write_reply(&output, json!({"id": request.id, "error": error}))?;
+            }
+            continue;
+        }
         let result = handle_request(state, runtime, &request);
         let shutdown = request.method == "shutdown" && result.is_ok();
         let response = match result {
             Ok(result) => json!({"id": request.id, "result": result}),
             Err(error) => json!({"id": request.id, "error": error}),
         };
-        serde_json::to_writer(&mut output, &response).map_err(io::Error::other)?;
-        output.write_all(b"\n")?;
-        output.flush()?;
+        write_reply(&output, response)?;
         if shutdown {
             break;
         }
     }
     Ok(())
+}
+
+fn write_reply(output: &Mutex<impl Write>, response: Value) -> io::Result<()> {
+    let mut frame = serde_json::to_vec(&response).map_err(io::Error::other)?;
+    frame.push(b'\n');
+    let mut output = output
+        .lock()
+        .map_err(|_| io::Error::other("IPC output poisoned"))?;
+    output.write_all(&frame)?;
+    output.flush()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceIds {
+    ids: Vec<String>,
+}
+
+fn service_ids(params: &Value) -> Result<Vec<String>, String> {
+    let selection = ServiceIds::deserialize(params).map_err(|_| "服务检测参数无效")?;
+    crate::services::service_status::validate_preview_service_ids(&selection.ids)?;
+    Ok(selection.ids)
+}
+
+fn service_card_ids(params: &Value) -> Result<Vec<String>, String> {
+    let ids = service_ids(params)?;
+    if ids.len() > 4 {
+        return Err("服务卡片需选择 1–4 项服务".into());
+    }
+    Ok(ids)
+}
+
+#[derive(Default)]
+struct ServiceTask(Option<tokio::task::JoinHandle<()>>);
+
+impl ServiceTask {
+    fn start(
+        &mut self,
+        state: &Arc<AppState>,
+        runtime: &tokio::runtime::Runtime,
+        output: &Arc<Mutex<impl Write + Send + 'static>>,
+        request: &Request,
+    ) -> Result<(), String> {
+        let ids = service_ids(&request.params)?;
+        if self.0.as_ref().is_some_and(|task| !task.is_finished()) {
+            return Err("服务状态检测正在进行".into());
+        }
+        let id = request.id;
+        let state = Arc::clone(state);
+        let output = Arc::clone(output);
+        self.0 = Some(runtime.spawn(async move {
+            let checked = tokio::time::timeout(
+                Duration::from_secs(35),
+                crate::commands::check_service_status_for_state(&state, ids),
+            )
+            .await;
+            let reply = match checked {
+                Ok(Ok(batch)) => json!({"id": id, "result": batch}),
+                Ok(Err(error)) => json!({"id": id, "error": error}),
+                Err(_) => json!({"id": id, "error": "服务状态检测超时"}),
+            };
+            let _ = write_reply(&output, reply);
+        }));
+        Ok(())
+    }
+}
+
+impl Drop for ServiceTask {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
 }
 
 fn read_request_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
@@ -299,7 +374,33 @@ fn handle_request(
     match request.method.as_str() {
         "status" => {
             sample_traffic(state);
-            serialize(state.proxy_status().map_err(|e| e.to_string())?)
+            let before = state.preview_service_route_epoch();
+            let mut result = serialize(state.proxy_status().map_err(|e| e.to_string())?)?;
+            if before == state.preview_service_route_epoch() && !state.is_core_transitioning() {
+                result["service_route_epoch"] = json!(before);
+            }
+            Ok(result)
+        }
+        "get_service_card_selection" => {
+            let ids = state
+                .with_store(|store| Ok(store.settings.flutter_service_card_ids.clone()))
+                .map_err(|_| "无法读取服务卡片选项")?;
+            let saved = json!({"ids": ids});
+            if service_card_ids(&saved).is_ok() {
+                Ok(saved)
+            } else {
+                Ok(json!({"ids": ["google", "github"]}))
+            }
+        }
+        "set_service_card_selection" => {
+            let ids = service_card_ids(&request.params)?;
+            state
+                .with_store_mut(|store| {
+                    store.settings.flutter_service_card_ids.clone_from(&ids);
+                    Ok(())
+                })
+                .map_err(|_| "无法保存服务卡片选项")?;
+            Ok(json!({"ids": ids}))
         }
         "nodes" => list_nodes(state),
         "favorite_node" => {

@@ -1499,6 +1499,11 @@ impl AppState {
         Ok((epoch, status))
     }
 
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    pub(crate) fn preview_service_route_epoch(&self) -> u64 {
+        self.probe_route_epoch.load(Ordering::Acquire)
+    }
+
     fn cache_status(&self, status: &ProxyStatus) {
         let mut status = status.clone();
         if !status.running {

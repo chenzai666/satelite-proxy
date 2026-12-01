@@ -344,6 +344,8 @@ pub struct AppSettings {
     pub hero_style: String,
     #[serde(default)]
     pub ui_motion: UiMotion,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flutter_service_card_ids: Vec<String>,
     /// Frosted-glass look for the repeated glass controls (seg / buttons /
     /// switches). Default true — measured memory cost is ~0 (backdrop blur
     /// costs frame-compositing time, not resident memory; see
@@ -554,6 +556,7 @@ impl Default for AppSettings {
             glow_color: default_glow_color(),
             hero_style: default_hero_style(),
             ui_motion: UiMotion::default(),
+            flutter_service_card_ids: Vec::new(),
             glass_frost: default_glass_frost(),
             tray_icon: TrayIconStyle::default(),
             unload_ui_on_tray: default_unload_ui_on_tray(),

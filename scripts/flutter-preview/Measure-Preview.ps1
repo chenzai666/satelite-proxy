@@ -69,13 +69,20 @@ function Install-Fixture([string]$Root) {
     Assert-Sha256 "$Root/data/store.json" $fixtureHash
 }
 
-function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null) {
+function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null, [switch]$ExpectError) {
     $request = @{ id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Compress
     $Process.StandardInput.WriteLine($request)
     $Process.StandardInput.Flush()
     $line = $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
     if (-not $line) { throw "后端 IPC $Method 未应答。" }
     $reply = $line | ConvertFrom-Json -AsHashtable
+    if ($ExpectError) {
+        if ($reply.id -ne $Id -or -not $reply.Contains('error') -or
+            $reply.error -isnot [string] -or $reply.Contains('result')) {
+            throw "后端 IPC $Method 未拒绝无效请求。"
+        }
+        return
+    }
     if ($reply.id -ne $Id -or -not $reply.Contains('result')) { throw "后端 IPC $Method 失败：$line" }
     return ,$reply.result
 }
@@ -151,11 +158,33 @@ function Test-Backend {
         if ($favorite -ne $true -or $share -notmatch '(?i)^socks(?:5)?://') {
             throw 'Flutter 收藏或分享夹具节点失败。'
         }
+        $initialServices = Invoke-BackendRpc $process 17 'get_service_card_selection'
+        if (($initialServices.ids -join ',') -cne 'google,github') {
+            throw 'Flutter 服务卡默认选项与正式版不符。'
+        }
+        $services = Invoke-BackendRpc $process 18 'set_service_card_selection' @{
+            ids = @('claude','github','chatgpt','youtube')
+        }
+        $savedServices = Invoke-BackendRpc $process 19 'get_service_card_selection'
+        $savedStore = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json
+        if (($services.ids -join ',') -cne 'claude,github,chatgpt,youtube' -or
+            ($savedServices.ids -join ',') -cne ($services.ids -join ',') -or
+            ($savedStore.settings.flutter_service_card_ids -join ',') -cne ($services.ids -join ',')) {
+            throw 'Flutter 服务卡选项未正确保存。'
+        }
+        Invoke-BackendRpc $process 20 'set_service_card_selection' @{ ids = @() } -ExpectError
+        Invoke-BackendRpc $process 21 'set_service_card_selection' @{
+            ids = @('claude','github','chatgpt','youtube','netflix')
+        } -ExpectError
+        Invoke-BackendRpc $process 22 'check_service_status' @{ ids = @('unknown') } -ExpectError
+        Invoke-BackendRpc $process 23 'check_service_status' @{
+            ids = @('github'); target = 'http://127.0.0.1/'
+        } -ExpectError
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -OperationTimeoutSec 5)
         if ([PreviewWindow]::Find($process.Id) -ne [IntPtr]::Zero -or $children.Count -ne 0) {
             throw 'Rust IPC 后端出现了可见窗口或子进程。'
         }
-        $null = Invoke-BackendRpc $process 17 'shutdown'
+        $null = Invoke-BackendRpc $process 24 'shutdown'
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -165,6 +194,7 @@ function Test-Backend {
             exit_code = $process.ExitCode
             appearance_persisted = $true; application_logs = $true; core_logs = $true
             profiles = $true; request_history = $true
+            service_selection = $true; service_request_validation = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }

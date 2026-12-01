@@ -69,6 +69,7 @@ if ($ReuseRunId) {
     $build = Get-Content -LiteralPath "$package/build.json" -Raw | ConvertFrom-Json
     if ($build.source_commit -cne $run.head_sha -or
         $build.preview_version -cne $previewVersion -or
+        $build.service_status_verified -ne $true -or
         $build.baseline.archive_sha256 -cne $baseline.archive_sha256 -or
         $build.flutter.sha256 -cne $sdk.sha256 -or $build.flutter_exe -cne 'satelite_flutter.exe') {
         throw '预览包来源或固定基线与本次测试不符。'
@@ -95,7 +96,7 @@ if ($version.frameworkRevision -cne $sdk.commit -or $version.frameworkVersion -c
     throw 'Flutter SDK 的版本或提交与固定值不符。'
 }
 
-Copy-Item -LiteralPath "$source/pubspec.yaml", "$source/lib" -Destination $project -Recurse
+Copy-Item -LiteralPath "$source/pubspec.yaml", "$source/lib", "$source/test" -Destination $project -Recurse
 $hasLock = Test-Path -LiteralPath "$source/pubspec.lock" -PathType Leaf
 if ($hasLock) { Copy-Item -LiteralPath "$source/pubspec.lock" -Destination $project }
 $nameLine = Select-String -LiteralPath "$source/pubspec.yaml" -Pattern '^name:\s*([a-z][a-z0-9_]*)\s*$'
@@ -117,6 +118,7 @@ try {
     if ($hasLock) { $pubArgs += '--enforce-lockfile' }
     Invoke-Checked $flutter $pubArgs
     Invoke-Checked $flutter @('analyze','--no-pub','--no-fatal-infos')
+    Invoke-Checked $flutter @('test','--no-pub','--reporter','expanded')
     Invoke-Checked $flutter @('build','windows','--release','--no-pub')
 } finally {
     Pop-Location
@@ -143,6 +145,9 @@ try {
     Invoke-Checked cargo ($cargoArgs + '--release')
     Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
         '--features','flutter-preview,tauri/custom-protocol','flutter_')
+    Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
+        '--features','flutter-preview,tauri/custom-protocol','services::service_route::live_tests::',
+        '--','--ignored')
     if ($DebugBackend) { Invoke-Checked cargo $cargoArgs }
 } finally {
     Pop-Location
@@ -168,6 +173,7 @@ $build = [ordered]@{
     baseline = $baseline
     flutter = $sdk
     preview_version = $previewVersion
+    service_status_verified = $true
     source_commit = $env:GITHUB_SHA
     runner_image = $env:ImageOS
     runner_image_version = $env:ImageVersion
