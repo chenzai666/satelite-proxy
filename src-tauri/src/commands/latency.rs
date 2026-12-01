@@ -182,7 +182,16 @@ pub async fn ping_nodes_latency(
     timeout_ms: Option<u64>,
     on_result: Channel<LatencyResult>,
 ) -> Result<LatencyBatchResult, String> {
-    let nodes = load_nodes_in_display_order(&state, &ids)?;
+    run_ping_test(&state, ids, timeout_ms, |r| stream_result(&on_result, r)).await
+}
+
+pub(crate) async fn run_ping_test(
+    state: &AppState,
+    ids: Option<Vec<String>>,
+    timeout_ms: Option<u64>,
+    on_result: impl Fn(&LatencyResult) + Send,
+) -> Result<LatencyBatchResult, String> {
+    let nodes = load_nodes_in_display_order(state, &ids)?;
 
     if nodes.is_empty() {
         return Ok(LatencyBatchResult {
@@ -195,15 +204,9 @@ pub async fn ping_nodes_latency(
     }
 
     // Manual run — bypass cache reads, write fresh results (see test_nodes_latency).
-    let results = ping_nodes_streaming(
-        &nodes,
-        timeout_ms,
-        Some(30),
-        |r| stream_result(&on_result, r),
-        false,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let results = ping_nodes_streaming(&nodes, timeout_ms, Some(30), on_result, false)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let changes = state
         .apply_latency_results(&results)

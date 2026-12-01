@@ -327,6 +327,33 @@ pub(crate) fn read_import_file(params: &Value) -> Result<Value, String> {
     encode(subscription::read_import_file_for_path(&params.path)?)
 }
 
+pub(crate) fn core_support(state: &AppState, params: &Value) -> Result<Value, String> {
+    let params = GetParams::deserialize(params).map_err(|_| "内核兼容报告参数无效")?;
+    encode(subscription::get_subscription_core_support_for_state(
+        state,
+        checked_id(&params.id)?,
+    )?)
+}
+
+pub(crate) fn read_qr_image(params: &Value) -> Result<Value, String> {
+    let params = ReadFileParams::deserialize(params).map_err(|_| "二维码图片参数无效")?;
+    encode(crate::commands::read_qr_image(params.path)?)
+}
+
+pub(crate) fn capture_qr_screen(params: &Value) -> Result<Value, String> {
+    if !params.is_null() && !params.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Err("屏幕扫描参数无效".into());
+    }
+    #[cfg(windows)]
+    {
+        encode(crate::commands::capture_qr_screen_for_preview()?)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台请使用扫描图片中的二维码".into())
+    }
+}
+
 #[derive(Serialize)]
 struct ImportReport {
     id: String,

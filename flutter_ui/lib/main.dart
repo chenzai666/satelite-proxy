@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, PlatformDispatcher;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -12,14 +12,18 @@ import 'appearance.dart';
 import 'backend.dart';
 import 'dashboard.dart';
 import 'dashboard_appearance.dart';
+import 'deep_link.dart';
 import 'desktop_quick_menu.dart';
+import 'l10n.dart';
 import 'legacy_migration.dart';
 import 'logs.dart';
+import 'node_groups.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
 import 'profiles_page.dart';
 import 'settings_page.dart';
 import 'simple_shell.dart';
+import 'single_instance.dart';
 import 'traffic_page.dart';
 import 'ui_motion.dart';
 import 'window_layout.dart';
@@ -27,18 +31,52 @@ import 'windows_tray.dart';
 
 const windowTitle = 'Satelite · Flutter';
 
-Future<void> main() async {
+final _frontendErrorSink = <void Function(String)>[];
+
+void _forwardFrontendError(String summary) {
+  for (final sink in List.of(_frontendErrorSink)) {
+    sink(summary);
+  }
+}
+
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Archive uncaught Flutter framework/render errors into Rust app logs.
+  final previousFlutterError = FlutterError.onError;
+  FlutterError.onError = (details) {
+    _forwardFrontendError(
+      'FlutterError: ${details.exceptionAsString()}\n${details.stack ?? ''}',
+    );
+    if (previousFlutterError != null) {
+      previousFlutterError(details);
+    } else {
+      FlutterError.presentError(details);
+    }
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    _forwardFrontendError('UncaughtError: $error\n$stack');
+    return false;
+  };
+
   if (Platform.isWindows) {
+    if (Platform.environment['GITHUB_ACTIONS'] != 'true') {
+      if (await SingleInstanceBridge.tryNotifyExisting(args)) {
+        exit(0);
+      }
+    }
     await windowManager.ensureInitialized();
     await windowManager.setTitle(windowTitle);
     await windowManager.setPreventClose(true);
   }
-  runApp(const SateliteApp());
+
+  runApp(SateliteApp(initialDeepLink: parseImportDeepLinks(args)));
 }
 
 class SateliteApp extends StatefulWidget {
-  const SateliteApp({super.key});
+  const SateliteApp({super.key, this.initialDeepLink});
+
+  final ImportPrefill? initialDeepLink;
 
   @override
   State<SateliteApp> createState() => _SateliteAppState();
@@ -46,54 +84,77 @@ class SateliteApp extends StatefulWidget {
 
 class _SateliteAppState extends State<SateliteApp> {
   UiMotion _motion = UiMotion.standard;
+  bool _english = false;
 
   void _setMotion(UiMotion motion) {
     if (_motion != motion) setState(() => _motion = motion);
+  }
+
+  void _setEnglish(bool english) {
+    if (_english != english) setState(() => _english = english);
   }
 
   @override
   Widget build(BuildContext context) {
     final system = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final reduced = _motion.reduce(system);
-    return MaterialApp(
-      title: windowTitle,
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: previewTheme(dark: false).copyWith(
-        pageTransitionsTheme: PageTransitionsTheme(builders: {
-          TargetPlatform.windows: PreviewPageTransitionsBuilder(reduced: reduced),
-        }),
+    return AppLocale(
+      english: _english,
+      child: MaterialApp(
+        title: windowTitle,
+        debugShowCheckedModeBanner: false,
+        locale: _english ? const Locale('en') : const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: previewTheme(dark: false).copyWith(
+          pageTransitionsTheme: PageTransitionsTheme(builders: {
+            TargetPlatform.windows: PreviewPageTransitionsBuilder(reduced: reduced),
+          }),
+        ),
+        builder: (context, child) => PreviewMotionScope(
+          reduced: reduced,
+          standard: _motion == UiMotion.standard,
+          child: child!,
+        ),
+        home: _Shell(
+          onMotion: _setMotion,
+          onEnglish: _setEnglish,
+          initialDeepLink: widget.initialDeepLink,
+        ),
       ),
-      builder: (context, child) => PreviewMotionScope(
-        reduced: reduced, standard: _motion == UiMotion.standard, child: child!,
-      ),
-      home: _Shell(onMotion: _setMotion),
     );
   }
 }
 
 enum _Page {
-  dashboard('概览', Icons.dashboard_outlined, Icons.dashboard_rounded, 'Ctrl+1'),
-  nodes('节点', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2'),
-  profiles('配置', Icons.folder_outlined, Icons.folder_rounded, 'Ctrl+3'),
-  traffic('流量', Icons.bar_chart_outlined, Icons.bar_chart_rounded, 'Ctrl+4'),
-  logs('日志', Icons.article_outlined, Icons.article_rounded, 'Ctrl+5'),
-  settings('设置', Icons.settings_outlined, Icons.settings_rounded, 'Ctrl+,');
+  dashboard('概览', 'Overview', Icons.dashboard_outlined, Icons.dashboard_rounded, 'Ctrl+1'),
+  nodes('节点', 'Proxies', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2'),
+  profiles('配置', 'Profiles', Icons.folder_outlined, Icons.folder_rounded, 'Ctrl+3'),
+  traffic('流量', 'Traffic', Icons.bar_chart_outlined, Icons.bar_chart_rounded, 'Ctrl+4'),
+  logs('日志', 'Logs', Icons.article_outlined, Icons.article_rounded, 'Ctrl+5'),
+  settings('设置', 'Settings', Icons.settings_outlined, Icons.settings_rounded, 'Ctrl+,');
 
-  const _Page(this.label, this.outline, this.filled, this.shortcut);
+  const _Page(this.label, this.enLabel, this.outline, this.filled, this.shortcut);
 
   final String label;
+  final String enLabel;
   final IconData outline;
   final IconData filled;
   final String shortcut;
+
+  String localized(BuildContext context) => context.tr(label, enLabel);
 }
 
 class _Shell extends StatefulWidget {
-  const _Shell({required this.onMotion});
+  const _Shell({
+    required this.onMotion,
+    required this.onEnglish,
+    this.initialDeepLink,
+  });
 
   final ValueChanged<UiMotion> onMotion;
+  final ValueChanged<bool> onEnglish;
+  final ImportPrefill? initialDeepLink;
 
   @override
   State<_Shell> createState() => _ShellState();
@@ -107,39 +168,54 @@ class _ShellState extends State<_Shell> {
   late final AppLifecycleListener _lifecycle;
   late final WindowLayout _windowLayout;
   WindowsTray? _tray;
+  SingleInstanceBridge? _singleInstance;
   bool _windowVisible = true;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
   NodeSort _nodeSort = NodeSort.original;
-  bool _nodeGrid = false;
+  bool _nodeGrid = true;
+  NodeGroupBy _nodeGroupBy = NodeGroupBy.defaultOrder;
+  Set<String> _collapsedGroups = const {};
+  String? _lastRuleSetId;
   bool _sidebarCollapsed = false;
   DesktopMode _mode = DesktopMode.pro;
   bool _switchingMode = false;
   String? _settingsSection;
+  String? _logsSource;
   String? _nativeTitle;
+  ImportPrefill? _pendingDeepLink;
+  SimpleImportIntent? _pendingSimpleImport;
   DashboardAppearance? _renderedAppearance;
+  bool? _renderedPureBlack;
   late ThemeData _appearanceTheme;
 
-  ThemeData _themeFor(DashboardAppearance appearance) {
-    if (!identical(appearance, _renderedAppearance)) {
+  ThemeData _themeFor(DashboardAppearance appearance, bool pureBlack) {
+    if (!identical(appearance, _renderedAppearance) || _renderedPureBlack != pureBlack) {
       _appearanceTheme = previewTheme(
         dark: appearance.dark,
         accent: appearance.accent,
         glow: appearance.glow,
         frost: appearance.frost,
+        pureBlack: pureBlack,
       );
       _renderedAppearance = appearance;
+      _renderedPureBlack = pureBlack;
     }
     return _appearanceTheme;
+  }
+
+  void _archiveError(String message) {
+    _preview.logFrontendError(message);
   }
 
   @override
   void initState() {
     super.initState();
     _preview = PreviewController(_showNotice);
+    _frontendErrorSink.add(_archiveError);
     _windowLayout = WindowLayout(_preview, () => _mode);
     _preview.addListener(_syncWindowTitle);
-    _preview.addListener(_syncMotion);
+    _preview.addListener(_syncRootPrefs);
     _lifecycle = AppLifecycleListener(
       onStateChange: _updateVisibility,
       onExitRequested: _handleExitRequest,
@@ -147,11 +223,51 @@ class _ShellState extends State<_Shell> {
     if (Platform.isWindows) {
       _tray = WindowsTray(_preview, windowTitle, _onWindowVisibility, _showNotice)
         ..start();
+      if (Platform.environment['GITHUB_ACTIONS'] != 'true') {
+        unawaited(
+          SingleInstanceBridge.start(onWakeup: _handleWakeup).then((bridge) {
+            if (mounted) {
+              _singleInstance = bridge;
+            } else {
+              unawaited(bridge?.dispose());
+            }
+          }),
+        );
+      }
+    }
+    if (widget.initialDeepLink case final deep?) {
+      _pendingDeepLink = deep;
     }
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_launch());
     });
+  }
+
+  void _handleWakeup(ImportPrefill? deepLink) {
+    if (!mounted) return;
+    if (_tray != null) {
+      unawaited(_tray!.showWindow());
+    }
+    if (deepLink != null) {
+      _acceptDeepLink(deepLink);
+    }
+  }
+
+  void _acceptDeepLink(ImportPrefill link) {
+    if (!mounted) return;
+    if (_mode == DesktopMode.simple) {
+      setState(() {
+        _pendingSimpleImport = SimpleImportIntent(url: link.url, name: link.name);
+      });
+    } else {
+      setState(() {
+        _pendingDeepLink = link;
+        _page = _Page.profiles;
+      });
+      _preview.setDashboardVisible(false);
+      _syncWindowTitle();
+    }
   }
 
   Future<void> _launch() async {
@@ -163,6 +279,9 @@ class _ShellState extends State<_Shell> {
     if (!mounted || !_preview.ready) return;
     await _restoreLayout();
     if (!mounted) return;
+    if (_pendingDeepLink case final pending?) {
+      _acceptDeepLink(pending);
+    }
     if (_preview.settings['silent_start'] == true) await _tray?.hideAtStartup();
     if (mounted && _preview.settings['auto_start_proxy'] == true) {
       await _preview.setProxyRunning(true);
@@ -198,11 +317,17 @@ class _ShellState extends State<_Shell> {
       if (mounted) _showNotice('无法恢复窗口尺寸');
     }
     if (!mounted) return;
+    final rawCollapsed = prefs['pro_collapsed_groups'];
     setState(() {
       _mode = mode;
       _sidebarCollapsed = prefs['pro_sidebar_collapsed'] == true;
       _favorites = prefs['pro_favorites_only'] == true;
-      _nodeGrid = prefs['pro_node_grid'] == true;
+      _nodeGrid = prefs['pro_node_grid'] != false;
+      _nodeGroupBy = NodeGroupBy.fromWire(prefs['pro_node_group_by']);
+      _collapsedGroups = rawCollapsed is List
+          ? rawCollapsed.whereType<String>().toSet()
+          : const {};
+      _lastRuleSetId = textField(prefs['last_rule_set_id']);
       _nodeSort = switch (prefs['pro_node_sort']) {
         'name' => NodeSort.name,
         'latency' => NodeSort.latency,
@@ -246,8 +371,23 @@ class _ShellState extends State<_Shell> {
     }
   }
 
+  Future<String?> _captureQrScreen() async {
+    if (!Platform.isWindows) return null;
+    try {
+      await windowManager.hide();
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      final result = await _preview.requestPage('profiles_capture_qr_screen', const {});
+      return result as String?;
+    } finally {
+      await windowManager.show();
+      await windowManager.focus();
+    }
+  }
+
   Widget _quickMenu() => DesktopQuickMenu(
-    controller: _preview, mode: _mode, onMode: (mode) => unawaited(_changeMode(mode)),
+    controller: _preview,
+    mode: _mode,
+    onMode: (mode) => unawaited(_changeMode(mode)),
   );
 
   void _updateVisibility(AppLifecycleState? state) {
@@ -288,10 +428,13 @@ class _ShellState extends State<_Shell> {
     unawaited(windowManager.setTitle(title));
   }
 
-  void _syncMotion() {
+  void _syncRootPrefs() {
     final motion = _preview.appearance.motion;
+    final english = _preview.english;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _preview.appearance.motion == motion) widget.onMotion(motion);
+      if (!mounted) return;
+      if (_preview.appearance.motion == motion) widget.onMotion(motion);
+      if (_preview.english == english) widget.onEnglish(english);
     });
   }
 
@@ -302,12 +445,13 @@ class _ShellState extends State<_Shell> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _navigate(_Page page, {String? settingsSection}) {
-    if (_page == page) return;
+  void _navigate(_Page page, {String? settingsSection, String? logsSource}) {
+    if (_page == page && settingsSection == null && logsSource == null) return;
     _searchFocus.unfocus();
     setState(() {
       _page = page;
       _settingsSection = settingsSection;
+      if (logsSource != null) _logsSource = logsSource;
     });
     _preview.setDashboardVisible(page == _Page.dashboard);
     _syncWindowTitle();
@@ -322,11 +466,13 @@ class _ShellState extends State<_Shell> {
 
   @override
   void dispose() {
+    _frontendErrorSink.remove(_archiveError);
+    unawaited(_singleInstance?.dispose());
     _windowLayout.dispose();
     _lifecycle.dispose();
     _tray?.dispose();
     _preview.removeListener(_syncWindowTitle);
-    _preview.removeListener(_syncMotion);
+    _preview.removeListener(_syncRootPrefs);
     _preview.dispose();
     _search.dispose();
     _searchFocus.dispose();
@@ -338,19 +484,19 @@ class _ShellState extends State<_Shell> {
     return CallbackShortcuts(
       bindings: {
         if (_mode == DesktopMode.pro) ...{
-        const SingleActivator(LogicalKeyboardKey.digit1, control: true):
-            () => _navigate(_Page.dashboard),
-        const SingleActivator(LogicalKeyboardKey.digit2, control: true):
-            () => _navigate(_Page.nodes),
-        const SingleActivator(LogicalKeyboardKey.digit3, control: true):
-            () => _navigate(_Page.profiles),
-        const SingleActivator(LogicalKeyboardKey.digit4, control: true):
-            () => _navigate(_Page.traffic),
-        const SingleActivator(LogicalKeyboardKey.digit5, control: true):
-            () => _navigate(_Page.logs),
-        const SingleActivator(LogicalKeyboardKey.comma, control: true):
-            () => _navigate(_Page.settings),
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.digit1, control: true):
+              () => _navigate(_Page.dashboard),
+          const SingleActivator(LogicalKeyboardKey.digit2, control: true):
+              () => _navigate(_Page.nodes),
+          const SingleActivator(LogicalKeyboardKey.digit3, control: true):
+              () => _navigate(_Page.profiles),
+          const SingleActivator(LogicalKeyboardKey.digit4, control: true):
+              () => _navigate(_Page.traffic),
+          const SingleActivator(LogicalKeyboardKey.digit5, control: true):
+              () => _navigate(_Page.logs),
+          const SingleActivator(LogicalKeyboardKey.comma, control: true):
+              () => _navigate(_Page.settings),
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
         },
         if (_tray case final tray?)
           const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
@@ -363,7 +509,7 @@ class _ShellState extends State<_Shell> {
           builder: (context, _) {
             final appearance = _preview.appearance;
             return Theme(
-              data: _themeFor(appearance),
+              data: _themeFor(appearance, _preview.pureBlack),
               child: Scaffold(
                 body: !_windowVisible && _preview.settings['unload_ui_on_tray'] == true
                     ? const SizedBox.shrink()
@@ -384,40 +530,50 @@ class _ShellState extends State<_Shell> {
     final content = _mode == DesktopMode.pro ? _buildContent(context, compact, motion) : null;
     final shell = _mode == DesktopMode.simple
         ? SimpleShell(
-            controller: _preview, visible: _windowVisible, quickMenu: _quickMenu(),
+            controller: _preview,
+            visible: _windowVisible,
+            quickMenu: _quickMenu(),
+            importIntent: _pendingSimpleImport,
+            onImportHandled: (intent) {
+              if (identical(_pendingSimpleImport, intent)) {
+                setState(() => _pendingSimpleImport = null);
+              }
+            },
             onOpenPro: () => unawaited(_changeMode(DesktopMode.pro)),
           )
         : constraints.maxWidth < 560
-        ? Column(children: [
-            Expanded(child: content!),
-            _Navigation(page: _page, onSelect: _navigate, motion: motion, compact: true, horizontal: true),
-          ])
-        : Row(children: [
-            _Sidebar(
-              compact: compact || _sidebarCollapsed, page: _page, onSelect: _navigate, motion: motion,
-              controller: _preview,
-              quickMenu: _quickMenu(),
-              toggleCollapse: compact ? null : () {
-                setState(() => _sidebarCollapsed = !_sidebarCollapsed);
-                unawaited(_saveView({'pro_sidebar_collapsed': _sidebarCollapsed}));
-              },
-            ),
-            Expanded(child: content!),
-          ]);
+            ? Column(children: [
+                Expanded(child: content!),
+                _Navigation(
+                  page: _page,
+                  onSelect: _navigate,
+                  motion: motion,
+                  compact: true,
+                  horizontal: true,
+                ),
+              ])
+            : Row(children: [
+                _Sidebar(
+                  compact: compact || _sidebarCollapsed,
+                  page: _page,
+                  onSelect: _navigate,
+                  motion: motion,
+                  controller: _preview,
+                  quickMenu: _quickMenu(),
+                  toggleCollapse: compact
+                      ? null
+                      : () {
+                          setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+                          unawaited(_saveView({'pro_sidebar_collapsed': _sidebarCollapsed}));
+                        },
+                ),
+                Expanded(child: content!),
+              ]);
     return TickerMode(
       enabled: _windowVisible,
       child: MediaQuery(
         data: media.copyWith(disableAnimations: reduced),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(0.73, -1.1),
-              radius: 1.4,
-              colors: [context.colors.surfaceTint.withValues(alpha: 0.13), Colors.transparent],
-            ),
-          ),
-          child: shell,
-        ),
+        child: shell,
       ),
     );
   }
@@ -436,6 +592,7 @@ class _ShellState extends State<_Shell> {
         controller: _preview,
         search: _search,
         onNodeEditorRequest: (method, params) => _preview.requestPage(method.wireName, params),
+        onMihomoRequest: _preview.requestPage,
         searchFocus: _searchFocus,
         favoritesOnly: _favorites,
         onFavoritesChanged: (value) {
@@ -445,23 +602,38 @@ class _ShellState extends State<_Shell> {
         sort: _nodeSort,
         onSort: (value) {
           setState(() => _nodeSort = value);
-          unawaited(_saveView({'pro_node_sort': value == NodeSort.original ? 'default' : value.name}));
+          unawaited(_saveView({
+            'pro_node_sort': value == NodeSort.original ? 'default' : value.name,
+          }));
         },
         grid: _nodeGrid,
         onGrid: (value) {
           setState(() => _nodeGrid = value);
           unawaited(_saveView({'pro_node_grid': value}));
         },
+        groupBy: _nodeGroupBy,
+        onGroupBy: (value) {
+          setState(() => _nodeGroupBy = value);
+          unawaited(_saveView({'pro_node_group_by': value.wire}));
+        },
+        collapsedGroups: _collapsedGroups,
+        onCollapsedGroups: (groups) {
+          setState(() => _collapsedGroups = groups);
+          unawaited(_saveView({'pro_collapsed_groups': groups.toList(growable: false)}));
+        },
         onTestNodes: _preview.testNodes,
+        onPingNodes: _preview.pingNodes,
         onCopyNodes: _preview.copyNodes,
         onDeleteNodes: _preview.deleteNodes,
         onReorderNodes: _preview.reorderNodes,
+        onAppendClipboard: _preview.appendClipboardNodes,
       ),
       _Page.settings => SettingsPage(controller: _preview, initialSection: _settingsSection),
       _Page.logs => LogsPage(
         key: ValueKey(_preview.backendGeneration),
         request: _preview.requestPage,
         visible: _windowVisible,
+        initialSource: _logsSource,
       ),
       _Page.profiles => ProfilesPage(
         key: ValueKey(_preview.backendGeneration),
@@ -469,15 +641,32 @@ class _ShellState extends State<_Shell> {
         available: _preview.ready,
         allowChanges: _preview.canAct,
         configApplyStatus: _preview.configApplyStatus,
+        importPrefill: _pendingDeepLink,
+        onImportPrefillHandled: (prefill) {
+          if (identical(_pendingDeepLink, prefill)) {
+            setState(() => _pendingDeepLink = null);
+          }
+        },
         onPickFile: () async => (await openFile(acceptedTypeGroups: const [
           XTypeGroup(label: '配置文件', extensions: ['yaml', 'yml', 'json', 'txt']),
           XTypeGroup(label: '所有文件'),
         ]))?.path,
+        onPickQrImage: () async => (await openFile(acceptedTypeGroups: const [
+          XTypeGroup(label: '二维码图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif']),
+        ]))?.path,
+        onCaptureQrScreen: Platform.isWindows ? _captureQrScreen : null,
       ),
       _Page.traffic => TrafficPage(
         key: ValueKey(_preview.backendGeneration),
         request: _preview.requestPage,
         visible: _windowVisible,
+        activeCore: _preview.status.value?.coreType ?? _preview.settings['core_type']?.toString(),
+        lastRuleSetId: _lastRuleSetId,
+        onRememberRuleSet: (id) {
+          setState(() => _lastRuleSetId = id);
+          unawaited(_saveView({'last_rule_set_id': id}));
+        },
+        onOpenLogs: (source) => _navigate(_Page.logs, logsSource: source),
       ),
     };
     return Align(
@@ -486,57 +675,62 @@ class _ShellState extends State<_Shell> {
         constraints: const BoxConstraints(maxWidth: 1440),
         child: Padding(
           padding: EdgeInsets.fromLTRB(
-            compact ? 16 : 28, compact ? 17 : 24, compact ? 16 : 28, 0,
+            compact ? 16 : 24,
+            compact ? 14 : 18,
+            compact ? 16 : 24,
+            0,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 8,
+              Row(
                 children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      _page.label,
-                      style: const TextStyle(
-                        fontSize: 29,
-                        height: 1.2,
-                        fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        _page.localized(themedContext),
+                        style: const TextStyle(
+                          fontSize: 22,
+                          height: 1.25,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
                   if (_page == _Page.nodes)
                     Tooltip(
                       message: _preview.status.value?.running == true
-                          ? '请先停止代理，再导入节点'
-                          : '从文本导入节点',
+                          ? themedContext.tr('请先停止代理，再导入节点', 'Stop proxy before importing text')
+                          : themedContext.tr('从文本导入节点', 'Import nodes from text'),
                       child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 13),
+                        ),
                         onPressed: _preview.canImport
-                            ? () => showImportDialog(context, _preview)
+                            ? () => showImportDialog(themedContext, _preview)
                             : null,
-                        icon: const Icon(Icons.add_rounded),
-                        label: const Text('导入节点'),
+                        icon: const Icon(Icons.add_rounded, size: 17),
+                        label: Text(themedContext.tr('导入节点', 'Import')),
                       ),
                     ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               if (_preview.connectionError case final message?)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.only(bottom: 10),
                   child: Panel(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
                     child: Row(
                       children: [
-                        Icon(Icons.error_outline, color: themedContext.colors.error, size: 20),
+                        Icon(Icons.error_outline, color: themedContext.colors.error, size: 19),
                         const SizedBox(width: 8),
                         Expanded(child: Text(message)),
                         TextButton(
                           onPressed: _preview.canConnect ? _preview.connect : null,
-                          child: const Text('重试'),
+                          child: Text(themedContext.tr('重试', 'Retry')),
                         ),
                       ],
                     ),
@@ -544,10 +738,10 @@ class _ShellState extends State<_Shell> {
                 ),
               if (_preview.exiting)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.only(bottom: 10),
                   child: Semantics(
                     liveRegion: true,
-                    child: const Text('正在等待后端完成退出清理…'),
+                    child: Text(themedContext.tr('正在等待后端完成退出清理…', 'Waiting for shutdown cleanup…')),
                   ),
                 ),
               Expanded(
@@ -589,35 +783,58 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final connected = controller.ready;
-    final label = connected
-        ? '后端已连接'
-        : controller.connectionError != null ? '后端未连接' : '正在连接后端';
+    final running = controller.status.value?.running == true;
+    final core = controller.status.value?.coreType ?? controller.settings['core_type']?.toString();
+    final statusLabel = running
+        ? context.tr('代理运行中', 'Proxy running')
+        : connected
+            ? context.tr('已就绪', 'Ready')
+            : controller.connectionError != null
+                ? context.tr('后端未连接', 'Disconnected')
+                : context.tr('连接中…', 'Connecting…');
+
     return AnimatedContainer(
       duration: motion,
       curve: Curves.easeOutCubic,
       width: compact ? 72 : 213,
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLow,
-        border: Border(right: BorderSide(color: context.colors.outline)),
+        color: colors.surfaceContainerLow,
+        border: Border(right: BorderSide(color: context.hairline)),
       ),
-      padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 14),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: 23),
           Padding(
-            padding: EdgeInsets.only(left: compact ? 0 : 8),
+            padding: EdgeInsets.only(left: compact ? 0 : 7),
             child: Row(
               mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
               children: [
                 const _BrandMark(),
                 if (!compact) ...[
                   const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      'Satelite',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Satelite',
+                          style: TextStyle(fontSize: 17.5, height: 1.15, fontWeight: FontWeight.w700),
+                        ),
+                        if (core != null)
+                          Text(
+                            core == 'singbox' ? 'sing-box' : core,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
@@ -634,34 +851,77 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
           ),
-          if (toggleCollapse != null)
-            Align(
-              alignment: compact ? Alignment.center : Alignment.centerLeft,
-              child: IconButton(
-                onPressed: toggleCollapse,
-                tooltip: compact ? '展开侧栏' : '折叠侧栏',
-                icon: Icon(compact ? Icons.keyboard_double_arrow_right_rounded
-                    : Icons.keyboard_double_arrow_left_rounded),
+          Wrap(
+            alignment: compact ? WrapAlignment.center : WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              IconButton(
+                tooltip: controller.appearance.dark
+                    ? context.tr('切换浅色主题', 'Switch to light')
+                    : context.tr('切换深色主题', 'Switch to dark'),
+                onPressed: controller.canAct
+                    ? () => unawaited(controller.updateAppearance({
+                          'theme': controller.appearance.dark ? 'day' : 'aerospace',
+                        }))
+                    : null,
+                icon: Icon(
+                  controller.appearance.dark
+                      ? Icons.light_mode_outlined
+                      : Icons.dark_mode_outlined,
+                  size: 19,
+                ),
               ),
-            ),
-          Align(alignment: compact ? Alignment.center : Alignment.centerLeft, child: quickMenu),
-          Divider(color: context.colors.outline),
+              quickMenu,
+              if (toggleCollapse != null)
+                IconButton(
+                  onPressed: toggleCollapse,
+                  tooltip: compact
+                      ? context.tr('展开侧栏', 'Expand sidebar')
+                      : context.tr('折叠侧栏', 'Collapse sidebar'),
+                  icon: Icon(
+                    compact
+                        ? Icons.keyboard_double_arrow_right_rounded
+                        : Icons.keyboard_double_arrow_left_rounded,
+                    size: 19,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Divider(color: context.hairline, height: 1),
           Padding(
-            padding: EdgeInsets.fromLTRB(compact ? 0 : 8, 8, 0, 14),
+            padding: EdgeInsets.fromLTRB(compact ? 0 : 7, 10, 0, 14),
             child: Tooltip(
-              message: label,
+              message: statusLabel,
               child: Row(
                 mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
                 children: [
-                  Icon(
-                    connected ? Icons.link_rounded : Icons.link_off_rounded,
-                    size: 18,
-                    color: connected ? context.colors.tertiary : context.colors.onSurfaceVariant,
-                    semanticLabel: compact ? label : null,
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: running
+                          ? context.success
+                          : connected
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
+                    ),
                   ),
                   if (!compact) ...[
                     const SizedBox(width: 9),
-                    Flexible(child: Text(label, style: TextStyle(color: context.colors.onSurfaceVariant))),
+                    Flexible(
+                      child: Text(
+                        statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colors.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -677,20 +937,19 @@ class _BrandMark extends StatelessWidget {
   const _BrandMark();
 
   @override
-  Widget build(BuildContext context) => const DecoratedBox(
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [mint, Color(0xFF8EB8FA)],
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(11),
+        color: colors.primaryContainer,
       ),
-    ),
-    child: SizedBox.square(
-      dimension: 37,
-      child: Icon(Icons.satellite_alt_rounded, color: Color(0xFF142432), size: 23),
-    ),
-  );
+      child: SizedBox.square(
+        dimension: 37,
+        child: Icon(Icons.satellite_alt_rounded, color: colors.onPrimaryContainer, size: 21),
+      ),
+    );
+  }
 }
 
 class _Navigation extends StatelessWidget {
@@ -710,6 +969,7 @@ class _Navigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final entries = [
       for (final item in _Page.values)
         _NavButton(
@@ -730,17 +990,14 @@ class _Navigation extends StatelessWidget {
         child: Container(
           height: horizontal ? 49 : 48,
           decoration: BoxDecoration(
-            color: Color.alphaBlend(
-              context.colors.primary.withValues(alpha: 0.14), context.colors.surfaceContainerLow,
-            ),
-            border: Border.all(color: context.colors.primary.withValues(alpha: 0.34)),
-            borderRadius: BorderRadius.circular(12),
+            color: colors.secondaryContainer,
+            borderRadius: BorderRadius.circular(14),
           ),
         ),
       ),
     );
     return Container(
-      color: horizontal ? context.colors.surfaceContainerLow : null,
+      color: horizontal ? colors.surfaceContainerLow : null,
       padding: horizontal ? const EdgeInsets.all(6) : EdgeInsets.zero,
       child: Stack(
         children: [
@@ -777,23 +1034,25 @@ class _NavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? context.colors.primary : context.colors.onSurfaceVariant;
+    final colors = context.colors;
+    final color = selected ? colors.onSecondaryContainer : colors.onSurfaceVariant;
+    final label = item.localized(context);
     return Semantics(
       button: true,
       selected: selected,
-      label: item.label,
+      label: label,
       onTap: onPressed,
       child: Tooltip(
         excludeFromSemantics: true,
-        message: '${item.label} (${item.shortcut})',
+        message: '$label (${item.shortcut})',
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
             onTap: onPressed,
             excludeFromSemantics: true,
-            borderRadius: BorderRadius.circular(12),
-            focusColor: context.colors.primary.withValues(alpha: 0.18),
-            hoverColor: context.colors.onSurface.withValues(alpha: 0.055),
+            borderRadius: BorderRadius.circular(14),
+            focusColor: colors.primary.withValues(alpha: 0.14),
+            hoverColor: colors.onSurface.withValues(alpha: 0.045),
             child: SizedBox(
               height: centered ? 49 : 48,
               child: Padding(
@@ -801,18 +1060,20 @@ class _NavButton extends StatelessWidget {
                 child: ExcludeSemantics(
                   child: Row(
                     mainAxisAlignment: compact || centered
-                        ? MainAxisAlignment.center : MainAxisAlignment.start,
+                        ? MainAxisAlignment.center
+                        : MainAxisAlignment.start,
                     children: [
-                      Icon(selected ? item.filled : item.outline, color: color, size: 22),
+                      Icon(selected ? item.filled : item.outline, color: color, size: 21),
                       if (!compact) ...[
                         const SizedBox(width: 11),
                         Flexible(
                           child: Text(
-                            item.label,
+                            label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: color,
+                              fontSize: 14,
                               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                             ),
                           ),

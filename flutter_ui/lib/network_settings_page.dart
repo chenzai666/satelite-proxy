@@ -70,6 +70,10 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
     for (final key in _textFields)
       key: TextEditingController(text: _savedText(key)),
   };
+  late final _focusNodes = {
+    for (final key in _textFields)
+      key: FocusNode()..addListener(() => _onFocusChange(key)),
+  };
   Timer? _debounce;
   Timer? _copyNotice;
   bool _pending = false;
@@ -135,10 +139,36 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
     }
   }
 
+  void _onFocusChange(String key) {
+    final node = _focusNodes[key];
+    if (node != null && !node.hasFocus && _pending && _enabled) {
+      _debounce?.cancel();
+      unawaited(_applyDraft());
+    }
+  }
+
+  void _flushOnLeave() {
+    if (!_pending || !_enabled || _draft.isEmpty) return;
+    _pending = false;
+    final submitted = Map<String, Object>.of(_draft);
+    try {
+      final patch = _buildPatch(submitted);
+      if (patch.isNotEmpty) {
+        unawaited(widget.onSave(patch, restart: true).catchError((Object _) => _settings));
+      }
+    } on FormatException {
+      // Invalid draft on page exit is discarded rather than throwing in dispose.
+    }
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
+    _flushOnLeave();
     _copyNotice?.cancel();
+    for (final node in _focusNodes.values) {
+      node.dispose();
+    }
     for (final controller in _fields.values) {
       controller.dispose();
     }
@@ -329,6 +359,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
     child: TextField(
       key: ValueKey(key),
       controller: _fields[key],
+      focusNode: _focusNodes[key],
       enabled: !_custom || !_generatedFields.contains(key),
       readOnly: widget.busy && !_working,
       decoration: InputDecoration(labelText: label, hintText: port ? null : 'https://…'),
@@ -336,6 +367,10 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       autocorrect: false,
       enableSuggestions: false,
       onChanged: (value) => _edit(key, value),
+      onEditingComplete: () {
+        _debounce?.cancel();
+        unawaited(_applyDraft());
+      },
     ),
   );
 

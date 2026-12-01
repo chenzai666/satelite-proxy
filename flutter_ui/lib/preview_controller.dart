@@ -55,6 +55,8 @@ final class PreviewController extends ChangeNotifier {
   bool get connected => _backend?.connected == true && connectionError == null;
   int get backendGeneration => _backendGeneration;
   bool get ready => connected && status.value != null;
+  bool get english => settings['locale'] == 'en';
+  bool get pureBlack => uiPreferences['pure_black'] == true;
   bool get canConnect =>
       !_closed && !exiting && !connecting && !connected && operation == null;
   bool get canRequest =>
@@ -442,7 +444,7 @@ final class PreviewController extends ChangeNotifier {
         'profiles_activate', 'profiles_set_mix', 'profiles_remove',
         'profiles_import_url', 'profiles_import_file', 'profiles_import_text',
         'profiles_import_custom', 'profiles_refresh', 'profiles_refresh_all', 'profiles_update',
-        'add_subscription_node',
+        'add_subscription_node', 'set_runtime_source',
       }.contains(method);
       final settingsSnapshot = const {'settings_get', 'settings_update', 'regenerate_api_secret'}
           .contains(method);
@@ -454,7 +456,8 @@ final class PreviewController extends ChangeNotifier {
         'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
         'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',
         'node_editor_add', 'node_editor_update', 'test_custom_nodes_latency',
-        'fetch_mihomo_template', 'save_mihomo_template',
+        'fetch_mihomo_template', 'save_mihomo_template', 'profiles_core_support',
+        'profiles_read_qr_image', 'profiles_capture_qr_screen', 'set_runtime_source',
       }.contains(method);
       Object? result;
       try {
@@ -597,12 +600,32 @@ final class PreviewController extends ChangeNotifier {
     });
   }
 
-  Future<Map<String, LatencyReading>> testNodes(List<String> ids) async {
+  Future<String?> shareNodeUri(String id) async {
+    String? uri;
+    await _run('share_node', '无法获取节点分享链接。', (backend) async {
+      final result = await backend.request('share_node', params: {'id': id});
+      if (result is! String || result.isEmpty) throw BackendFailure.reply;
+      uri = result;
+    });
+    return uri;
+  }
+
+  Future<Map<String, LatencyReading>> testNodes(List<String> ids) =>
+      _probeNodes('test_nodes', ids, '批量检测失败，请稍后重试。');
+
+  Future<Map<String, LatencyReading>> pingNodes(List<String> ids) =>
+      _probeNodes('ping_nodes', ids, 'TCP Ping 失败，请稍后重试。');
+
+  Future<Map<String, LatencyReading>> _probeNodes(
+    String method,
+    List<String> ids,
+    String failureMessage,
+  ) async {
     if (!canAct || ids.isEmpty) return const {};
     final readings = <String, LatencyReading>{};
-    await _run('test_nodes', '批量检测失败，请稍后重试。', (backend) async {
+    await _run(method, failureMessage, (backend) async {
       final result = responseObject(await backend.request(
-        'test_nodes', params: {'ids': ids}, timeout: null,
+        method, params: {'ids': ids}, timeout: null,
       ));
       final rows = result['readings'];
       if (rows is! List) throw BackendFailure.reply;
@@ -614,6 +637,59 @@ final class PreviewController extends ChangeNotifier {
       if (!_closed) _readings.addAll(readings);
     });
     return readings;
+  }
+
+  Future<int?> appendClipboardNodes(String content, {String? subscriptionId}) async {
+    if (!canAct || content.trim().isEmpty) return null;
+    int? count;
+    await _run('append_clipboard_nodes', '粘贴节点失败，请检查分享链接格式及目标订阅。', (backend) async {
+      final result = responseObject(await backend.request(
+        'append_clipboard_nodes',
+        params: {
+          'content': content,
+          if (subscriptionId != null && subscriptionId.isNotEmpty)
+            'subscription_id': subscriptionId,
+        },
+        timeout: const Duration(seconds: 30),
+      ));
+      count = integerField(result['node_count']);
+      await _loadNodes(backend);
+      await _readStatus(backend);
+      if (!_closed && count != null) {
+        final name = textField(result['name']);
+        _notice(name == null ? '已追加 $count 个节点。' : '已向「$name」追加 $count 个节点。');
+      }
+    });
+    return count;
+  }
+
+  Future<bool> setRuntimeSource(String source) => _run(
+    'set_runtime_source',
+    '切换运行配置失败，请检查配置及内核状态。',
+    (backend) async {
+      final updated = await backend.request(
+        'set_runtime_source',
+        params: {'source': source},
+        timeout: const Duration(seconds: 150),
+      );
+      if (_closed) return;
+      _acceptSettings(updated);
+      await _loadNodes(backend);
+      await _readStatus(backend);
+    },
+    refreshAfterFailure: true,
+  );
+
+  void logFrontendError(String message, {String level = 'error'}) {
+    final backend = _backend;
+    if (backend == null || !connected || _closed || exiting) return;
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return;
+    unawaited(backend.request(
+      'log_frontend_event',
+      params: {'level': level, 'message': trimmed.length > 4000 ? trimmed.substring(0, 4000) : trimmed},
+      disconnectOnTimeout: false,
+    ).then<void>((_) {}, onError: (Object _) {}));
   }
 
   Future<void> _writeNodeLinks(Object? result) async {

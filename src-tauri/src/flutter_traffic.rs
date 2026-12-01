@@ -43,6 +43,7 @@ pub(crate) fn dispatch(state: &AppState, method: &str, params: &Value) -> Result
     match method {
         "traffic_read" => encode(read(state, params)),
         "traffic_close_all" => encode(close_all(state, params)),
+        "traffic_clear_history" => encode(clear_history(state, params)),
         _ => Err("未知的流量操作".into()),
     }
 }
@@ -189,6 +190,13 @@ fn close_all(state: &AppState, params: &Value) -> Result<(), String> {
     state
         .close_all_connections_serialized()
         .map_err(|error| format!("关闭连接失败：{error}"))
+}
+
+fn clear_history(state: &AppState, params: &Value) -> Result<(), String> {
+    CloseParams::deserialize(params).map_err(|_| "清空记录参数无效")?;
+    state
+        .clear_request_history_nonblocking()
+        .map_err(|error| format!("清空记录失败：{error}"))
 }
 
 #[derive(Serialize)]

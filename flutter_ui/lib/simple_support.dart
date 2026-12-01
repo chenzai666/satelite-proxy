@@ -79,8 +79,8 @@ class SimpleSurface extends StatelessWidget {
   const SimpleSurface({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-    this.radius = 13,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    this.radius = 16,
     this.selected = false,
     this.active = false,
   });
@@ -94,11 +94,22 @@ class SimpleSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final fill = selected
+        ? Color.alphaBlend(
+            colors.primary.withValues(alpha: colors.brightness == Brightness.dark ? 0.16 : 0.09),
+            Theme.of(context).cardColor,
+          )
+        : Theme.of(context).cardColor;
     return Material(
-      color: selected ? Color.alphaBlend(colors.primary.withValues(alpha: .12), Theme.of(context).cardColor) : Theme.of(context).cardColor,
+      color: fill,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(color: active || selected ? colors.primary.withValues(alpha: active ? .7 : .44) : colors.outline),
+        side: BorderSide(
+          color: active || selected
+              ? colors.primary.withValues(alpha: active ? 0.65 : 0.45)
+              : context.hairline,
+          width: selected || active ? 1.25 : 1,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(padding: padding, child: child),

@@ -87,6 +87,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final content = switch (selected) {
       _Section.app => AppSettingsPage(
         settings: settings, appearance: controller.appearance, busy: busy,
+        pureBlack: controller.pureBlack,
+        onPureBlack: (value) => controller.updateUiPreferences({'pure_black': value}),
         onSave: controller.saveSettings, onAppearance: controller.updateAppearance,
       ),
       _Section.ports => NetworkSettingsPage(

@@ -1,6 +1,6 @@
 use crate::commands::{
-    delete_nodes_from_store, reorder_stored_nodes, run_latency_test, stored_node_draft,
-    update_stored_node,
+    append_clipboard_nodes_for_state, delete_nodes_from_store, reorder_stored_nodes,
+    run_latency_test, run_ping_test, stored_node_draft, update_stored_node,
 };
 use crate::domain::{ManualNodeDraft, Protocol, SubscriptionView};
 use crate::error::{AppError, AppResult};
@@ -53,6 +53,9 @@ pub(crate) fn dispatch(
     ) {
         return Ok(dispatch_editor(state, method, params, rebuild));
     }
+    if method == "append_clipboard_nodes" {
+        return append_clipboard(state, params, rebuild);
+    }
     let ids = node_ids(params)?;
     if state.is_core_transitioning() {
         return Err("内核正在切换，请稍候".into());
@@ -61,7 +64,8 @@ pub(crate) fn dispatch(
         .with_store(require_writable)
         .map_err(|e| e.to_string())?;
     match method {
-        "test_nodes" => test_nodes(state, runtime, ids),
+        "test_nodes" => test_nodes(state, runtime, ids, false),
+        "ping_nodes" => test_nodes(state, runtime, ids, true),
         "copy_nodes" => {
             let links = ids
                 .iter()
@@ -305,12 +309,51 @@ fn persist_editor_node(
     Ok((view, changed))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppendClipboardParams {
+    content: String,
+    subscription_id: Option<String>,
+}
+
+fn append_clipboard(
+    state: &AppState,
+    params: &Value,
+    rebuild: &(dyn Fn() + Sync),
+) -> Result<Value, String> {
+    if state.is_core_transitioning() {
+        return Err("内核正在切换，请稍候".into());
+    }
+    state
+        .with_store(require_writable)
+        .map_err(|e| e.to_string())?;
+    let input = AppendClipboardParams::deserialize(params).map_err(|_| "粘贴节点参数无效")?;
+    if let Some(ref id) = input.subscription_id {
+        if !valid_id(id) {
+            return Err("目标配置标识无效".into());
+        }
+    }
+    let report =
+        append_clipboard_nodes_for_state(state, rebuild, input.content, input.subscription_id)?;
+    Ok(json!({
+        "id": report.subscription.id,
+        "name": report.subscription.name,
+        "node_count": report.node_count,
+        "skipped_count": report.skipped_count,
+    }))
+}
+
 fn test_nodes(
     state: &AppState,
     runtime: &tokio::runtime::Runtime,
     ids: Vec<String>,
+    ping_only: bool,
 ) -> Result<Value, String> {
-    let batch = runtime.block_on(run_latency_test(state, Some(ids), Some(3000), |_| {}))?;
+    let batch = if ping_only {
+        runtime.block_on(run_ping_test(state, Some(ids), Some(3000), |_| {}))?
+    } else {
+        runtime.block_on(run_latency_test(state, Some(ids), Some(3000), |_| {}))?
+    };
     let tested: HashSet<&str> = batch.results.iter().map(|row| row.id.as_str()).collect();
     // The store retains real latency when a later probe only measures TCP.
     let readings = state

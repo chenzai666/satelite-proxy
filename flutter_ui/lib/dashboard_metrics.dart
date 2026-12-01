@@ -21,7 +21,7 @@ class DashboardPanel extends StatelessWidget {
     super.key,
     required this.child,
     this.onTap,
-    this.padding = const EdgeInsets.fromLTRB(18, 16, 18, 16),
+    this.padding = const EdgeInsets.fromLTRB(16, 14, 16, 14),
     this.minHeight = 0,
   });
 
@@ -34,12 +34,13 @@ class DashboardPanel extends StatelessWidget {
   Widget build(BuildContext context) => Material(
     color: Theme.of(context).cardColor,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(26),
-      side: BorderSide(color: context.colors.outline),
+      borderRadius: BorderRadius.circular(16),
+      side: BorderSide(color: context.hairline),
     ),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: minHeight),
         child: Padding(padding: padding, child: child),
@@ -59,18 +60,34 @@ class DashboardCardHeading extends StatelessWidget {
   final Color? color;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Icon(icon, size: 18, color: color ?? context.colors.onSurfaceVariant),
-      const SizedBox(width: 8),
-      Flexible(
-        child: Text(
-          label,
-          style: dashboardMuted(context).copyWith(fontWeight: FontWeight.w600),
+  Widget build(BuildContext context) {
+    final tone = color ?? context.colors.primary;
+    return Row(
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: tone.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Icon(icon, size: 14, color: tone),
         ),
-      ),
-    ],
-  );
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: dashboardMuted(context).copyWith(
+              fontWeight: FontWeight.w600,
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class DashboardRates extends StatelessWidget {
@@ -139,13 +156,13 @@ class _RateCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tone = uploading ? context.uploadColor : context.colors.secondary;
+    final tone = uploading ? context.uploadColor : context.downloadColor;
     final display = dashboardBytes(running == false ? 0 : rate, speed: true);
     final unitAt = display.indexOf(' ');
     final peak = samples.isEmpty ? null : samples.reduce(math.max);
     return DashboardPanel(
       onTap: openTraffic,
-      minHeight: 175,
+      minHeight: 158,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -154,15 +171,16 @@ class _RateCard extends StatelessWidget {
             uploading ? Icons.north_rounded : Icons.south_rounded,
             color: tone,
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 5,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
                 unitAt < 0 ? display : display.substring(0, unitAt),
                 style: TextStyle(
-                  fontSize: 30, height: 1.1, fontWeight: FontWeight.w700,
+                  fontSize: 27, height: 1.08, fontWeight: FontWeight.w700,
                   color: context.colors.onSurface, fontFeatures: numeric,
                 ),
               ),
@@ -170,9 +188,9 @@ class _RateCard extends StatelessWidget {
                 Text(display.substring(unitAt + 1), style: dashboardMuted(context)),
             ],
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 6),
           Wrap(
-            spacing: 13,
+            spacing: 12,
             runSpacing: 4,
             children: [
               _RateFact('累计', dashboardBytes(total)),
@@ -182,14 +200,14 @@ class _RateCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 6),
           Semantics(
             image: true,
             label: uploading ? '上传速率历史' : '下载速率历史',
             child: RepaintBoundary(
               child: CustomPaint(
-                size: const Size.fromHeight(40),
-                painter: _TrafficPlot(samples, tone, grid: context.colors.outline, latest: true),
+                size: const Size.fromHeight(38),
+                painter: _TrafficPlot(samples, tone, grid: context.hairline, latest: true),
               ),
             ),
           ),

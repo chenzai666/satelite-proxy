@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 import 'backend.dart' show responseObject;
+import 'deep_link.dart';
+import 'l10n.dart';
+import 'qr_scanner.dart';
 
 part 'profiles_editor.dart';
 
@@ -17,7 +20,10 @@ enum ProfilesMethod {
   setMix('profiles_set_mix'),
   remove('profiles_remove'),
   rawConfig('profiles_raw_config'),
+  coreSupport('profiles_core_support'),
   readImportFile('profiles_read_import_file'),
+  readQrImage('profiles_read_qr_image'),
+  captureQrScreen('profiles_capture_qr_screen'),
   importUrl('profiles_import_url'),
   importText('profiles_import_text'),
   importCustom('profiles_import_custom'),
@@ -33,6 +39,7 @@ typedef ProfilesRequest = Future<Object?> Function(
   Map<String, Object?> params,
 );
 typedef ProfileFilePicker = Future<String?> Function();
+typedef ScreenQrCapture = Future<String?> Function();
 
 class ProfilesPage extends StatefulWidget {
   const ProfilesPage({
@@ -41,21 +48,21 @@ class ProfilesPage extends StatefulWidget {
     this.available = true,
     this.allowChanges = true,
     this.onPickFile,
+    this.onPickQrImage,
+    this.onCaptureQrScreen,
+    this.importPrefill,
+    this.onImportPrefillHandled,
     this.configApplyStatus,
   });
 
   final ProfilesRequest request;
-
-  /// Whether the preview IPC connection can read profiles.
   final bool available;
-
-  /// The shell may disable writes during another operation or a transition.
   final bool allowChanges;
-
-  /// Selects one local file. Cancellation returns null.
   final ProfileFilePicker? onPickFile;
-
-  /// The formal rebuild worker's last reported phase.
+  final ProfileFilePicker? onPickQrImage;
+  final ScreenQrCapture? onCaptureQrScreen;
+  final ImportPrefill? importPrefill;
+  final ValueChanged<ImportPrefill>? onImportPrefillHandled;
   final String? configApplyStatus;
 
   @override
@@ -75,15 +82,27 @@ class _Profile {
         skipped = row['skipped_count'] as int,
         updated = row['last_update'] as int,
         autoUpdate = row['auto_update'] as bool,
-        interval = row['auto_update_interval_min'] as int;
+        interval = row['auto_update_interval_min'] as int,
+        traffic = row['traffic'] is Map<String, Object?>
+            ? responseObject(row['traffic'])
+            : null;
 
   final String id, name, source, sourceLabel;
   final String? core, format;
   final bool active, autoUpdate;
   final int nodes, skipped, updated, interval;
+  final Map<String, Object?>? traffic;
 
   bool get isCustom => source == 'custom';
   String get title => name.trim().isEmpty ? '未命名配置' : name;
+
+  double? get quotaRatio {
+    final total = traffic?['total'];
+    if (total is! num || total <= 0) return null;
+    final up = (traffic?['upload'] as num?) ?? 0;
+    final down = (traffic?['download'] as num?) ?? 0;
+    return ((up + down) / total).clamp(0.0, 1.0).toDouble();
+  }
 }
 
 class _ProfilesSnapshot {
@@ -126,6 +145,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
   bool _busy = false;
   bool _reloadAfterApply = false;
   String? _error;
+  ImportPrefill? _handledPrefill;
 
   int get _offset => _snapshot?.offset ?? 0;
   bool get _canRead => widget.available && !_busy;
@@ -137,6 +157,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
   void initState() {
     super.initState();
     if (widget.available) unawaited(_load(0));
+    _schedulePrefill();
   }
 
   @override
@@ -153,6 +174,24 @@ class _ProfilesPageState extends State<ProfilesPage> {
         unawaited(_load(_offset, preserveError: !connected));
       }
     }
+    if (!identical(oldWidget.importPrefill, widget.importPrefill)) {
+      _schedulePrefill();
+    }
+  }
+
+  void _schedulePrefill() {
+    final prefill = widget.importPrefill;
+    if (prefill == null || identical(_handledPrefill, prefill)) return;
+    _handledPrefill = prefill;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(widget.importPrefill, prefill)) return;
+      unawaited(_openPrefilled(
+        kind: _ImportKind.url,
+        url: prefill.url,
+        name: prefill.name,
+        onDone: () => widget.onImportPrefillHandled?.call(prefill),
+      ));
+    });
   }
 
   @override
@@ -222,6 +261,20 @@ class _ProfilesPageState extends State<ProfilesPage> {
         );
       });
 
+  Future<void> _showCoreSupport(_Profile profile) =>
+      _run('无法读取逐内核兼容报告，请稍后重试。', () async {
+        final reply = await widget.request(
+          ProfilesMethod.coreSupport,
+          {'id': profile.id},
+        );
+        if (!mounted || !widget.available) return;
+        final data = reply == null ? null : responseObject(reply);
+        await showDialog<void>(
+          context: context,
+          builder: (context) => _CoreSupportDialog(title: profile.title, data: data),
+        );
+      });
+
   Future<void> _activate(_Profile profile) => _writeSnapshot(
         ProfilesMethod.activate,
         {'id': profile.id, 'offset': _offset},
@@ -244,7 +297,6 @@ class _ProfilesPageState extends State<ProfilesPage> {
       try {
         _setSnapshot(_ProfilesSnapshot(await widget.request(method, params)));
       } on Object {
-        // The shared activation can save successfully before a restart fails.
         if (mounted && widget.available) {
           try {
             await _read(_offset);
@@ -275,6 +327,103 @@ class _ProfilesPageState extends State<ProfilesPage> {
     );
   }
 
+  Future<void> _openPrefilled({
+    required _ImportKind kind,
+    String? url,
+    String? content,
+    String? name,
+    VoidCallback? onDone,
+  }) async {
+    try {
+      if (!widget.available || !widget.allowChanges || _isApplying) return;
+      final report = await showDialog<_ImportReport>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => _ImportDialog(
+          initial: {
+            'source_kind': kind == _ImportKind.url
+                ? 'url'
+                : kind == _ImportKind.custom
+                    ? 'custom'
+                    : 'text',
+            if (name != null) 'name': name,
+            if (url != null) 'url': url,
+            if (content != null) 'content': content,
+            'auto_update': true,
+            'auto_update_interval_min': 1440,
+          },
+          request: (method, params) {
+            if (!mounted || !widget.available || !widget.allowChanges || _isApplying) {
+              throw StateError('配置操作暂不可用');
+            }
+            return widget.request(method, params);
+          },
+          onPickFile: widget.onPickFile,
+        ),
+      );
+      if (report != null) {
+        await _reloadAfterWrite(0);
+        await _showSkipped([report]);
+      }
+    } finally {
+      onDone?.call();
+    }
+  }
+
+  Future<void> _scanQrFromImage() async {
+    final pick = widget.onPickQrImage;
+    if (!_canWrite || pick == null) return;
+    await _run('读取二维码图片失败，请确认图片清晰且不超过 16 MB。', () async {
+      final path = await pick();
+      if (!mounted || path == null) return;
+      final dataUrl = (await widget.request(
+        ProfilesMethod.readQrImage,
+        {'path': path},
+      )) as String;
+      await _finishQrDecode(dataUrl);
+    });
+  }
+
+  Future<void> _scanQrFromScreen() async {
+    final capture = widget.onCaptureQrScreen;
+    if (!_canWrite || capture == null) return;
+    await _run('屏幕二维码扫描失败，请确认二维码清晰可见或改用图片扫描。', () async {
+      final dataUrl = await capture();
+      if (!mounted || dataUrl == null || dataUrl.isEmpty) return;
+      await _finishQrDecode(dataUrl);
+    });
+  }
+
+  Future<void> _finishQrDecode(String dataUrl) async {
+    final raw = await decodeQrFromDataUrl(dataUrl);
+    if (!mounted) return;
+    if (raw == null || raw.trim().isEmpty) {
+      setState(() => _error = context.tr('未在图像中识别到二维码。', 'No QR code found in the image.'));
+      return;
+    }
+    final target = classifyQrPayload(raw);
+    if (target == null) {
+      setState(() => _error = context.tr(
+            '二维码内容不是支持的订阅链接或节点分享链接。',
+            'QR code does not contain a supported subscription URL or node link.',
+          ));
+      return;
+    }
+    if (target.kind == QrImportKind.subscriptionUrl) {
+      await _openPrefilled(
+        kind: _ImportKind.url,
+        url: target.value,
+        name: target.name,
+      );
+    } else {
+      await _openPrefilled(
+        kind: _ImportKind.text,
+        content: target.value,
+        name: target.name,
+      );
+    }
+  }
+
   Future<void> _openEditor([_Profile? profile]) async {
     if (!_canWrite) return;
     await _run('无法打开配置表单。', () async {
@@ -292,8 +441,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
           profileId: profile?.id,
           initial: initial,
           request: (method, params) {
-            if (!mounted || !widget.available || !widget.allowChanges ||
-                _isApplying) {
+            if (!mounted || !widget.available || !widget.allowChanges || _isApplying) {
               throw StateError('配置操作暂不可用');
             }
             return widget.request(method, params);
@@ -364,16 +512,21 @@ class _ProfilesPageState extends State<ProfilesPage> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('删除配置'),
-          content: Text('删除「${profile.title}」及其关联节点？'),
+          title: Text(context.tr('删除配置', 'Delete profile')),
+          content: Text(context.tr('删除「${profile.title}」及其关联节点？',
+              'Delete "${profile.title}" and its nodes?')),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('取消'),
+              child: Text(context.tr('取消', 'Cancel')),
             ),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: context.colors.error,
+                foregroundColor: context.colors.onError,
+              ),
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('删除'),
+              child: Text(context.tr('删除', 'Delete')),
             ),
           ],
         ),
@@ -395,49 +548,82 @@ class _ProfilesPageState extends State<ProfilesPage> {
     final colors = Theme.of(context).colorScheme;
     return ListView(
       controller: _scroll,
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 20),
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (snapshot != null) ...[
-              Tag('启用 ${snapshot.activeCount} / ${snapshot.total}'),
-              FilterChip(
-                label: const Text('混合启用'),
-                selected: snapshot.mix,
-                onSelected: _canWrite ? _setMix : null,
+        Panel(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
+                onPressed: _canWrite ? _openEditor : null,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: Text(context.tr('添加配置', 'Add profile')),
               ),
+              if (widget.onPickQrImage != null)
+                OutlinedButton.icon(
+                  onPressed: _canWrite ? _scanQrFromImage : null,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+                  label: Text(context.tr('图片扫码', 'Scan image QR')),
+                ),
+              if (widget.onCaptureQrScreen != null)
+                OutlinedButton.icon(
+                  onPressed: _canWrite ? _scanQrFromScreen : null,
+                  icon: const Icon(Icons.screenshot_monitor_rounded, size: 17),
+                  label: Text(context.tr('屏幕扫码', 'Scan screen QR')),
+                ),
+              if ((snapshot?.remoteCount ?? 0) > 0)
+                OutlinedButton.icon(
+                  onPressed: _canWrite ? _refreshAll : null,
+                  icon: const Icon(Icons.sync_rounded, size: 17),
+                  label: Text(context.tr('刷新全部订阅', 'Refresh all')),
+                ),
+              OutlinedButton.icon(
+                onPressed: _canRead ? () => _load(_offset) : null,
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: Text(context.tr('刷新列表', 'Reload')),
+              ),
+              if (snapshot != null) ...[
+                FilterChip(
+                  label: Text(context.tr('混合启用', 'Mix mode')),
+                  showCheckmark: false,
+                  selected: snapshot.mix,
+                  onSelected: _canWrite ? _setMix : null,
+                ),
+                Tag(
+                  context.tr('启用 ${snapshot.activeCount} / ${snapshot.total}',
+                      'Active ${snapshot.activeCount} / ${snapshot.total}'),
+                  color: colors.primary,
+                ),
+              ],
             ],
-            OutlinedButton.icon(
-              onPressed: _canRead ? () => _load(_offset) : null,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('刷新列表'),
-            ),
-            if ((snapshot?.remoteCount ?? 0) > 0)
-              OutlinedButton(
-                onPressed: _canWrite ? _refreshAll : null,
-                child: const Text('刷新全部订阅'),
-              ),
-            FilledButton.icon(
-              onPressed: _canWrite ? _openEditor : null,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('添加配置'),
-            ),
-          ],
+          ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         if (_busy && (ModalRoute.of(context)?.isCurrent ?? true))
-          const LinearProgressIndicator(semanticsLabel: '正在处理配置'),
-        if (_isApplying)
           const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('正在应用配置到内核…'),
+            padding: EdgeInsets.only(bottom: 8),
+            child: LinearProgressIndicator(semanticsLabel: '正在处理配置'),
+          ),
+        if (_isApplying)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Panel(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  const Spinner(),
+                  const SizedBox(width: 10),
+                  const Text('正在应用配置到内核…'),
+                ],
+              ),
+            ),
           ),
         if (widget.configApplyStatus == 'error')
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.only(bottom: 8),
             child: Semantics(
               liveRegion: true,
               child: Text(
@@ -448,37 +634,65 @@ class _ProfilesPageState extends State<ProfilesPage> {
           ),
         if (_error case final error?)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.only(bottom: 8),
             child: Semantics(
               liveRegion: true,
               child: Text(error, style: TextStyle(color: colors.error)),
             ),
           ),
         if (!widget.available)
-          const Panel(child: Text('等待后端连接。'))
+          Panel(child: Text(context.tr('等待后端连接。', 'Waiting for backend.')))
         else if (snapshot != null) ...[
           if (snapshot.profiles.isEmpty)
-            const Panel(child: Text('还没有已安装的配置。')),
-          for (final profile in snapshot.profiles)
-            Padding(
-              key: ValueKey(profile.id),
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _ProfileCard(
-                profile: profile,
-                onDetails: _canRead ? () => _showDetails(profile) : null,
-                onSelect: _canWrite ? () => _activate(profile) : null,
-                canDeselect: !profile.isCustom &&
-                    snapshot.mix && snapshot.activeCount > 1,
-                onRefresh: _canWrite && profile.source == 'url'
-                    ? () => _refresh(profile) : null,
-                onRaw: _canRead && profile.source != 'node'
-                    ? () => _raw(profile) : null,
-                onEdit: _canWrite && profile.source != 'node'
-                    ? () => _openEditor(profile) : null,
-                onRemove: _canWrite ? () => _remove(profile) : null,
+            Panel(
+              padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+              child: Column(
+                children: [
+                  Icon(Icons.folder_open_rounded, size: 32, color: colors.onSurfaceVariant),
+                  const SizedBox(height: 8),
+                  Text(context.tr('还没有已安装的配置。', 'No profiles installed yet.')),
+                ],
               ),
-            ),
-          if (snapshot.previous != null || snapshot.next != null)
+            )
+          else
+            LayoutBuilder(builder: (context, constraints) {
+              const gap = 12.0;
+              final cols = constraints.maxWidth >= 780 ? 2 : 1;
+              final cardWidth = (constraints.maxWidth - (cols - 1) * gap) / cols;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final profile in snapshot.profiles)
+                    SizedBox(
+                      key: ValueKey(profile.id),
+                      width: cardWidth,
+                      child: _ProfileCard(
+                        profile: profile,
+                        onDetails: _canRead ? () => _showDetails(profile) : null,
+                        onCoreSupport: _canRead && profile.source != 'node'
+                            ? () => _showCoreSupport(profile)
+                            : null,
+                        onSelect: _canWrite ? () => _activate(profile) : null,
+                        canDeselect:
+                            !profile.isCustom && snapshot.mix && snapshot.activeCount > 1,
+                        onRefresh: _canWrite && profile.source == 'url'
+                            ? () => _refresh(profile)
+                            : null,
+                        onRaw: _canRead && profile.source != 'node'
+                            ? () => _raw(profile)
+                            : null,
+                        onEdit: _canWrite && profile.source != 'node'
+                            ? () => _openEditor(profile)
+                            : null,
+                        onRemove: _canWrite ? () => _remove(profile) : null,
+                      ),
+                    ),
+                ],
+              );
+            }),
+          if (snapshot.previous != null || snapshot.next != null) ...[
+            const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -487,18 +701,21 @@ class _ProfilesPageState extends State<ProfilesPage> {
                   onPressed: _canRead && snapshot.previous != null
                       ? () => _load(snapshot.previous!)
                       : null,
-                  child: const Text('上一页'),
+                  child: Text(context.tr('上一页', 'Previous')),
                 ),
-                Text('${snapshot.offset + 1}–'
-                    '${snapshot.offset + snapshot.profiles.length} / ${snapshot.total}'),
+                Text(
+                  '${snapshot.offset + 1}–${snapshot.offset + snapshot.profiles.length} / ${snapshot.total}',
+                  style: const TextStyle(fontFeatures: numeric),
+                ),
                 OutlinedButton(
                   onPressed: _canRead && snapshot.next != null
                       ? () => _load(snapshot.next!)
                       : null,
-                  child: const Text('下一页'),
+                  child: Text(context.tr('下一页', 'Next')),
                 ),
               ],
             ),
+          ],
         ],
       ],
     );
@@ -509,6 +726,7 @@ class _ProfileCard extends StatelessWidget {
   const _ProfileCard({
     required this.profile,
     required this.onDetails,
+    required this.onCoreSupport,
     required this.onSelect,
     required this.canDeselect,
     required this.onRefresh,
@@ -518,57 +736,291 @@ class _ProfileCard extends StatelessWidget {
   });
 
   final _Profile profile;
-  final VoidCallback? onDetails, onSelect, onRefresh, onRaw, onEdit, onRemove;
+  final VoidCallback? onDetails, onCoreSupport, onSelect, onRefresh, onRaw, onEdit, onRemove;
   final bool canDeselect;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ratio = profile.quotaRatio;
     return Panel(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      selected: profile.active,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(profile.title, style: theme.textTheme.titleMedium),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Tag(profile.sourceLabel),
-              if (profile.core case final core?) Tag(core),
-              if (!profile.isCustom)
-                Tag('${profile.nodes} 个节点'),
-              if (profile.active)
-                Tag(
-                  '已启用',
-                  color: theme.colorScheme.primary,
-                  icon: Icons.check_rounded,
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: profile.active
+                      ? colors.primary.withValues(alpha: 0.16)
+                      : colors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(10),
                 ),
+                child: Icon(
+                  profile.isCustom
+                      ? Icons.code_rounded
+                      : profile.source == 'url'
+                          ? Icons.cloud_outlined
+                          : Icons.description_outlined,
+                  size: 18,
+                  color: profile.active ? colors.primary : colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      profile.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        profile.sourceLabel,
+                        if (profile.format case final fmt?) fmt,
+                        if (profile.core case final core?) core,
+                        if (!profile.isCustom) '${profile.nodes} 个节点',
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              if (profile.active)
+                Tag('已启用', color: colors.primary, icon: Icons.check_rounded),
             ],
           ),
-          const SizedBox(height: 6),
+          if (ratio != null) ...[
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: ratio,
+              minHeight: 4.5,
+              borderRadius: BorderRadius.circular(4),
+              color: ratio >= 0.9
+                  ? colors.error
+                  : ratio >= 0.7
+                      ? context.warning
+                      : colors.primary,
+            ),
+          ],
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 8,
+            spacing: 7,
             runSpacing: 6,
             children: [
-              OutlinedButton(onPressed: onDetails, child: const Text('详情')),
               FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
                 onPressed: onSelect,
                 child: Text(profile.active && canDeselect ? '停用' : '选用'),
               ),
               if (profile.source == 'url')
-                OutlinedButton(onPressed: onRefresh, child: const Text('刷新订阅')),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                  ),
+                  onPressed: onRefresh,
+                  child: const Text('刷新订阅'),
+                ),
               if (profile.source != 'node') ...[
-                OutlinedButton(onPressed: onRaw, child: const Text('原始配置')),
-                OutlinedButton(onPressed: onEdit, child: const Text('编辑')),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                  ),
+                  onPressed: onEdit,
+                  child: const Text('编辑'),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                  ),
+                  onPressed: onCoreSupport,
+                  child: Text(context.tr('兼容报告', 'Compatibility')),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                  ),
+                  onPressed: onRaw,
+                  child: const Text('原始配置'),
+                ),
               ],
-              TextButton(onPressed: onRemove, child: const Text('删除')),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                ),
+                onPressed: onDetails,
+                child: const Text('详情'),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  foregroundColor: colors.error,
+                ),
+                onPressed: onRemove,
+                child: const Text('删除'),
+              ),
             ],
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CoreSupportDialog extends StatelessWidget {
+  const _CoreSupportDialog({required this.title, required this.data});
+
+  final String title;
+  final Map<String, Object?>? data;
+
+  @override
+  Widget build(BuildContext context) {
+    final report = data;
+    if (report == null) {
+      return AlertDialog(
+        title: Text('$title · ${context.tr('逐内核兼容报告', 'Core compatibility')}'),
+        content: Text(context.tr('此配置没有保存原始正文，无法生成兼容报告。',
+            'No raw profile body is stored for this item.')),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(context.tr('关闭', 'Close')),
+          ),
+        ],
+      );
+    }
+    final format = report['format'] as String? ?? '—';
+    final total = report['total_entries'] as int? ?? 0;
+    final recognized = report['recognized'] as int? ?? 0;
+    final cores = responseObject(report['cores']);
+    final unsupported = responseObject(report['unsupported']);
+    final skipped = (report['skipped'] as List<Object?>? ?? const [])
+        .map(responseObject)
+        .toList(growable: false);
+
+    List<Map<String, Object?>> listFor(String key) =>
+        (unsupported[key] as List<Object?>? ?? const [])
+            .map(responseObject)
+            .toList(growable: false);
+
+    final coreSpecs = [
+      ('sing-box', 'singbox', cores['singbox'] as int? ?? 0, listFor('singbox')),
+      ('Mihomo', 'mihomo', cores['mihomo'] as int? ?? 0, listFor('mihomo')),
+      ('Xray', 'xray', cores['xray'] as int? ?? 0, listFor('xray')),
+    ];
+
+    return AlertDialog(
+      title: Text('$title · ${context.tr('逐内核兼容报告', 'Core compatibility')}'),
+      scrollable: true,
+      content: SizedBox(
+        width: 560,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Tag('${context.tr('格式', 'Format')}: $format'),
+                Tag('${context.tr('解析节点', 'Recognized')}: $recognized / $total'),
+                if (skipped.isNotEmpty)
+                  Tag(
+                    '${context.tr('解析跳过', 'Skipped')}: ${skipped.length}',
+                    color: context.warning,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            for (final (label, _, supported, dropped) in coreSpecs) ...[
+              Panel(
+                padding: const EdgeInsets.all(12),
+                radius: 12,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        const Spacer(),
+                        Tag(
+                          '$supported / $recognized',
+                          color: dropped.isEmpty ? context.success : context.warning,
+                        ),
+                      ],
+                    ),
+                    if (dropped.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      for (final item in dropped.take(12))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '• ${item['name'] ?? '—'} [${item['type_label'] ?? ''}]：${item['reason'] ?? ''}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      if (dropped.length > 12)
+                        Text(
+                          context.tr('… 其余 ${dropped.length - 12} 项未展开',
+                              '… ${dropped.length - 12} more items'),
+                          style: TextStyle(fontSize: 11.5, color: context.colors.onSurfaceVariant),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (skipped.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                context.tr('解析阶段跳过的条目', 'Entries skipped during parsing'),
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              const SizedBox(height: 6),
+              for (final item in skipped.take(12))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    '• ${item['name'] ?? '未命名'} — ${item['reason'] ?? ''}',
+                    style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant),
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(context.tr('关闭', 'Close')),
+        ),
+      ],
     );
   }
 }

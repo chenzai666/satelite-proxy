@@ -10,6 +10,7 @@ import 'dashboard_data.dart';
 import 'dashboard_metrics.dart';
 import 'dashboard_visual.dart';
 import 'exit_info_panel.dart';
+import 'l10n.dart';
 import 'preview_controller.dart';
 import 'service_status_card.dart';
 import 'ui_motion.dart';
@@ -244,6 +245,20 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
+  Future<void> _setRuntimeSource(String source) => _runPageAction(
+    'runtime-source',
+    context.tr('切换运行配置失败，请检查配置及内核状态。', 'Failed to switch runtime profile.'),
+    (controller) async {
+      final generation = controller.backendGeneration;
+      final ok = await controller.setRuntimeSource(source);
+      if (ok && _sameBackend(controller, generation)) {
+        _notice(source == 'generated'
+            ? context.tr('已切换回普通订阅配置', 'Switched back to generated subscriptions')
+            : context.tr('已切换到指定的自写配置', 'Switched to custom profile'));
+      }
+    },
+  );
+
   void _probeNetwork() {
     if (_action != null || !_controller.canAct) return;
     _controller.exitLookup.refresh();
@@ -266,6 +281,10 @@ class _DashboardPageState extends State<DashboardPage> {
           ? status?.customInboundPort : status?.mixedPort ?? settings.mixedPort;
       final copyEnv = port == null ? null : () => _copyEnv(port);
       final core = status?.coreType ?? settings.coreType;
+      final customProfiles = [
+        for (final profile in summary?.profiles ?? const <DashboardProfile>[])
+          if (profile.custom) profile,
+      ];
       final controls = _QuickControls(
         controller: _controller,
         status: status,
@@ -281,10 +300,12 @@ class _DashboardPageState extends State<DashboardPage> {
         openNodes: widget.openNodes,
         profileName: summary?.profileName(status?.runtimeProfileId),
         action: _action,
+        customProfiles: customProfiles,
+        onSelectRuntimeSource: canAct ? _setRuntimeSource : null,
         actions: {
-          'restart': (label: '重启代理', onSelect: canAct && status?.running == true ? _restart : null),
-          'preview': (label: '预览配置', onSelect: canAct ? _previewConfig : null),
-          'copy-env': (label: '复制代理环境变量', onSelect: copyEnv),
+          'restart': (label: context.tr('重启代理', 'Restart proxy'), onSelect: canAct && status?.running == true ? _restart : null),
+          'preview': (label: context.tr('预览配置', 'Preview config'), onSelect: canAct ? _previewConfig : null),
+          'copy-env': (label: context.tr('复制代理环境变量', 'Copy proxy env'), onSelect: copyEnv),
         },
       );
       final rates = DashboardRates(
@@ -368,6 +389,8 @@ class _ConnectionCard extends StatelessWidget {
     required this.profileName,
     required this.action,
     required this.actions,
+    this.customProfiles = const [],
+    this.onSelectRuntimeSource,
   });
 
   final PreviewController controller;
@@ -376,6 +399,8 @@ class _ConnectionCard extends StatelessWidget {
   final String? profileName;
   final String? action;
   final Map<String, _HeroAction> actions;
+  final List<DashboardProfile> customProfiles;
+  final Future<void> Function(String source)? onSelectRuntimeSource;
 
   @override
   Widget build(BuildContext context) {
@@ -464,20 +489,33 @@ class _ConnectionCard extends StatelessWidget {
               if (uptime != '—') Text('运行 $uptime', style: _detail(context)),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
+            runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              TextButton.icon(
+              FilledButton.tonalIcon(
                 onPressed: openNodes,
-                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                label: const Text('切换节点'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                ),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                label: Text(context.tr('切换节点', 'Switch node')),
               ),
               PopupMenuButton<String>(
-                tooltip: '代理快捷操作',
+                tooltip: context.tr('代理快捷操作', 'Quick actions'),
                 popUpAnimationStyle: PreviewMotion.popupStyle(context),
-                onSelected: (id) => actions[id]?.onSelect?.call(),
+                onSelected: (id) {
+                  if (id == 'source:generated') {
+                    onSelectRuntimeSource?.call('generated');
+                  } else if (id.startsWith('source:singbox:')) {
+                    onSelectRuntimeSource?.call(id.substring('source:'.length));
+                  } else {
+                    actions[id]?.onSelect?.call();
+                  }
+                },
                 itemBuilder: (context) => [
                   for (final entry in actions.entries)
                     PopupMenuItem(
@@ -485,28 +523,65 @@ class _ConnectionCard extends StatelessWidget {
                       enabled: entry.value.onSelect != null,
                       child: Text(entry.value.label),
                     ),
+                  if (customProfiles.isNotEmpty || custom) ...[
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      enabled: false,
+                      height: 30,
+                      child: Text(
+                        context.tr('指定自写配置', 'Custom profile'),
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'source:generated',
+                      checked: !custom,
+                      enabled: onSelectRuntimeSource != null && custom,
+                      child: Text(context.tr('普通订阅（生成配置）', 'Generated subscriptions')),
+                    ),
+                    for (final profile in customProfiles)
+                      CheckedPopupMenuItem(
+                        value: 'source:singbox:${profile.id}',
+                        checked: status?.runtimeProfileId == profile.id,
+                        enabled: onSelectRuntimeSource != null &&
+                            status?.runtimeProfileId != profile.id,
+                        child: Text(profile.name),
+                      ),
+                  ],
                 ],
               ),
-              if (action == 'preview') const Spinner(label: '正在读取配置'),
+              if (action == 'preview' || action == 'runtime-source')
+                const Spinner(label: '正在处理'),
             ],
           ),
         ],
       );
     });
     return ClipRRect(
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(16),
       child: AnimatedContainer(
         duration: motion,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: Color.lerp(colors.outline, tone, running ? 0.21 : 0.1)!),
-          gradient: RadialGradient(
-            center: const Alignment(0.83, -0.85),
-            radius: 1.3,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: running
+                ? colors.primary.withValues(alpha: 0.42)
+                : context.hairline,
+            width: running ? 1.25 : 1,
+          ),
+          gradient: LinearGradient(
+            begin: Alignment.topRight,
+            end: Alignment.bottomLeft,
             colors: [
-              Color.alphaBlend(colors.surfaceTint.withValues(alpha: 0.16), colors.surfaceContainer),
-              colors.surface,
-              colors.surfaceContainerLow,
+              Color.alphaBlend(
+                (running ? colors.primary : colors.surfaceTint).withValues(
+                  alpha: colors.brightness == Brightness.dark
+                      ? (running ? 0.14 : 0.06)
+                      : (running ? 0.09 : 0.03),
+                ),
+                Theme.of(context).cardColor,
+              ),
+              Theme.of(context).cardColor,
             ],
           ),
         ),
@@ -518,7 +593,7 @@ class _ConnectionCard extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 15),
               child: content,
             ),
           ],

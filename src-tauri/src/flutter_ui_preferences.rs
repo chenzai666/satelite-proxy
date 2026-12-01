@@ -20,6 +20,15 @@ enum Sort {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum GroupBy {
+    Default,
+    Sub,
+    Proto,
+    Country,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowSize {
     width: f64,
@@ -52,6 +61,10 @@ pub(crate) struct Preferences {
     pro_node_grid: Option<bool>,
     pro_favorites_only: Option<bool>,
     pro_sidebar_collapsed: Option<bool>,
+    pro_node_group_by: Option<GroupBy>,
+    pro_collapsed_groups: Option<Vec<String>>,
+    last_rule_set_id: Option<String>,
+    pure_black: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -65,13 +78,17 @@ struct Patch {
     pro_node_grid: Option<bool>,
     pro_favorites_only: Option<bool>,
     pro_sidebar_collapsed: Option<bool>,
+    pro_node_group_by: Option<GroupBy>,
+    pro_collapsed_groups: Option<Vec<String>>,
+    last_rule_set_id: Option<String>,
+    pure_black: Option<bool>,
 }
 
 impl Preferences {
     pub(crate) fn read(root: &Path) -> Result<Self, String> {
         let path = root.join("data/flutter_ui.json");
         match fs::read(path) {
-            Ok(bytes) if bytes.len() <= 4096 => {
+            Ok(bytes) if bytes.len() <= 32768 => {
                 serde_json::from_slice(&bytes).map_err(|_| "Flutter 界面偏好格式无效".into())
             }
             Ok(_) => Err("Flutter 界面偏好文件过大".into()),
@@ -116,11 +133,33 @@ impl Preferences {
         if let Some(size) = patch.pro_window {
             prefs.pro_window = Some(size.validated(960.0, 720.0)?);
         }
+        if let Some(groups) = patch.pro_collapsed_groups {
+            if groups.len() > 256
+                || groups
+                    .iter()
+                    .any(|item| item.len() > 128 || item.chars().any(char::is_control))
+            {
+                return Err("分组折叠偏好无效".into());
+            }
+            prefs.pro_collapsed_groups = Some(groups);
+        }
+        if let Some(rule_set_id) = patch.last_rule_set_id {
+            if rule_set_id.len() > 128 || rule_set_id.chars().any(char::is_control) {
+                return Err("规则集偏好无效".into());
+            }
+            prefs.last_rule_set_id = if rule_set_id.is_empty() {
+                None
+            } else {
+                Some(rule_set_id)
+            };
+        }
         prefs.simple_server_sort = patch.simple_server_sort.or(prefs.simple_server_sort);
         prefs.pro_node_sort = patch.pro_node_sort.or(prefs.pro_node_sort);
         prefs.pro_node_grid = patch.pro_node_grid.or(prefs.pro_node_grid);
         prefs.pro_favorites_only = patch.pro_favorites_only.or(prefs.pro_favorites_only);
         prefs.pro_sidebar_collapsed = patch.pro_sidebar_collapsed.or(prefs.pro_sidebar_collapsed);
+        prefs.pro_node_group_by = patch.pro_node_group_by.or(prefs.pro_node_group_by);
+        prefs.pure_black = patch.pure_black.or(prefs.pure_black);
         prefs.save(root)?;
         Ok(prefs)
     }

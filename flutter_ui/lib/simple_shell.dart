@@ -190,18 +190,31 @@ class _SimpleShellState extends State<SimpleShell> {
   Widget _navigation(BuildContext context) {
     final colors = context.colors;
     return SimpleSurface(
-      radius: 26,
-      padding: const EdgeInsets.fromLTRB(11, 3, 4, 3),
+      radius: 16,
+      padding: const EdgeInsets.fromLTRB(10, 5, 4, 5),
       child: Row(
         children: [
-          Tooltip(message: 'Satelite', child: Icon(Icons.diamond_outlined, size: 19, color: colors.primary)),
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              Icons.satellite_alt_rounded,
+              size: 16,
+              color: colors.onPrimaryContainer,
+            ),
+          ),
           const SizedBox(width: 8),
-          Container(width: 1, height: 19, color: colors.outline),
-          const SizedBox(width: 5),
           Expanded(
             child: SimpleSegments<_Page>(
               value: _page,
-              options: {for (final page in _Page.values) page: context.simpleText(page.zh, page.en)},
+              options: {
+                for (final page in _Page.values)
+                  page: context.simpleText(page.zh, page.en),
+              },
               onChanged: _open,
               label: context.simpleText('简洁模式导航', 'Simple navigation'),
             ),

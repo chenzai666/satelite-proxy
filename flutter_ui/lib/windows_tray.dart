@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'backend.dart';
 import 'preview_controller.dart';
 
 const shutdownError = '退出清理未完成。请确认 Windows 授权，检查代理状态后重试退出。';
@@ -28,6 +29,9 @@ final class WindowsTray with WindowListener, TrayListener {
   bool _exitRequested = false;
   bool _disposed = false;
 
+  bool get _en => _preview.english;
+  String _tr(String zh, String en) => _en ? en : zh;
+
   void start() {
     windowManager.addListener(this);
     trayManager.addListener(this);
@@ -38,7 +42,6 @@ final class WindowsTray with WindowListener, TrayListener {
 
   Future<void> _initialize() async {
     try {
-      // Validate the bundled asset before routing the close button to the tray.
       await rootBundle.load(_icon);
       if (_disposed) return;
       await trayManager.setIcon(_icon);
@@ -55,10 +58,13 @@ final class WindowsTray with WindowListener, TrayListener {
   void _updateIcon() {
     if (!_ready || _disposed) return;
     final style = _preview.settings['tray_icon'];
-    const styles = {'badge', 'mark', 'ghost', 'ghost2', 'buddy', 'danger',
-      'danger2', 'faceid', 'saturn', 'saturn_classic'};
+    const styles = {
+      'badge', 'mark', 'ghost', 'ghost2', 'buddy', 'danger',
+      'danger2', 'faceid', 'saturn', 'saturn_classic',
+    };
     final stem = style is String && styles.contains(style)
-        ? style.replaceAll('_', '-') : 'badge';
+        ? style.replaceAll('_', '-')
+        : 'badge';
     final state = _preview.status.value?.running == true ? 'on' : 'off';
     final icon = 'lib/assets/settings_tray/$stem-$state.ico';
     if (_appliedIcon == icon) return;
@@ -99,6 +105,8 @@ final class WindowsTray with WindowListener, TrayListener {
     if (_ready && !_disposed && !_exitRequested) await _setWindowVisible(false);
   }
 
+  Future<void> showWindow() => _setWindowVisible(true);
+
   @override
   void onTrayIconMouseDown() => unawaited(_setWindowVisible(true));
 
@@ -111,6 +119,9 @@ final class WindowsTray with WindowListener, TrayListener {
       if (!visible) _onVisibility(false);
       try {
         if (visible) {
+          if (await windowManager.isMinimized()) {
+            await windowManager.restore();
+          }
           await windowManager.show();
           _onVisibility(true);
           await windowManager.focus();
@@ -128,25 +139,93 @@ final class WindowsTray with WindowListener, TrayListener {
   Future<void> _openMenu() async {
     if (!_ready || _disposed || _menuOpen) return;
     _menuOpen = true;
-    final running = _preview.status.value?.running;
+    final status = _preview.status.value;
+    final running = status?.running;
+    final canAct = _preview.canAct;
+    final custom = status?.runtimeProfileId != null;
+    final capture = status?.captureMode;
+    final outbound = status?.outboundMode;
+    final port = custom ? status?.customInboundPort : status?.mixedPort;
+    final lowMemory = _preview.settings['unload_ui_on_tray'] == true;
     try {
       await trayManager.setContextMenu(Menu(items: [
         MenuItem(
-          label: '显示窗口',
+          label: _tr('显示窗口', 'Show window'),
           onClick: (_) => unawaited(_setWindowVisible(true)),
         ),
         MenuItem(
-          label: running == true ? '停止代理' : '启动代理',
-          disabled: !_preview.canAct || running == null,
+          label: running == true
+              ? _tr('停止代理', 'Stop proxy')
+              : _tr('启动代理', 'Start proxy'),
+          disabled: !canAct || running == null,
           onClick: (_) {
             if (running != null && _preview.canAct) {
               unawaited(_setProxyRunning(!running));
             }
           },
         ),
+        MenuItem(
+          label: _tr('重启代理', 'Restart proxy'),
+          disabled: !canAct || running != true,
+          onClick: (_) => unawaited(_restartProxy()),
+        ),
+        MenuItem.separator(),
+        MenuItem.submenu(
+          label: _tr('流量接管', 'Traffic capture'),
+          submenu: Menu(items: [
+            MenuItem.checkbox(
+              label: _tr('关闭', 'Off'),
+              checked: capture == CaptureMode.off,
+              disabled: !canAct,
+              onClick: (_) => unawaited(_setCapture(CaptureMode.off)),
+            ),
+            MenuItem.checkbox(
+              label: _tr('系统代理', 'System proxy'),
+              checked: capture == CaptureMode.system,
+              disabled: !canAct || (custom && status?.customInboundPort == null),
+              onClick: (_) => unawaited(_setCapture(CaptureMode.system)),
+            ),
+            MenuItem.checkbox(
+              label: 'TUN',
+              checked: capture == CaptureMode.tun,
+              disabled: !canAct || custom,
+              onClick: (_) => unawaited(_setCapture(CaptureMode.tun)),
+            ),
+          ]),
+        ),
+        MenuItem.submenu(
+          label: _tr('路由模式', 'Routing mode'),
+          submenu: Menu(items: [
+            for (final mode in OutboundMode.values)
+              MenuItem.checkbox(
+                label: switch (mode) {
+                  OutboundMode.rule => _tr('规则', 'Rule'),
+                  OutboundMode.global => _tr('全局', 'Global'),
+                  OutboundMode.direct => _tr('直连', 'Direct'),
+                },
+                checked: outbound == mode.name,
+                disabled: !canAct || custom,
+                onClick: (_) => unawaited(_setOutbound(mode)),
+              ),
+          ]),
+        ),
         MenuItem.separator(),
         MenuItem(
-          label: '退出\tCtrl+Q',
+          label: _tr('复制环境变量', 'Copy proxy env'),
+          disabled: port == null,
+          onClick: (_) {
+            if (port != null) unawaited(_copyEnv(port));
+          },
+        ),
+        MenuItem.checkbox(
+          label: _tr('低内存模式（托盘释放界面）', 'Low memory mode'),
+          checked: lowMemory,
+          disabled: !canAct,
+          onClick: (_) => unawaited(_toggleLowMemory(!lowMemory)),
+        ),
+        MenuItem.separator(),
+        MenuItem(
+          label: _tr('退出\tCtrl+Q', 'Quit\tCtrl+Q'),
           disabled: _preview.exiting,
           onClick: (_) => unawaited(exit()),
         ),
@@ -167,6 +246,51 @@ final class WindowsTray with WindowListener, TrayListener {
   Future<void> _setProxyRunning(bool running) async {
     if (!await _preview.setProxyRunning(running) && !_preview.exiting) {
       await _setWindowVisible(true);
+    }
+  }
+
+  Future<void> _restartProxy() async {
+    try {
+      await _preview.requestPage('restart_proxy', const {});
+    } on Object {
+      if (!_preview.exiting) {
+        await _setWindowVisible(true);
+        _notice(_tr('重启代理失败，请查看内核日志。', 'Restart proxy failed.'));
+      }
+    }
+  }
+
+  Future<void> _setCapture(CaptureMode mode) async {
+    if (!await _preview.setCaptureMode(mode) && !_preview.exiting) {
+      await _setWindowVisible(true);
+    }
+  }
+
+  Future<void> _setOutbound(OutboundMode mode) async {
+    if (!await _preview.setOutboundMode(mode) && !_preview.exiting) {
+      await _setWindowVisible(true);
+    }
+  }
+
+  Future<void> _copyEnv(int port) async {
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: '\$env:ALL_PROXY = "http://127.0.0.1:$port"'),
+      );
+      _notice(_tr('代理环境变量命令已复制', 'Proxy environment command copied'));
+    } on PlatformException {
+      _notice(_tr('无法写入剪贴板', 'Failed to write clipboard'));
+    }
+  }
+
+  Future<void> _toggleLowMemory(bool enabled) async {
+    try {
+      await _preview.saveSettings({'unload_ui_on_tray': enabled}, restart: false);
+    } on Object {
+      if (!_preview.exiting) {
+        await _setWindowVisible(true);
+        _notice(_tr('无法更新低内存模式设置。', 'Failed to update low memory setting.'));
+      }
     }
   }
 

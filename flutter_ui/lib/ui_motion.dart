@@ -234,11 +234,14 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final radius = BorderRadius.circular(12);
+    final dark = colors.brightness == Brightness.dark;
+    final radius = BorderRadius.circular(11);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        border: Border.all(color: colors.outline),
+        color: dark ? colors.surfaceContainer : colors.surfaceContainer,
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: dark ? 0.35 : 0.65),
+        ),
         borderRadius: radius,
       ),
       child: Stack(
@@ -260,9 +263,8 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
                     padding: const EdgeInsets.all(3),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Color.alphaBlend(colors.primary.withValues(alpha: 0.16), theme.cardColor),
-                        border: Border.all(color: colors.primary.withValues(alpha: 0.32)),
-                        borderRadius: BorderRadius.circular(9),
+                        color: colors.secondaryContainer,
+                        borderRadius: BorderRadius.circular(8),
                       ),
                     ),
                   ),
@@ -279,8 +281,11 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
                     inMutuallyExclusiveGroup: true,
                     child: TextButton(
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-                        foregroundColor: widget.selection == option ? colors.primary : colors.onSurfaceVariant,
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                        foregroundColor: widget.selection == option
+                            ? colors.onSecondaryContainer
+                            : colors.onSurfaceVariant,
                         animationDuration: PreviewMotion.duration(context, PreviewMotion.surface),
                         shape: RoundedRectangleBorder(borderRadius: radius),
                       ),
@@ -290,7 +295,15 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
                           },
                       child: Text(
                         widget.label(option),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: widget.selection == option
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
                         semanticsLabel: '${widget.groupLabel} ${widget.label(option)}',
                       ),
                     ),

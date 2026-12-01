@@ -94,14 +94,18 @@ class DashboardAppearanceSections extends StatelessWidget {
     required this.onMotion,
     required this.onAppearance,
     this.english = false,
+    this.pureBlack = false,
+    this.onPureBlack,
   });
 
   final DashboardAppearance appearance;
   final bool enabled;
   final bool english;
+  final bool pureBlack;
   final ValueChanged<DashboardVisualStyle> onStyle;
   final ValueChanged<UiMotion> onMotion;
   final ValueChanged<Map<String, Object?>> onAppearance;
+  final ValueChanged<bool>? onPureBlack;
 
   String _tr(String zh, String en) => english ? en : zh;
 
@@ -118,6 +122,17 @@ class DashboardAppearanceSections extends StatelessWidget {
             _namedOptions(_tr('主题', 'Theme'),
               {'day': _tr('浅色', 'Light'), 'aerospace': _tr('深色', 'Dark')},
               appearance.dark ? 'aerospace' : 'day', 'theme'),
+            if (appearance.dark && onPureBlack != null) ...[
+              const SizedBox(height: 6),
+              SwitchListTile(
+                key: const ValueKey('pure_black'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(_tr('纯黑深色（OLED）', 'Pure black (OLED)')),
+                subtitle: Text(_tr('深色模式下使用纯黑底色，对标 FlClash 观感', 'Use true black surfaces in dark mode')),
+                value: pureBlack,
+                onChanged: enabled ? onPureBlack : null,
+              ),
+            ],
             const SizedBox(height: 12),
             _colorOptions(context, _tr('强调色', 'Accent color'), 'accent', appearance.accent),
             const SizedBox(height: 12),

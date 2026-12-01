@@ -1,20 +1,31 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr/qr.dart';
 
 import 'appearance.dart';
 import 'backend.dart';
+import 'l10n.dart';
 import 'node_editor.dart';
 import 'node_editor_draft.dart';
+import 'node_groups.dart';
 import 'node_reorder.dart';
 import 'preview_controller.dart';
+import 'simple_mihomo.dart';
+import 'simple_support.dart';
+import 'ui_motion.dart';
 
 enum NodeSort {
-  original('默认顺序'), name('节点名称'), latency('延迟');
+  original('默认顺序', 'Original'),
+  name('节点名称', 'Name'),
+  latency('延迟', 'Latency');
 
-  const NodeSort(this.label);
+  const NodeSort(this.label, this.en);
   final String label;
+  final String en;
+  String localized(BuildContext context) => context.tr(label, en);
 }
 
 class NodesPage extends StatefulWidget {
@@ -30,11 +41,18 @@ class NodesPage extends StatefulWidget {
     required this.grid,
     required this.onGrid,
     this.readOnly = false,
+    this.groupBy = NodeGroupBy.defaultOrder,
+    this.onGroupBy,
+    this.collapsedGroups = const {},
+    this.onCollapsedGroups,
     this.onTestNodes,
+    this.onPingNodes,
     this.onCopyNodes,
     this.onDeleteNodes,
     this.onReorderNodes,
+    this.onAppendClipboard,
     this.onNodeEditorRequest,
+    this.onMihomoRequest,
   });
 
   final PreviewController controller;
@@ -47,11 +65,18 @@ class NodesPage extends StatefulWidget {
   final bool grid;
   final ValueChanged<bool> onGrid;
   final bool readOnly;
+  final NodeGroupBy groupBy;
+  final ValueChanged<NodeGroupBy>? onGroupBy;
+  final Set<String> collapsedGroups;
+  final ValueChanged<Set<String>>? onCollapsedGroups;
   final Future<Map<String, LatencyReading>> Function(List<String>)? onTestNodes;
+  final Future<Map<String, LatencyReading>> Function(List<String>)? onPingNodes;
   final Future<bool> Function(List<String>)? onCopyNodes;
   final Future<bool> Function(List<String>)? onDeleteNodes;
   final Future<bool> Function(List<String>)? onReorderNodes;
+  final Future<int?> Function(String content, {String? subscriptionId})? onAppendClipboard;
   final NodeEditorRequest? onNodeEditorRequest;
+  final SimpleRequest? onMihomoRequest;
 
   @override
   State<NodesPage> createState() => _NodesPageState();
@@ -62,6 +87,8 @@ class _NodesPageState extends State<NodesPage> {
   final _selected = <String>{};
   final _readings = <String, LatencyReading>{};
   Set<String> _testing = const {};
+  bool _batchMode = false;
+  bool _mihomoManageNodes = false;
   bool _mutating = false;
   bool _copying = false;
   bool _confirming = false;
@@ -71,17 +98,29 @@ class _NodesPageState extends State<NodesPage> {
   late String _searchText;
 
   PreviewController get controller => widget.controller;
+
   bool get _readOnly {
     final source = controller.settings['runtime_source'];
     return widget.readOnly ||
         controller.status.value?.runtimeProfileId != null ||
-        (source is String && source.trim().startsWith('singbox:') &&
+        (source is String &&
+            source.trim().startsWith('singbox:') &&
             source.trim().substring('singbox:'.length).trim().isNotEmpty);
   }
+
+  bool get _isMihomo =>
+      !_readOnly &&
+      (controller.status.value?.coreType ?? controller.settings['core_type']) == 'mihomo' &&
+      widget.onMihomoRequest != null;
+
   bool get _changing => _mutating || _confirming || _editing;
   bool get _canBatch => !_readOnly && controller.canAct && !_changing;
-  bool get _canDrag => _canBatch &&
-      !_copying && _testing.isEmpty && widget.onReorderNodes != null;
+  bool get _canDrag =>
+      _canBatch &&
+      !_copying &&
+      _testing.isEmpty &&
+      widget.onReorderNodes != null &&
+      widget.groupBy == NodeGroupBy.defaultOrder;
 
   @override
   void initState() {
@@ -109,6 +148,7 @@ class _NodesPageState extends State<NodesPage> {
     }
     if (_readOnly || oldWidget.favoritesOnly != widget.favoritesOnly) {
       _selected.clear();
+      if (_readOnly) _batchMode = false;
     }
     if (!identical(_nodesSnapshot, controller.nodes)) {
       _nodesSnapshot = controller.nodes;
@@ -146,7 +186,18 @@ class _NodesPageState extends State<NodesPage> {
             node.subscription?.toLowerCase().contains(query) == true);
   });
 
-  LatencyReading? _readingFor(String id) => _readings[id] ?? controller.readingFor(id);
+  LatencyReading? _readingFor(ProxyNode node) {
+    final live = _readings[node.id] ?? controller.readingFor(node.id);
+    if (live != null) return live;
+    if (node.latency != null || node.latencyError != null) {
+      return LatencyReading.fromJson({
+        'latency_ms': node.latency,
+        'method': node.latencyMethod,
+        'error': node.latencyError,
+      });
+    }
+    return null;
+  }
 
   String _nodeName(String id) {
     for (final node in controller.nodes ?? const <ProxyNode>[]) {
@@ -155,19 +206,15 @@ class _NodesPageState extends State<NodesPage> {
     return id;
   }
 
-  void _select(String id) {
+  void _handleCardTap(ProxyNode node) {
     if (_readOnly || _changing) return;
     _pageFocus.requestFocus();
     final keyboard = HardwareKeyboard.instance;
-    setState(() {
-      if (keyboard.isControlPressed || keyboard.isMetaPressed) {
-        if (!_selected.remove(id)) _selected.add(id);
-      } else {
-        _selected
-          ..clear()
-          ..add(id);
-      }
-    });
+    if (_batchMode || keyboard.isControlPressed || keyboard.isMetaPressed) {
+      _toggleSelection(node.id);
+    } else if (_canBatch) {
+      unawaited(controller.selectNode(node.id));
+    }
   }
 
   void _toggleSelection(String id) {
@@ -179,9 +226,45 @@ class _NodesPageState extends State<NodesPage> {
 
   void _selectAll(List<ProxyNode> visible) {
     if (_readOnly || _changing) return;
-    setState(() => _selected
-      ..clear()
-      ..addAll(visible.map((node) => node.id)));
+    setState(() {
+      _batchMode = true;
+      _selected
+        ..clear()
+        ..addAll(visible.map((node) => node.id));
+    });
+  }
+
+  String? _targetSubscriptionIdForPaste(List<ProxyNode> visible) {
+    final selectedSubs = <String>{};
+    for (final node in visible) {
+      if (_selected.contains(node.id) && node.subscriptionId != null) {
+        selectedSubs.add(node.subscriptionId!);
+      }
+    }
+    if (selectedSubs.length == 1) return selectedSubs.single;
+    final currentSub = controller.currentNode?.subscriptionId;
+    if (currentSub != null && currentSub.isNotEmpty) return currentSub;
+    final allSubs = {
+      for (final node in controller.nodes ?? const <ProxyNode>[])
+        if (node.subscriptionId != null) node.subscriptionId!,
+    };
+    return allSubs.length == 1 ? allSubs.single : null;
+  }
+
+  Future<void> _pasteNodes(List<ProxyNode> visible) async {
+    final append = widget.onAppendClipboard;
+    if (!_canBatch || append == null) return;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    if (text == null || text.isEmpty) {
+      if (mounted) _notice(context.tr('剪贴板里没有节点分享链接。', 'Clipboard has no node links.'));
+      return;
+    }
+    setState(() => _mutating = true);
+    try {
+      await append(text, subscriptionId: _targetSubscriptionIdForPaste(visible));
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
   }
 
   KeyEventResult _onKeyEvent(
@@ -189,8 +272,12 @@ class _NodesPageState extends State<NodesPage> {
     List<ProxyNode> visible,
     List<String> selected,
   ) {
-    if (event is! KeyDownEvent || _readOnly || _changing ||
-        ModalRoute.of(context)?.isCurrent == false || widget.searchFocus.hasFocus) {
+    if (event is! KeyDownEvent ||
+        _readOnly ||
+        _changing ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        widget.searchFocus.hasFocus ||
+        simpleEditingText()) {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
@@ -199,16 +286,28 @@ class _NodesPageState extends State<NodesPage> {
       _selectAll(visible);
       return KeyEventResult.handled;
     }
-    if (selected.isEmpty || !_canBatch || _copying ||
-        keyboard.isAltPressed || keyboard.isShiftPressed) {
+    if (modifier &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        widget.onAppendClipboard != null &&
+        _canBatch) {
+      unawaited(_pasteNodes(visible));
+      return KeyEventResult.handled;
+    }
+    if (selected.isEmpty ||
+        !_canBatch ||
+        _copying ||
+        keyboard.isAltPressed ||
+        keyboard.isShiftPressed) {
       return KeyEventResult.ignored;
     }
-    if (modifier && event.logicalKey == LogicalKeyboardKey.keyC &&
+    if (modifier &&
+        event.logicalKey == LogicalKeyboardKey.keyC &&
         widget.onCopyNodes != null) {
       unawaited(_copy(selected));
       return KeyEventResult.handled;
     }
-    if (!modifier && event.logicalKey == LogicalKeyboardKey.delete &&
+    if (!modifier &&
+        event.logicalKey == LogicalKeyboardKey.delete &&
         widget.onDeleteNodes != null) {
       unawaited(_delete(selected));
       return KeyEventResult.handled;
@@ -216,11 +315,11 @@ class _NodesPageState extends State<NodesPage> {
     return KeyEventResult.ignored;
   }
 
-  Future<void> _test(List<String> ids) async {
-    final run = widget.onTestNodes;
+  Future<void> _probe(List<String> ids, {required bool ping}) async {
+    final run = ping ? widget.onPingNodes : widget.onTestNodes;
     if (!_canBatch || ids.isEmpty || _testing.isNotEmpty) return;
     if (run == null) {
-      if (ids.length == 1) await controller.testNode(ids.single);
+      if (!ping && ids.length == 1) await controller.testNode(ids.single);
       return;
     }
     final generation = _generation;
@@ -231,7 +330,11 @@ class _NodesPageState extends State<NodesPage> {
         setState(() => _readings.addAll(readings));
       }
     } on BackendFailure {
-      if (mounted) _notice('节点检测失败，请稍后重试。');
+      if (mounted) {
+        _notice(ping
+            ? context.tr('TCP Ping 检测失败，请稍后重试。', 'TCP Ping failed. Retry shortly.')
+            : context.tr('节点检测失败，请稍后重试。', 'Latency test failed. Retry shortly.'));
+      }
     } finally {
       if (mounted) setState(() => _testing = const {});
     }
@@ -244,10 +347,22 @@ class _NodesPageState extends State<NodesPage> {
     try {
       await run(ids);
     } on BackendFailure {
-      if (mounted) _notice('无法复制所选节点的分享链接。');
+      if (mounted) {
+        _notice(context.tr('无法复制所选节点的分享链接。', 'Failed to copy selected share links.'));
+      }
     } finally {
       if (mounted) setState(() => _copying = false);
     }
+  }
+
+  Future<void> _showQr(ProxyNode node) async {
+    final uri = await controller.shareNodeUri(node.id);
+    if (!mounted || uri == null) return;
+    await showDialog<void>(
+      context: context,
+      animationStyle: PreviewMotion.dialogStyle(context),
+      builder: (dialog) => _NodeQrDialog(name: node.name, uri: uri),
+    );
   }
 
   Future<void> _delete(List<String> ids) async {
@@ -258,10 +373,14 @@ class _NodesPageState extends State<NodesPage> {
     final previousNodes = preview.nodes;
     var submitted = false;
     var succeeded = false;
-    final title = ids.length == 1 ? '删除节点' : '删除所选节点';
+    final title = ids.length == 1
+        ? context.tr('删除节点', 'Delete node')
+        : context.tr('删除所选节点', 'Delete selected nodes');
     final question = ids.length == 1
-        ? '确定从此订阅中删除“${_nodeName(ids.single)}”吗？'
-        : '确定删除已选的 ${ids.length} 个节点吗？';
+        ? context.tr('确定从此订阅中删除“${_nodeName(ids.single)}”吗？',
+            'Delete "${_nodeName(ids.single)}" from this profile?')
+        : context.tr('确定删除已选的 ${ids.length} 个节点吗？',
+            'Delete ${ids.length} selected nodes?');
     setState(() => _confirming = true);
     try {
       final confirmed = await showDialog<bool>(
@@ -269,24 +388,31 @@ class _NodesPageState extends State<NodesPage> {
         builder: (dialogContext) => AlertDialog(
           title: Text(title),
           scrollable: true,
-          content: Text('$question 这是本地删除。如果订阅源仍包含该节点，刷新订阅后节点会重新出现。'),
+          content: Text(
+            '$question ${context.tr('这是本地删除。如果订阅源仍包含该节点，刷新订阅后节点会重新出现。', 'This removes the node locally. Refreshing the remote profile may restore it.')}',
+          ),
           actions: [
             TextButton(
               autofocus: true,
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
+              child: Text(context.tr('取消', 'Cancel')),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: dialogContext.colors.error,
-                  foregroundColor: dialogContext.colors.onError),
+              style: FilledButton.styleFrom(
+                backgroundColor: dialogContext.colors.error,
+                foregroundColor: dialogContext.colors.onError,
+              ),
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('删除'),
+              child: Text(context.tr('删除', 'Delete')),
             ),
           ],
         ),
       );
-      if (!mounted || confirmed != true || generation != _generation ||
-          _readOnly || !controller.canAct) return;
+      if (!mounted ||
+          confirmed != true ||
+          generation != _generation ||
+          _readOnly ||
+          !controller.canAct) return;
       setState(() {
         _confirming = false;
         _mutating = true;
@@ -297,22 +423,30 @@ class _NodesPageState extends State<NodesPage> {
         setState(() => _selected.removeAll(ids));
       }
     } on BackendFailure {
-      if (mounted) _notice('删除操作未完成，请刷新节点和代理状态。');
+      if (mounted) {
+        _notice(context.tr('删除操作未完成，请刷新节点和代理状态。', 'Delete failed. Refresh nodes and retry.'));
+      }
     } finally {
-      // Stopping the core can fail after the deletion was committed.
-      if (submitted && !succeeded && preview.backendGeneration == generation &&
+      if (submitted &&
+          !succeeded &&
+          preview.backendGeneration == generation &&
           identical(preview.nodes, previousNodes)) {
         await preview.refreshNodes();
       }
-      if (mounted) setState(() {
-        _confirming = false;
-        _mutating = false;
-      });
+      if (mounted) {
+        setState(() {
+          _confirming = false;
+          _mutating = false;
+        });
+      }
     }
   }
 
   Future<void> _reorder(
-    List<ProxyNode> visible, String source, String target, bool after,
+    List<ProxyNode> visible,
+    String source,
+    String target,
+    bool after,
   ) async {
     final run = widget.onReorderNodes;
     if (!_canDrag || run == null) return;
@@ -322,13 +456,10 @@ class _NodesPageState extends State<NodesPage> {
     setState(() => _mutating = true);
     try {
       if (await run(order) && mounted && generation == _generation) {
-        setState(() => _selected
-          ..clear()
-          ..add(source));
         widget.onSort(NodeSort.original);
       }
     } on BackendFailure {
-      if (mounted) _notice('节点排序失败，请刷新后重试。');
+      if (mounted) _notice(context.tr('节点排序失败，请刷新后重试。', 'Failed to reorder nodes.'));
     } finally {
       if (mounted) setState(() => _mutating = false);
     }
@@ -336,13 +467,18 @@ class _NodesPageState extends State<NodesPage> {
 
   Future<void> _openEditor([ProxyNode? node]) async {
     final request = widget.onNodeEditorRequest;
-    if (!_canBatch || request == null ||
+    if (!_canBatch ||
+        request == null ||
         (node != null && !nodeProtocols.containsKey(node.protocol))) return;
     final preview = controller;
     final generation = preview.backendGeneration;
     final delete = widget.onDeleteNodes;
-    bool canWrite() => mounted && identical(preview, controller) &&
-        generation == preview.backendGeneration && !_readOnly && preview.canAct;
+    bool canWrite() =>
+        mounted &&
+        identical(preview, controller) &&
+        generation == preview.backendGeneration &&
+        !_readOnly &&
+        preview.canAct;
 
     setState(() => _editing = true);
     try {
@@ -355,37 +491,55 @@ class _NodesPageState extends State<NodesPage> {
         request: (method, params) async {
           if (!canWrite()) throw BackendFailure.unavailable;
           final reply = await request(method, params);
-          if (mounted && identical(preview, controller) &&
+          if (mounted &&
+              identical(preview, controller) &&
               generation == preview.backendGeneration &&
-              method == NodeEditorMethod.update && node != null &&
-              reply is Map<String, Object?> && reply['ok'] == true) {
+              method == NodeEditorMethod.update &&
+              node != null &&
+              reply is Map<String, Object?> &&
+              reply['ok'] == true) {
             setState(() => _readings.remove(node.id));
           }
           return reply;
         },
-        onDelete: node == null || delete == null ? null : () async {
-          if (!canWrite()) return false;
-          final deleted = await delete([node.id]);
-          if (deleted && mounted && generation == preview.backendGeneration &&
-              identical(preview, controller)) {
-            setState(() {
-              _selected.remove(node.id);
-              _readings.remove(node.id);
-            });
-          }
-          return deleted;
-        },
+        onDelete: node == null || delete == null
+            ? null
+            : () async {
+                if (!canWrite()) return false;
+                final deleted = await delete([node.id]);
+                if (deleted &&
+                    mounted &&
+                    generation == preview.backendGeneration &&
+                    identical(preview, controller)) {
+                  setState(() {
+                    _selected.remove(node.id);
+                    _readings.remove(node.id);
+                  });
+                }
+                return deleted;
+              },
       );
-      if (!mounted || generation != preview.backendGeneration ||
+      if (!mounted ||
+          generation != preview.backendGeneration ||
           !identical(preview, controller)) return;
-      if (result == NodeEditorResult.added) _notice('单节点已添加。');
-      if (result == NodeEditorResult.addedDisabled) {
-        _notice('单节点已添加，请在配置页启用。');
+      if (result == NodeEditorResult.added) {
+        _notice(context.tr('单节点已添加。', 'Node added.'));
       }
-      if (result == NodeEditorResult.deleted) _notice('节点已删除。');
+      if (result == NodeEditorResult.addedDisabled) {
+        _notice(context.tr('单节点已添加，请在配置页启用。', 'Node added. Enable it in Profiles.'));
+      }
+      if (result == NodeEditorResult.deleted) {
+        _notice(context.tr('节点已删除。', 'Node deleted.'));
+      }
     } finally {
       if (mounted) setState(() => _editing = false);
     }
+  }
+
+  void _toggleGroupCollapsed(String key) {
+    final next = Set<String>.of(widget.collapsedGroups);
+    if (!next.remove(key)) next.add(key);
+    widget.onCollapsedGroups?.call(next);
   }
 
   void _notice(String message) {
@@ -394,15 +548,36 @@ class _NodesPageState extends State<NodesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isMihomo = _isMihomo;
+    if (isMihomo && !_mihomoManageNodes) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _mihomoSwitcher(context),
+          const SizedBox(height: 10),
+          Expanded(
+            child: SimpleLanguage(
+              english: context.isEn,
+              child: SimpleMihomo(
+                controller: controller,
+                status: controller.status.value,
+                request: widget.onMihomoRequest!,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     final nodes = controller.nodes;
     final visible = _matchingNodes(nodes ?? const []).toList(growable: false);
     if (widget.sort != NodeSort.original) {
       visible.sort((a, b) {
         if (widget.sort == NodeSort.latency) {
-          final first = _readingFor(a.id);
-          final second = _readingFor(b.id);
-          final aMs = first == null ? a.latency : first.milliseconds;
-          final bMs = second == null ? b.latency : second.milliseconds;
+          final first = _readingFor(a);
+          final second = _readingFor(b);
+          final aMs = first?.milliseconds;
+          final bMs = second?.milliseconds;
           final order = aMs == null
               ? (bMs == null ? 0 : 1)
               : (bMs == null ? -1 : aMs.compareTo(bMs));
@@ -416,8 +591,11 @@ class _NodesPageState extends State<NodesPage> {
       for (final node in visible)
         if (_selected.contains(node.id)) node.id,
     ];
-    final useGrid = widget.grid && MediaQuery.sizeOf(context).width >= 680 &&
-        MediaQuery.textScalerOf(context).scale(1) <= 1.2;
+    final useGrid = widget.grid &&
+        MediaQuery.sizeOf(context).width >= 680 &&
+        MediaQuery.textScalerOf(context).scale(1) <= 1.25;
+    final groups = groupNodes(visible, widget.groupBy, english: context.isEn);
+
     return Focus(
       focusNode: _pageFocus,
       autofocus: true,
@@ -425,197 +603,400 @@ class _NodesPageState extends State<NodesPage> {
       child: CustomScrollView(
         key: const PageStorageKey('nodes'),
         slivers: [
-          SliverToBoxAdapter(
-            child: TextField(
-              key: const ValueKey('node-search'),
-              controller: widget.search,
-              focusNode: widget.searchFocus,
-              decoration: InputDecoration(
-                labelText: '搜索节点',
-                hintText: '搜索名称、协议或订阅',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _searchText.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清空搜索',
-                        onPressed: widget.search.clear,
-                        icon: const Icon(Icons.close_rounded),
-                      ),
+          if (isMihomo)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _mihomoSwitcher(context),
               ),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (!_readOnly) FilterChip(
-                    label: const Text('仅收藏'),
-                    avatar: Icon(
-                      widget.favoritesOnly ? Icons.star_rounded : Icons.star_border_rounded,
-                      size: 19,
-                    ),
-                    showCheckmark: false,
-                    selected: widget.favoritesOnly,
-                    selectedColor: context.colors.surfaceContainer,
-                    onSelected: widget.onFavoritesChanged,
-                  ),
-                  if (nodes != null)
-                    Text(
-                      '${visible.length} / ${nodes.length} 个节点',
-                      style: TextStyle(color: context.colors.onSurfaceVariant, fontFeatures: numeric),
-                    ),
-                  if (_readOnly) const Text('自写配置节点为只读'),
-                  PopupMenuButton<NodeSort>(
-                    tooltip: '节点排序',
-                    onSelected: (mode) {
-                      if (mode != widget.sort) setState(_selected.clear);
-                      widget.onSort(mode);
-                    },
-                    itemBuilder: (_) => [
-                      for (final mode in NodeSort.values)
-                        CheckedPopupMenuItem(value: mode, checked: widget.sort == mode, child: Text(mode.label)),
-                    ],
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      child: Text(widget.sort.label),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: useGrid ? '切换为列表' : '切换为网格',
-                    onPressed: MediaQuery.sizeOf(context).width >= 680 ? () => widget.onGrid(!widget.grid) : null,
-                    icon: Icon(useGrid ? Icons.view_list_rounded : Icons.grid_view_rounded),
-                  ),
-                  IconButton(
-                    tooltip: '刷新节点列表',
-                    onPressed: controller.canRequest && !_changing
-                        ? controller.refreshNodes
-                        : null,
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-                  if (!_readOnly && widget.onNodeEditorRequest != null)
-                    OutlinedButton.icon(
-                      onPressed: _canBatch ? () => _openEditor() : null,
-                      icon: const Icon(Icons.add_rounded),
-                      label: const Text('添加单节点'),
-                    ),
-                  if (!_readOnly && visible.isNotEmpty)
-                    TextButton(
-                      onPressed: _changing ? null : () => _selectAll(visible),
-                      child: const Text('全选'),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (!_readOnly && selected.isNotEmpty)
-            SliverToBoxAdapter(child: _batchToolbar(selected)),
+          SliverToBoxAdapter(child: _toolbar(context, nodes, visible, useGrid)),
+          if (!_readOnly && (_batchMode || selected.isNotEmpty))
+            SliverToBoxAdapter(child: _batchToolbar(context, visible, selected)),
           if (controller.nodesError case final message?)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.only(bottom: 10),
                 child: Text(message, style: TextStyle(color: context.colors.error)),
               ),
             ),
           if (visible.isEmpty)
             SliverToBoxAdapter(
               child: Panel(
+                padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
                 child: Column(
                   children: [
-                    Icon(Icons.hub_outlined, size: 29, color: context.colors.onSurfaceVariant),
+                    Icon(Icons.hub_outlined, size: 32, color: context.colors.onSurfaceVariant),
                     const SizedBox(height: 10),
                     Text(
-                      _emptyLabel(nodes, _query),
+                      _emptyLabel(context, nodes, _query),
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                     ),
                     if (nodes?.isEmpty == true && !_readOnly) ...[
                       const SizedBox(height: 5),
                       Text(
-                        '停止代理后可通过文本导入节点。',
+                        context.tr('可在配置页添加订阅，或按 Ctrl+V 粘贴节点链接。',
+                            'Add a subscription in Profiles, or paste node links with Ctrl+V.'),
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: context.colors.onSurfaceVariant),
+                        style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 12.5),
                       ),
                     ],
                   ],
                 ),
               ),
             )
-          else if (useGrid)
-            SliverLayoutBuilder(
-              builder: (context, constraints) {
-                final columns = ((constraints.crossAxisExtent + 10) ~/ 260)
-                    .clamp(1, 8).toInt();
-                return SliverGrid.builder(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    mainAxisExtent: 220,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                  ),
-                  itemCount: visible.length,
-                  itemBuilder: (context, index) => _nodeCard(visible, index, useGrid: true),
-                );
-              },
-            )
+          else if (widget.groupBy == NodeGroupBy.defaultOrder)
+            _buildNodeSliver(visible, useGrid: useGrid)
           else
-            SliverList.builder(
-              itemCount: visible.length,
-              itemBuilder: (context, i) {
-                final node = visible[i];
-                return Padding(
-                  key: ValueKey(node.id),
-                  padding: const EdgeInsets.only(bottom: 9),
-                  child: _nodeCard(visible, i, useGrid: false),
-                );
-              },
-            ),
-          const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
+            for (final group in groups) ...[
+              SliverToBoxAdapter(
+                child: _GroupHeader(
+                  group: group,
+                  collapsed: widget.collapsedGroups.contains(group.key),
+                  testing: group.nodes.any((n) => _testing.contains(n.id)),
+                  canProbe: _canBatch && _testing.isEmpty,
+                  onToggle: () => _toggleGroupCollapsed(group.key),
+                  onDelayTest: widget.onTestNodes == null
+                      ? null
+                      : () => _probe(group.nodes.map((n) => n.id).toList(), ping: false),
+                  onPingTest: widget.onPingNodes == null
+                      ? null
+                      : () => _probe(group.nodes.map((n) => n.id).toList(), ping: true),
+                ),
+              ),
+              if (!widget.collapsedGroups.contains(group.key))
+                SliverPadding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  sliver: _buildNodeSliver(group.nodes, useGrid: useGrid),
+                ),
+            ],
+          const SliverPadding(padding: EdgeInsets.only(bottom: 20)),
         ],
       ),
     );
   }
 
-  Widget _batchToolbar(List<String> selected) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Wrap(
-      spacing: 8,
-      runSpacing: 5,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Semantics(liveRegion: true, child: Text('已选 ${selected.length} 个节点')),
-        OutlinedButton(
-          onPressed: _canBatch && !_copying && widget.onCopyNodes != null
-              ? () => _copy(selected) : null,
-          child: Text(_copying ? '正在复制' : '复制分享链接'),
+  Widget _mihomoSwitcher(BuildContext context) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: SegmentedButton<bool>(
+      showSelectedIcon: false,
+      segments: [
+        ButtonSegment(
+          value: false,
+          icon: const Icon(Icons.layers_outlined, size: 16),
+          label: Text(context.tr('策略组', 'Policy groups')),
         ),
-        OutlinedButton(
-          onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
-              ? () {
-                  final visibleIds = selected.toSet();
-                  unawaited(_test(_selected.where(visibleIds.contains).toList()));
-                }
-              : null,
-          child: Text(_testing.isEmpty ? '批量测速' : '正在测速（${_testing.length}）'),
-        ),
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(foregroundColor: context.colors.error),
-          onPressed: _canBatch && !_copying && widget.onDeleteNodes != null
-              ? () => _delete(selected) : null,
-          child: Text(_mutating ? '正在更新' : '删除所选'),
-        ),
-        TextButton(
-          onPressed: _changing ? null : () => setState(_selected.clear),
-          child: const Text('清除选择'),
+        ButtonSegment(
+          value: true,
+          icon: const Icon(Icons.hub_outlined, size: 16),
+          label: Text(context.tr('节点管理', 'Manage nodes')),
         ),
       ],
+      selected: {_mihomoManageNodes},
+      onSelectionChanged: (set) => setState(() => _mihomoManageNodes = set.single),
     ),
   );
 
-  Widget _nodeCard(List<ProxyNode> nodes, int index, {required bool useGrid}) {
+  Widget _toolbar(
+    BuildContext context,
+    List<ProxyNode>? nodes,
+    List<ProxyNode> visible,
+    bool useGrid,
+  ) {
+    final visibleIds = visible.map((n) => n.id).toList(growable: false);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Panel(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('node-search'),
+                    controller: widget.search,
+                    focusNode: widget.searchFocus,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: context.tr('搜索名称、协议或订阅…', 'Search name, protocol, or profile…'),
+                      prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                      suffixIcon: _searchText.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: context.tr('清空搜索', 'Clear search'),
+                              onPressed: widget.search.clear,
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (!_readOnly && visible.isNotEmpty) ...[
+                  Tooltip(
+                    message: context.tr('延迟测速（经内核/真实链路）', 'URL latency test'),
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
+                          ? () => _probe(visibleIds, ping: false)
+                          : null,
+                      icon: _testing.isNotEmpty
+                          ? const Spinner()
+                          : const Icon(Icons.bolt_rounded, size: 17),
+                      label: Text(context.tr('测速', 'Test')),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  if (widget.onPingNodes != null)
+                    Tooltip(
+                      message: context.tr('独立 TCP Ping（直连测通）', 'Direct TCP Ping'),
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 38),
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                        ),
+                        onPressed: _canBatch && _testing.isEmpty
+                            ? () => _probe(visibleIds, ping: true)
+                            : null,
+                        icon: const Icon(Icons.network_ping_rounded, size: 16),
+                        label: const Text('Ping'),
+                      ),
+                    ),
+                ],
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: useGrid
+                      ? context.tr('切换为列表', 'Switch to list')
+                      : context.tr('切换为网格', 'Switch to grid'),
+                  onPressed: MediaQuery.sizeOf(context).width >= 680
+                      ? () => widget.onGrid(!widget.grid)
+                      : null,
+                  icon: Icon(useGrid ? Icons.view_list_rounded : Icons.grid_view_rounded, size: 20),
+                ),
+                IconButton(
+                  tooltip: context.tr('刷新节点列表', 'Refresh nodes'),
+                  onPressed: controller.canRequest && !_changing ? controller.refreshNodes : null,
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 7,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (widget.onGroupBy != null)
+                  for (final mode in NodeGroupBy.values)
+                    ChoiceChip(
+                      label: Text(mode.label(english: context.isEn)),
+                      selected: widget.groupBy == mode,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (selected) {
+                        if (selected) widget.onGroupBy!(mode);
+                      },
+                    ),
+                if (!_readOnly)
+                  FilterChip(
+                    label: Text(context.tr('仅收藏', 'Favorites')),
+                    avatar: Icon(
+                      widget.favoritesOnly ? Icons.star_rounded : Icons.star_border_rounded,
+                      size: 16,
+                      color: widget.favoritesOnly ? context.warning : null,
+                    ),
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    selected: widget.favoritesOnly,
+                    onSelected: widget.onFavoritesChanged,
+                  ),
+                PopupMenuButton<NodeSort>(
+                  tooltip: context.tr('节点排序', 'Sort nodes'),
+                  onSelected: (mode) {
+                    if (mode != widget.sort) setState(_selected.clear);
+                    widget.onSort(mode);
+                  },
+                  itemBuilder: (_) => [
+                    for (final mode in NodeSort.values)
+                      CheckedPopupMenuItem(
+                        value: mode,
+                        checked: widget.sort == mode,
+                        child: Text(mode.localized(context)),
+                      ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: context.colors.surfaceContainer,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.hairline),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.sort_rounded, size: 15),
+                        const SizedBox(width: 5),
+                        Text(widget.sort.localized(context), style: const TextStyle(fontSize: 12.5)),
+                      ],
+                    ),
+                  ),
+                ),
+                if (!_readOnly && widget.onNodeEditorRequest != null)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: _canBatch ? () => _openEditor() : null,
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: Text(context.tr('添加单节点', 'Add node')),
+                  ),
+                if (!_readOnly && visible.isNotEmpty)
+                  FilterChip(
+                    label: Text(context.tr('批量选择', 'Select')),
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    selected: _batchMode,
+                    onSelected: _changing
+                        ? null
+                        : (value) => setState(() {
+                              _batchMode = value;
+                              if (!value) _selected.clear();
+                            }),
+                  ),
+                if (nodes != null)
+                  Tag(
+                    '${visible.length} / ${nodes.length}',
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                if (_readOnly)
+                  Tag('自写配置节点为只读', color: context.warning, icon: Icons.lock_outline_rounded),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNodeSliver(List<ProxyNode> list, {required bool useGrid}) {
+    if (useGrid) {
+      return SliverLayoutBuilder(
+        builder: (context, constraints) {
+          final columns = ((constraints.crossAxisExtent + 10) ~/ 248).clamp(1, 5).toInt();
+          return SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              mainAxisExtent: 92,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+            ),
+            itemCount: list.length,
+            itemBuilder: (context, index) => _nodeItem(list, index, useGrid: true),
+          );
+        },
+      );
+    }
+    return SliverList.builder(
+      itemCount: list.length,
+      itemBuilder: (context, i) => Padding(
+        key: ValueKey(list[i].id),
+        padding: const EdgeInsets.only(bottom: 7),
+        child: _nodeItem(list, i, useGrid: false),
+      ),
+    );
+  }
+
+  Widget _batchToolbar(
+    BuildContext context,
+    List<ProxyNode> visible,
+    List<String> selected,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Panel(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      radius: 12,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Tag(
+              context.tr('已选 ${selected.length} 项', '${selected.length} selected'),
+              color: context.colors.primary,
+            ),
+          ),
+          TextButton(
+            onPressed: _changing ? null : () => _selectAll(visible),
+            child: Text(context.tr('全选', 'Select all')),
+          ),
+          if (selected.isNotEmpty) ...[
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+              onPressed: _canBatch && !_copying && widget.onCopyNodes != null
+                  ? () => _copy(selected)
+                  : null,
+              child: Text(_copying
+                  ? context.tr('正在复制', 'Copying')
+                  : context.tr('复制分享链接', 'Copy links')),
+            ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+              onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
+                  ? () => _probe(selected, ping: false)
+                  : null,
+              child: Text(_testing.isEmpty
+                  ? context.tr('批量测速', 'Test selected')
+                  : context.tr('测速中（${_testing.length}）', 'Testing (${_testing.length})')),
+            ),
+            if (widget.onPingNodes != null)
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+                onPressed: _canBatch && _testing.isEmpty
+                    ? () => _probe(selected, ping: true)
+                    : null,
+                child: const Text('Ping'),
+              ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 34),
+                foregroundColor: context.colors.error,
+              ),
+              onPressed: _canBatch && !_copying && widget.onDeleteNodes != null
+                  ? () => _delete(selected)
+                  : null,
+              child: Text(_mutating
+                  ? context.tr('处理中', 'Working')
+                  : context.tr('删除所选', 'Delete')),
+            ),
+          ],
+          if (widget.onAppendClipboard != null)
+            TextButton(
+              onPressed: _canBatch ? () => _pasteNodes(visible) : null,
+              child: Text(context.tr('粘贴节点 (Ctrl+V)', 'Paste (Ctrl+V)')),
+            ),
+          TextButton(
+            onPressed: _changing
+                ? null
+                : () => setState(() {
+                      _selected.clear();
+                      _batchMode = false;
+                    }),
+            child: Text(context.tr('退出选择', 'Done')),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _nodeItem(List<ProxyNode> nodes, int index, {required bool useGrid}) {
     final node = nodes[index];
     return NodeDropTarget(
       key: ValueKey(node.id),
@@ -623,27 +1004,33 @@ class _NodesPageState extends State<NodesPage> {
       axis: useGrid ? Axis.horizontal : Axis.vertical,
       enabled: _canDrag,
       onDrop: (id, after) => _reorder(nodes, id, node.id, after),
-      child: _NodeRow(
+      child: _FlNodeCard(
         node: node,
-        selected: controller.status.value?.currentNodeId == node.id,
+        compact: useGrid,
+        active: controller.status.value?.currentNodeId == node.id,
         batchSelected: _selected.contains(node.id),
-        showSelection: !_readOnly,
-        reading: _readingFor(node.id),
+        showCheckbox: !_readOnly && _batchMode,
+        reading: _readingFor(node),
         testing: _testing.contains(node.id) || controller.testingNode == node.id,
         canAct: _canBatch,
         canRequest: !_readOnly && !_changing && controller.canRequest,
-        onSelect: !_readOnly && !_changing ? () => _select(node.id) : null,
+        onTap: !_readOnly && !_changing ? () => _handleCardTap(node) : null,
         onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
-        onTest: _canBatch && _testing.isEmpty ? () => _test([node.id]) : null,
+        onTest: _canBatch && _testing.isEmpty ? () => _probe([node.id], ping: false) : null,
+        onPing: _canBatch && _testing.isEmpty && widget.onPingNodes != null
+            ? () => _probe([node.id], ping: true)
+            : null,
         showEdit: !_readOnly && widget.onNodeEditorRequest != null,
-        onEdit: _canBatch && nodeProtocols.containsKey(node.protocol) &&
+        onEdit: _canBatch &&
+                nodeProtocols.containsKey(node.protocol) &&
                 widget.onNodeEditorRequest != null
             ? () => _openEditor(node)
             : null,
-        onDelete: _canBatch && widget.onDeleteNodes != null
-            ? () => _delete([node.id])
+        onShareQr: !_readOnly && !_changing && controller.canRequest
+            ? () => unawaited(_showQr(node))
             : null,
-        dragHandle: _readOnly || widget.onReorderNodes == null
+        onDelete: _canBatch && widget.onDeleteNodes != null ? () => _delete([node.id]) : null,
+        dragHandle: !_canDrag
             ? null
             : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
         controller: controller,
@@ -651,218 +1038,551 @@ class _NodesPageState extends State<NodesPage> {
     );
   }
 
-  String _emptyLabel(List<ProxyNode>? nodes, String query) {
+  String _emptyLabel(BuildContext context, List<ProxyNode>? nodes, String query) {
     if (nodes == null) {
-      if (controller.connectionError != null) return '后端未连接';
-      if (controller.nodesError != null) return '节点列表读取失败';
-      return '正在读取节点';
+      if (controller.connectionError != null) return context.tr('后端未连接', 'Backend disconnected');
+      if (controller.nodesError != null) return context.tr('节点列表读取失败', 'Failed to load nodes');
+      return context.tr('正在读取节点…', 'Loading nodes…');
     }
-    if (nodes.isEmpty) return '还没有节点';
-    if (query.isEmpty && widget.favoritesOnly && !_readOnly) return '暂无收藏节点';
-    return '未找到匹配的节点';
+    if (nodes.isEmpty) return context.tr('还没有节点', 'No nodes yet');
+    if (query.isEmpty && widget.favoritesOnly && !_readOnly) {
+      return context.tr('暂无收藏节点', 'No favorite nodes');
+    }
+    return context.tr('未找到匹配的节点', 'No matching nodes');
   }
 }
 
-class _NodeRow extends StatelessWidget {
-  const _NodeRow({
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({
+    required this.group,
+    required this.collapsed,
+    required this.testing,
+    required this.canProbe,
+    required this.onToggle,
+    this.onDelayTest,
+    this.onPingTest,
+  });
+
+  final NodeGroup group;
+  final bool collapsed;
+  final bool testing;
+  final bool canProbe;
+  final VoidCallback onToggle;
+  final VoidCallback? onDelayTest;
+  final VoidCallback? onPingTest;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8, top: 2),
+      child: Material(
+        color: colors.surfaceContainer.withValues(alpha: 0.72),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: context.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            child: Row(
+              children: [
+                Icon(
+                  collapsed ? Icons.chevron_right_rounded : Icons.expand_more_rounded,
+                  size: 19,
+                  color: colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                if (group.flag case final flag?) ...[
+                  Text(flag, style: const TextStyle(fontSize: 15)),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Text(
+                    group.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Tag('${group.nodes.length}', color: colors.onSurfaceVariant),
+                if (onDelayTest != null) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: context.tr('测速本组节点', 'Test group latency'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: canProbe ? onDelayTest : null,
+                    icon: testing
+                        ? const Spinner()
+                        : const Icon(Icons.bolt_rounded, size: 17),
+                  ),
+                ],
+                if (onPingTest != null)
+                  IconButton(
+                    tooltip: context.tr('Ping 本组节点', 'Ping group'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: canProbe ? onPingTest : null,
+                    icon: const Icon(Icons.network_ping_rounded, size: 16),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// FlClash-inspired compact M3 node card (works in both dense grid and list modes).
+class _FlNodeCard extends StatelessWidget {
+  const _FlNodeCard({
     required this.node,
-    required this.selected,
+    required this.compact,
+    required this.active,
     required this.batchSelected,
-    required this.showSelection,
+    required this.showCheckbox,
     required this.reading,
     required this.testing,
     required this.canAct,
     required this.canRequest,
-    required this.onSelect,
+    required this.onTap,
     required this.onToggleSelection,
     required this.onTest,
+    required this.onPing,
     required this.showEdit,
     required this.onEdit,
+    required this.onShareQr,
     required this.onDelete,
     required this.dragHandle,
     required this.controller,
   });
 
   final ProxyNode node;
-  final bool selected;
+  final bool compact;
+  final bool active;
   final bool batchSelected;
-  final bool showSelection;
+  final bool showCheckbox;
   final LatencyReading? reading;
   final bool testing;
   final bool canAct;
   final bool canRequest;
-  final VoidCallback? onSelect;
+  final VoidCallback? onTap;
   final VoidCallback? onToggleSelection;
   final VoidCallback? onTest;
+  final VoidCallback? onPing;
   final bool showEdit;
   final VoidCallback? onEdit;
+  final VoidCallback? onShareQr;
   final VoidCallback? onDelete;
   final Widget? dragHandle;
   final PreviewController controller;
 
   @override
   Widget build(BuildContext context) {
-    final reading = this.reading;
-    final toggleSelection = onToggleSelection;
-    final milliseconds = reading == null ? node.latency : reading.milliseconds;
-    final latencyLabel = switch ((reading?.isTcp, milliseconds)) {
-      (true, final int value) => 'TCP 可达 · $value ms',
-      (true, null) when reading!.hasError => 'TCP 检测失败',
-      (true, null) => 'TCP 未连通',
-      (false, final int value) => '代理延迟 · $value ms',
-      (false, null) when reading!.hasError => '检测失败',
-      (_, final int value) => '延迟记录 · $value ms',
-      (false, null) => '未测得延迟',
-      _ => '未检测',
-    };
-    final latencyTone = switch (milliseconds) {
-      final int value when value < 150 => context.colors.tertiary,
-      final int value when value >= 300 => context.warning,
-      _ => context.colors.onSurfaceVariant,
-    };
+    final colors = context.colors;
+    final highlighted = active || batchSelected;
+    final fill = active
+        ? Color.alphaBlend(
+            colors.primary.withValues(alpha: colors.brightness == Brightness.dark ? 0.17 : 0.10),
+            Theme.of(context).cardColor,
+          )
+        : batchSelected
+            ? Color.alphaBlend(
+                colors.secondary.withValues(alpha: 0.14),
+                Theme.of(context).cardColor,
+              )
+            : Theme.of(context).cardColor;
+    final border = batchSelected
+        ? colors.secondary
+        : active
+            ? colors.primary.withValues(alpha: 0.65)
+            : context.hairline;
 
-    final identity = Row(
-      children: [
-        if (showSelection)
-          Tooltip(
-            message: '选择 ${node.name}',
-            child: Checkbox(
-              value: batchSelected,
-              onChanged: toggleSelection == null ? null : (_) => toggleSelection(),
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    final menu = PopupMenuButton<String>(
+      tooltip: context.tr('节点操作', 'Node actions'),
+      enabled: canRequest,
+      padding: EdgeInsets.zero,
+      iconSize: 18,
+      icon: Icon(Icons.more_vert_rounded, size: 17, color: colors.onSurfaceVariant),
+      onSelected: (action) {
+        switch (action) {
+          case 'select':
+            if (canAct) unawaited(controller.selectNode(node.id));
+          case 'test':
+            onTest?.call();
+          case 'ping':
+            onPing?.call();
+          case 'favorite':
+            unawaited(controller.toggleFavorite(node.id));
+          case 'share':
+            unawaited(controller.copyNodeLink(node.id));
+          case 'qr':
+            onShareQr?.call();
+          case 'edit':
+            onEdit?.call();
+          case 'delete':
+            onDelete?.call();
+        }
+      },
+      itemBuilder: (_) => [
+        if (!active)
+          PopupMenuItem(
+            value: 'select',
+            enabled: canAct,
+            child: Text(context.tr('选用此节点', 'Select node')),
+          ),
+        PopupMenuItem(
+          value: 'test',
+          enabled: onTest != null,
+          child: Text(context.tr('延迟测速', 'Latency test')),
+        ),
+        if (onPing != null)
+          PopupMenuItem(
+            value: 'ping',
+            enabled: onPing != null,
+            child: const Text('TCP Ping'),
+          ),
+        if (showEdit)
+          PopupMenuItem(
+            value: 'edit',
+            enabled: onEdit != null,
+            child: Text(context.tr('编辑节点', 'Edit node')),
+          ),
+        PopupMenuItem(
+          value: 'favorite',
+          child: Text(node.favorite
+              ? context.tr('取消收藏', 'Unfavorite')
+              : context.tr('收藏节点', 'Favorite')),
+        ),
+        PopupMenuItem(
+          value: 'qr',
+          enabled: onShareQr != null,
+          child: Text(context.tr('分享二维码', 'Share QR code')),
+        ),
+        PopupMenuItem(
+          value: 'share',
+          child: Text(context.tr('复制分享链接', 'Copy share link')),
+        ),
+        if (onDelete != null)
+          PopupMenuItem(
+            value: 'delete',
+            child: Text(
+              context.tr('删除节点', 'Delete node'),
+              style: TextStyle(color: colors.error),
             ),
           ),
-        Container(
-          height: 40,
-          width: 40,
-          decoration: BoxDecoration(
-            color: selected ? context.colors.primary.withValues(alpha: 0.13) : context.colors.surfaceContainer,
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Icon(
-            selected ? Icons.hub_rounded : Icons.hub_outlined,
-            color: selected ? context.colors.primary : context.colors.onSurfaceVariant,
-            size: 21,
-          ),
+      ],
+    );
+
+    final latency = FlLatencyBadge(
+      milliseconds: reading?.milliseconds ?? node.latency,
+      isTcp: reading?.isTcp ?? false,
+      hasError: reading?.hasError ?? false,
+      testing: testing,
+      onTap: onTest,
+    );
+
+    final proto = (node.protocol ?? 'node').toUpperCase();
+
+    return Semantics(
+      container: true,
+      selected: highlighted,
+      child: Material(
+        color: fill,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: border, width: highlighted ? 1.35 : 1),
         ),
-        const SizedBox(width: 13),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Row(
+            crossAxisAlignment: compact ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
             children: [
-              Text(
-                node.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              AnimatedContainer(
+                duration: PreviewMotion.duration(context, PreviewMotion.surface),
+                width: active ? 4 : 0,
+                height: compact ? null : 36,
+                margin: compact ? EdgeInsets.zero : const EdgeInsets.only(left: 4),
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: compact ? null : BorderRadius.circular(3),
+                ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                [if (node.protocol != null) node.protocol!.toUpperCase(),
-                  node.subscription ?? '手动节点'].join('  ·  '),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 12),
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 11 : 13,
+                    vertical: compact ? 9 : 10,
+                  ),
+                  child: compact
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (showCheckbox)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: Checkbox(
+                                        value: batchSelected,
+                                        onChanged: onToggleSelection == null
+                                            ? null
+                                            : (_) => onToggleSelection!(),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                    ),
+                                  ),
+                                Expanded(
+                                  child: Text(
+                                    node.name,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.25,
+                                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                                      color: active ? colors.primary : colors.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (node.favorite)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4, top: 1),
+                                    child: Icon(Icons.star_rounded,
+                                        size: 14, color: context.warning),
+                                  ),
+                                SizedBox(width: 24, height: 24, child: menu),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceContainerHigh,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    proto,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    node.subscription ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                latency,
+                              ],
+                            ),
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            if (showCheckbox)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Checkbox(
+                                  value: batchSelected,
+                                  onChanged: onToggleSelection == null
+                                      ? null
+                                      : (_) => onToggleSelection!(),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ),
+                            if (dragHandle != null)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: dragHandle!,
+                              ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (active)
+                                        Padding(
+                                          padding: const EdgeInsets.only(right: 6),
+                                          child: Icon(Icons.check_circle_rounded,
+                                              size: 15, color: colors.primary),
+                                        ),
+                                      Expanded(
+                                        child: Text(
+                                          node.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                                            color: active ? colors.primary : colors.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        proto,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      if (node.subscription case final sub?) ...[
+                                        Text(' · ',
+                                            style: TextStyle(
+                                                fontSize: 11, color: colors.onSurfaceVariant)),
+                                        Flexible(
+                                          child: Text(
+                                            sub,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                fontSize: 11.5, color: colors.onSurfaceVariant),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (node.favorite)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Icon(Icons.star_rounded,
+                                    size: 16, color: context.warning),
+                              ),
+                            const SizedBox(width: 8),
+                            latency,
+                            const SizedBox(width: 4),
+                            menu,
+                          ],
+                        ),
+                ),
               ),
             ],
           ),
         ),
-        if (node.favorite)
-          Padding(
-            padding: const EdgeInsets.only(left: 8),
-            child: Icon(
-              Icons.star_rounded,
-              size: 17,
-              color: context.warning,
-              semanticLabel: '已收藏',
-            ),
-          ),
-        if (dragHandle != null) dragHandle!,
-      ],
-    );
-
-    final actions = Wrap(
-      spacing: 8,
-      runSpacing: 5,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Tag(latencyLabel, color: latencyTone),
-        IconButton(
-          tooltip: '检测延迟',
-          onPressed: onTest,
-          icon: testing ? const Spinner(label: '正在检测') : const Icon(Icons.speed_rounded),
-        ),
-        PopupMenuButton<String>(
-          tooltip: '节点操作',
-          enabled: canRequest,
-          onSelected: (action) {
-            switch (action) {
-              case 'favorite':
-                controller.toggleFavorite(node.id);
-              case 'share':
-                controller.copyNodeLink(node.id);
-              case 'edit':
-                onEdit?.call();
-              case 'delete':
-                onDelete?.call();
-            }
-          },
-          itemBuilder: (_) => [
-            if (showEdit)
-              PopupMenuItem(value: 'edit', enabled: onEdit != null, child: const Text('编辑节点')),
-            PopupMenuItem(value: 'favorite', child: Text(node.favorite ? '取消收藏' : '收藏节点')),
-            const PopupMenuItem(value: 'share', child: Text('复制分享链接')),
-            if (onDelete != null)
-              const PopupMenuItem(value: 'delete', child: Text('删除节点')),
-          ],
-        ),
-        if (selected)
-          Tag('当前节点', color: context.colors.primary, icon: Icons.check_rounded)
-        else
-          OutlinedButton(
-            onPressed: canAct ? () => controller.selectNode(node.id) : null,
-            child: const Text('选用'),
-          ),
-      ],
-    );
-
-    return Semantics(
-      container: true,
-      selected: batchSelected,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onSelect,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected || batchSelected
-                ? Color.alphaBlend(context.colors.primary.withValues(alpha: 0.10), context.colors.surface)
-                : context.colors.surface,
-            border: Border.all(color: batchSelected ? context.colors.primary : selected
-                ? context.colors.primary.withValues(alpha: 0.55) : context.colors.outline,
-                width: batchSelected ? 1.5 : 1),
-            borderRadius: BorderRadius.circular(15),
-          ),
-          child: LayoutBuilder(builder: (context, constraints) {
-            if (constraints.maxWidth >= 565 &&
-                MediaQuery.textScalerOf(context).scale(1) <= 1.25) {
-              return Row(
-                children: [
-                  Expanded(child: identity),
-                  const SizedBox(width: 15),
-                  actions,
-                ],
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [identity, const SizedBox(height: 8), actions],
-            );
-          }),
-        ),
       ),
     );
   }
+}
+
+class _NodeQrDialog extends StatelessWidget {
+  const _NodeQrDialog({required this.name, required this.uri});
+
+  final String name;
+  final String uri;
+
+  @override
+  Widget build(BuildContext context) {
+    final qr = QrCode.fromData(data: uri, errorCorrectLevel: QrErrorCorrectLevel.M);
+    final image = QrImage(qr);
+    return AlertDialog(
+      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: CustomPaint(
+              size: const Size.square(220),
+              painter: _QrPainter(image),
+            ),
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320, maxHeight: 72),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                uri,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: context.colors.onSurfaceVariant,
+                  fontFeatures: numeric,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: uri));
+            if (context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                SnackBar(content: Text(context.tr('已复制分享链接', 'Share link copied'))),
+              );
+            }
+          },
+          child: Text(context.tr('复制链接', 'Copy link')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(context.tr('关闭', 'Close')),
+        ),
+      ],
+    );
+  }
+}
+
+class _QrPainter extends CustomPainter {
+  _QrPainter(this.image);
+
+  final QrImage image;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final count = image.moduleCount;
+    if (count <= 0) return;
+    final module = math.min(size.width, size.height) / count;
+    final paint = Paint()..color = Colors.black;
+    for (var row = 0; row < count; row++) {
+      for (var col = 0; col < count; col++) {
+        if (image.isDark(row, col)) {
+          canvas.drawRect(
+            Rect.fromLTWH(col * module, row * module, module + 0.4, module + 0.4),
+            paint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _QrPainter oldDelegate) => oldDelegate.image != image;
 }
 
 Future<void> showImportDialog(BuildContext context, PreviewController controller) {
@@ -891,7 +1611,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   Future<void> _submit() async {
     if (_submitting) return;
     if (_text.text.trim().isEmpty) {
-      setState(() => _error = '请粘贴要导入的节点或配置文本。');
+      setState(() => _error = context.tr('请粘贴要导入的节点或配置文本。', 'Paste node links or config text.'));
       return;
     }
     setState(() {
@@ -908,7 +1628,7 @@ class _ImportDialogState extends State<_ImportDialog> {
     } else {
       setState(() {
         _submitting = false;
-        _error = '导入未完成，请检查文本内容和代理状态。';
+        _error = context.tr('导入未完成，请检查文本内容和代理状态。', 'Import failed. Check text and proxy state.');
       });
     }
   }
@@ -924,7 +1644,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   Widget build(BuildContext context) => PopScope(
     canPop: !_submitting,
     child: AlertDialog(
-      title: const Text('导入节点'),
+      title: Text(context.tr('导入节点', 'Import nodes')),
       scrollable: true,
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 500, minWidth: 260),
@@ -935,8 +1655,8 @@ class _ImportDialogState extends State<_ImportDialog> {
               controller: _name,
               enabled: !_submitting,
               maxLength: 96,
-              decoration: const InputDecoration(
-                labelText: '配置名称（可选）',
+              decoration: InputDecoration(
+                labelText: context.tr('配置名称（可选）', 'Profile name (optional)'),
                 counterText: '',
               ),
             ),
@@ -950,8 +1670,9 @@ class _ImportDialogState extends State<_ImportDialog> {
               minLines: 5,
               maxLines: 10,
               decoration: InputDecoration(
-                labelText: '节点或配置文本',
-                hintText: '粘贴节点链接、Clash YAML 或 sing-box JSON',
+                labelText: context.tr('节点或配置文本', 'Node links or config'),
+                hintText: context.tr('粘贴节点链接、Clash YAML 或 sing-box JSON',
+                    'Paste share URIs, Clash YAML, or sing-box JSON'),
                 alignLabelWithHint: true,
                 errorText: _error,
                 errorMaxLines: 3,
@@ -963,11 +1684,13 @@ class _ImportDialogState extends State<_ImportDialog> {
       actions: [
         TextButton(
           onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(context.tr('取消', 'Cancel')),
         ),
         FilledButton(
           onPressed: _submitting ? null : _submit,
-          child: _submitting ? const Spinner(label: '正在导入') : const Text('导入'),
+          child: _submitting
+              ? const Spinner(label: '正在导入')
+              : Text(context.tr('导入', 'Import')),
         ),
       ],
     ),

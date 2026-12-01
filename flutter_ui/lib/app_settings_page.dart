@@ -11,6 +11,8 @@ class AppSettingsPage extends StatefulWidget {
     required this.onSave,
     required this.onAppearance,
     required this.busy,
+    this.pureBlack = false,
+    this.onPureBlack,
   });
 
   final Map<String, Object?> settings;
@@ -18,6 +20,8 @@ class AppSettingsPage extends StatefulWidget {
   final SettingsSave onSave;
   final Future<void> Function(Map<String, Object?> patch) onAppearance;
   final bool busy;
+  final bool pureBlack;
+  final Future<void> Function(bool value)? onPureBlack;
 
   @override
   State<AppSettingsPage> createState() => _AppSettingsPageState();
@@ -177,6 +181,10 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
       appearance: widget.appearance,
       enabled: _enabled,
       english: _english,
+      pureBlack: widget.pureBlack,
+      onPureBlack: widget.onPureBlack == null
+          ? null
+          : (value) => _apply(() => widget.onPureBlack!(value)),
       onStyle: (value) =>
           _apply(() => widget.onAppearance({'hero_style': value.name})),
       onMotion: (value) =>

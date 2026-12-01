@@ -6,16 +6,24 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'appearance.dart';
+
 typedef LogsRequest = Future<Object?> Function(
   String method,
   Map<String, Object?> params,
 );
 
 class LogsPage extends StatefulWidget {
-  const LogsPage({super.key, required this.request, this.visible = true});
+  const LogsPage({
+    super.key,
+    required this.request,
+    this.visible = true,
+    this.initialSource,
+  });
 
   final LogsRequest request;
   final bool visible;
+  final String? initialSource;
 
   @override
   State<LogsPage> createState() => _LogsPageState();
@@ -146,6 +154,21 @@ class _LogsPageState extends State<LogsPage> {
   double get _rowExtent =>
       MediaQuery.textScalerOf(context).scale(13) + 14;
 
+  static _Source? _parseSource(String? name) => switch (name) {
+    'app' => _Source.app,
+    'singbox' => _Source.singbox,
+    'xray' => _Source.xray,
+    'mihomo' => _Source.mihomo,
+    _ => null,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = _parseSource(widget.initialSource);
+    if (initial != null) _source = initial;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -156,6 +179,13 @@ class _LogsPageState extends State<LogsPage> {
   @override
   void didUpdateWidget(covariant LogsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSource != widget.initialSource) {
+      final next = _parseSource(widget.initialSource);
+      if (next != null && next != _source) {
+        _source = next;
+        _reset(discardRows: true);
+      }
+    }
     _syncVisibility();
   }
 
@@ -436,110 +466,120 @@ class _LogsPageState extends State<LogsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              for (final source in _Source.values)
-                ChoiceChip(
-                  key: ValueKey('logs-source-${source.name}'),
-                  label: Text(source.label),
-                  avatar: source == _Source.app ? null : Icon(
-                    Icons.circle,
-                    size: 8,
-                    color: _running.contains(source.name)
-                        ? colors.tertiary : colors.outline,
-                    semanticLabel: _running.contains(source.name) ? '运行中' : '未运行',
-                  ),
-                  showCheckmark: false,
-                  selected: source == _source,
-                  onSelected: _clearing || _confirming
-                      ? null
-                      : (_) {
-                          if (source == _source) return;
-                          _source = source;
-                          _reset(discardRows: true);
-                        },
+          Panel(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final source in _Source.values)
+                      ChoiceChip(
+                        key: ValueKey('logs-source-${source.name}'),
+                        label: Text(source.label),
+                        avatar: source == _Source.app ? null : Icon(
+                          Icons.circle,
+                          size: 8,
+                          color: _running.contains(source.name)
+                              ? colors.tertiary : colors.outline,
+                          semanticLabel: _running.contains(source.name) ? '运行中' : '未运行',
+                        ),
+                        showCheckmark: false,
+                        selected: source == _source,
+                        onSelected: _clearing || _confirming
+                            ? null
+                            : (_) {
+                                if (source == _source) return;
+                                _source = source;
+                                _reset(discardRows: true);
+                              },
+                      ),
+                  ],
                 ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: 250,
-                child: TextField(
-                  key: const ValueKey('logs-filter'),
-                  controller: _filter,
-                  enabled: !_clearing,
-                  onChanged: (_) => _changeFilter(),
-                  inputFormatters: [LengthLimitingTextInputFormatter(256)],
-                  decoration: InputDecoration(
-                    labelText: _isApp ? '过滤消息或模块' : '过滤消息或时间',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    isDense: true,
-                  ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 240,
+                      child: TextField(
+                        key: const ValueKey('logs-filter'),
+                        controller: _filter,
+                        enabled: !_clearing,
+                        onChanged: (_) => _changeFilter(),
+                        inputFormatters: [LengthLimitingTextInputFormatter(256)],
+                        decoration: InputDecoration(
+                          labelText: _isApp ? '过滤消息或模块' : '过滤消息或时间',
+                          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    DropdownButton<_Level>(
+                      key: const ValueKey('logs-level'),
+                      value: minimum,
+                      underline: const SizedBox.shrink(),
+                      hint: const Text('最低级别'),
+                      items: [
+                        for (final level in _Level.values.reversed)
+                          if (_isApp || level != _Level.trace)
+                            DropdownMenuItem(value: level, child: Text(level.name.toUpperCase())),
+                      ],
+                      onChanged: _clearing ? null : (level) {
+                        if (level == null || level == minimum) return;
+                        if (_isApp) {
+                          _appLevel = level;
+                        } else {
+                          _coreLevel = level;
+                        }
+                        _changeFilter();
+                      },
+                    ),
+                    FilterChip(
+                      label: const Text('自动滚动'),
+                      showCheckmark: false,
+                      selected: _autoScroll,
+                      onSelected: (value) {
+                        setState(() => _autoScroll = value);
+                        if (value && _scroll.hasClients) _scroll.jumpTo(0);
+                      },
+                    ),
+                    IconButton(
+                      key: const ValueKey('logs-pause'),
+                      tooltip: _paused ? '继续更新' : '暂停更新',
+                      onPressed: _clearing ? null : _togglePause,
+                      icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+                    ),
+                    IconButton(
+                      key: const ValueKey('logs-refresh'),
+                      tooltip: '刷新',
+                      onPressed: _clearing ? null : _reset,
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+                    IconButton(
+                      key: const ValueKey('logs-copy'),
+                      tooltip: '复制当前筛选结果',
+                      onPressed: _rows.isEmpty || _clearing ? null
+                          : () => _copy(_rows.map((row) => row.text).join('\n')),
+                      icon: const Icon(Icons.copy_all_rounded),
+                    ),
+                    IconButton(
+                      key: const ValueKey('logs-clear'),
+                      tooltip: '清空所选日志',
+                      onPressed: _clearing ? null : _confirmClear,
+                      color: colors.error,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                    ),
+                  ],
                 ),
-              ),
-              DropdownButton<_Level>(
-                key: const ValueKey('logs-level'),
-                value: minimum,
-                hint: const Text('最低级别'),
-                items: [
-                  for (final level in _Level.values.reversed)
-                    if (_isApp || level != _Level.trace)
-                      DropdownMenuItem(value: level, child: Text(level.name.toUpperCase())),
-                ],
-                onChanged: _clearing ? null : (level) {
-                  if (level == null || level == minimum) return;
-                  if (_isApp) {
-                    _appLevel = level;
-                  } else {
-                    _coreLevel = level;
-                  }
-                  _changeFilter();
-                },
-              ),
-              FilterChip(
-                label: const Text('自动滚动'),
-                selected: _autoScroll,
-                onSelected: (value) {
-                  setState(() => _autoScroll = value);
-                  if (value && _scroll.hasClients) _scroll.jumpTo(0);
-                },
-              ),
-              IconButton(
-                key: const ValueKey('logs-pause'),
-                tooltip: _paused ? '继续更新' : '暂停更新',
-                onPressed: _clearing ? null : _togglePause,
-                icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
-              ),
-              IconButton(
-                key: const ValueKey('logs-refresh'),
-                tooltip: '刷新',
-                onPressed: _clearing ? null : _reset,
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-              IconButton(
-                key: const ValueKey('logs-copy'),
-                tooltip: '复制当前筛选结果',
-                onPressed: _rows.isEmpty || _clearing ? null
-                    : () => _copy(_rows.map((row) => row.text).join('\n')),
-                icon: const Icon(Icons.copy_all_rounded),
-              ),
-              IconButton(
-                key: const ValueKey('logs-clear'),
-                tooltip: '清空所选日志',
-                onPressed: _clearing ? null : _confirmClear,
-                color: colors.error,
-                icon: const Icon(Icons.delete_outline_rounded),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             [if (_paused) '已暂停', '${_rows.length} 条', if (_file != null) _file!].join(' · '),
             maxLines: 1,
@@ -551,10 +591,10 @@ class _LogsPageState extends State<LogsPage> {
           const SizedBox(height: 8),
           Expanded(
             child: Material(
-              color: colors.surfaceContainerLow,
+              color: colors.surfaceContainerLowest,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(15),
-                side: BorderSide(color: colors.outlineVariant),
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: context.hairline),
               ),
               clipBehavior: Clip.antiAlias,
               child: _rows.isEmpty

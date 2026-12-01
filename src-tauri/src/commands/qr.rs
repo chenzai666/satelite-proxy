@@ -59,6 +59,17 @@ impl Drop for RestoreWindow {
     }
 }
 
+/// Explicit action for the Flutter desktop preview (the Flutter window hides
+/// itself before calling this and restores afterward).
+#[cfg(windows)]
+pub(crate) fn capture_qr_screen_for_preview() -> Result<String, String> {
+    CAPTURING
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .map_err(|_| "正在扫描屏幕，请稍候")?;
+    let _lease = CaptureLease;
+    capture_windows_screen()
+}
+
 /// Explicit action only. Capture stays in memory, with no image/payload logs.
 #[tauri::command]
 pub async fn capture_qr_screen(window: tauri::WebviewWindow) -> Result<String, String> {

@@ -318,6 +318,15 @@ pub fn append_clipboard_nodes(
     content: String,
     subscription_id: Option<String>,
 ) -> Result<ImportResult, String> {
+    append_clipboard_nodes_for_state(&state, &|| request_rebuild(&app), content, subscription_id)
+}
+
+pub(crate) fn append_clipboard_nodes_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    content: String,
+    subscription_id: Option<String>,
+) -> Result<ImportResult, String> {
     if content.len() > 8 * 1024 * 1024 {
         return Err("粘贴内容超过 8 MB 限制".into());
     }
@@ -342,7 +351,7 @@ pub fn append_clipboard_nodes(
         })
         .map_err(|e| e.to_string())?;
     if view.enabled && state.is_core_running() {
-        crate::rule_apply::request_restart(app, Vec::new());
+        rebuild();
     }
     Ok(ImportResult {
         subscription: view,
@@ -932,13 +941,20 @@ pub fn get_subscription_core_support(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<crate::services::core_support::CoreSupportReport>, String> {
+    get_subscription_core_support_for_state(&state, &id)
+}
+
+pub(crate) fn get_subscription_core_support_for_state(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<crate::services::core_support::CoreSupportReport>, String> {
     let body = state
         .with_store(|store| {
             // NotFound for a bad id; None for node profiles (no body).
-            if store.get_subscription(&id).is_none() {
-                return Err(crate::error::AppError::NotFound(id.clone()));
+            if store.get_subscription(id).is_none() {
+                return Err(crate::error::AppError::NotFound(id.to_string()));
             }
-            Ok(stored_raw_body(&state, store, &id))
+            Ok(stored_raw_body(state, store, id))
         })
         .map_err(|e| e.to_string())?;
     match body {
@@ -1169,6 +1185,31 @@ pub async fn set_runtime_source(
         })
         .await
         .map_err(|e| format!("switch config task: {e}"))??;
+    }
+
+    state
+        .with_store(|store| Ok(store.settings.clone()))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_runtime_source_for_state(
+    state: &AppState,
+    source: &str,
+) -> Result<crate::domain::AppSettings, String> {
+    use crate::domain::RuntimeSource;
+
+    let parsed = RuntimeSource::parse(source);
+    state
+        .with_store_mut(|store| {
+            store.set_runtime_source(parsed)?;
+            Ok(store.settings.clone())
+        })
+        .map_err(|e| e.to_string())?;
+
+    if state.is_core_running() {
+        state
+            .restart_proxy(state.resource_dir.as_deref())
+            .map_err(|e| e.to_string())?;
     }
 
     state

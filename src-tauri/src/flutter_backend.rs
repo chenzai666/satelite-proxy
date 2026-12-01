@@ -84,8 +84,13 @@ struct NodeRow<'a> {
     id: &'a str,
     name: &'a str,
     protocol: &'static str,
+    subscription_id: &'a str,
     subscription_name: &'a str,
     latency_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_method: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_error: Option<&'a str>,
     favorite: bool,
 }
 
@@ -634,6 +639,16 @@ fn handle_request(
         }
         "logs_read" => read_logs(state, &request.params),
         "logs_clear" => clear_logs(state, &request.params),
+        "log_frontend_event" => log_frontend_event(&request.params),
+        "set_runtime_source" => {
+            let source = request.params["source"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty() && value.len() <= 256)
+                .ok_or("运行配置来源无效")?;
+            serialize(crate::commands::set_runtime_source_for_state(
+                state, source,
+            )?)
+        }
         "profiles_list" => crate::flutter_profiles::list(state, &request.params),
         "profiles_get" => crate::flutter_profiles::get(state, &request.params),
         "profiles_edit_get" => crate::flutter_profiles::edit_get(state, &request.params),
@@ -641,7 +656,10 @@ fn handle_request(
         "profiles_set_mix" => crate::flutter_profiles::set_mix(state, &request.params, rebuild),
         "profiles_remove" => crate::flutter_profiles::remove(state, &request.params, rebuild),
         "profiles_raw_config" => crate::flutter_profiles::raw_config(state, &request.params),
+        "profiles_core_support" => crate::flutter_profiles::core_support(state, &request.params),
         "profiles_read_import_file" => crate::flutter_profiles::read_import_file(&request.params),
+        "profiles_read_qr_image" => crate::flutter_profiles::read_qr_image(&request.params),
+        "profiles_capture_qr_screen" => crate::flutter_profiles::capture_qr_screen(&request.params),
         "profiles_import_url"
         | "profiles_import_file"
         | "profiles_import_text"
@@ -654,8 +672,15 @@ fn handle_request(
             &request.params,
             rebuild,
         )),
-        "test_nodes" | "copy_nodes" | "delete_nodes" | "reorder_nodes" | "node_editor_get"
-        | "node_editor_add" | "node_editor_update" => crate::flutter_nodes::dispatch(
+        "test_nodes"
+        | "ping_nodes"
+        | "append_clipboard_nodes"
+        | "copy_nodes"
+        | "delete_nodes"
+        | "reorder_nodes"
+        | "node_editor_get"
+        | "node_editor_add"
+        | "node_editor_update" => crate::flutter_nodes::dispatch(
             state,
             runtime,
             &request.method,
@@ -680,7 +705,7 @@ fn handle_request(
             &request.params,
             rebuild,
         ),
-        "traffic_read" | "traffic_close_all" => {
+        "traffic_read" | "traffic_close_all" | "traffic_clear_history" => {
             crate::flutter_traffic::dispatch(state, &request.method, &request.params)
         }
         "test_node" => {
@@ -819,6 +844,27 @@ fn clear_logs(state: &AppState, params: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrontendLogParams {
+    level: Option<String>,
+    message: String,
+}
+
+fn log_frontend_event(params: &Value) -> Result<Value, String> {
+    let input = FrontendLogParams::deserialize(params).map_err(|_| "前端日志参数无效")?;
+    let level = input
+        .level
+        .as_deref()
+        .and_then(LogLevel::parse)
+        .unwrap_or(LogLevel::Error);
+    let message: String = input.message.chars().take(4000).collect();
+    if !message.trim().is_empty() {
+        crate::app_log::push(level, "flutter", message);
+    }
+    Ok(Value::Null)
+}
+
 fn start_preview(state: &AppState) -> Result<crate::runtime::ProxyStatus, String> {
     let was_running = state.is_core_running();
     state
@@ -894,8 +940,11 @@ fn list_nodes(state: &AppState) -> Result<Value, String> {
                         id: &row.node.id,
                         name: &row.node.name,
                         protocol: row.node.protocol.as_str(),
+                        subscription_id: &row.subscription_id,
                         subscription_name: names.get(row.subscription_id.as_str())?,
                         latency_ms: row.node.latency_ms,
+                        latency_method: row.latency_method.as_deref(),
+                        latency_error: row.latency_error.as_deref(),
                         favorite: store.favorite_nodes.contains(&row.node.id),
                     })
                 })

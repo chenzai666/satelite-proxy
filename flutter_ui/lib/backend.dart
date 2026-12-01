@@ -260,15 +260,21 @@ final class ProxyNode {
     : id = textField(json['id']) ?? (throw BackendFailure.reply),
       name = textField(json['name']) ?? '未命名节点',
       protocol = textField(json['protocol']),
+      subscriptionId = textField(json['subscription_id']),
       subscription = textField(json['subscription_name']),
       latency = integerField(json['latency_ms']),
+      latencyMethod = textField(json['latency_method']),
+      latencyError = textField(json['latency_error']),
       favorite = json['favorite'] == true;
 
   final String id;
   final String name;
   final String? protocol;
+  final String? subscriptionId;
   final String? subscription;
   final int? latency;
+  final String? latencyMethod;
+  final String? latencyError;
   final bool favorite;
 }
 
@@ -276,11 +282,13 @@ final class LatencyReading {
   LatencyReading.fromJson(Map<String, Object?> json)
     : milliseconds = integerField(json['latency_ms']),
       isTcp = textField(json['method'])?.toLowerCase() == 'tcp',
-      hasError = textField(json['error']) != null;
+      hasError = textField(json['error']) != null,
+      errorCode = textField(json['error']);
 
   final int? milliseconds;
   final bool isTcp;
   final bool hasError;
+  final String? errorCode;
 }
 
 final class ExitInfo {

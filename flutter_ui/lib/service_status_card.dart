@@ -186,7 +186,7 @@ class ServiceStatusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(20);
+    final radius = BorderRadius.circular(16);
     return Semantics(
       key: const ValueKey(_cardId),
       identifier: _cardId,
@@ -198,7 +198,7 @@ class ServiceStatusCard extends StatelessWidget {
         color: Theme.of(context).cardColor,
         shape: RoundedRectangleBorder(
           borderRadius: radius,
-          side: BorderSide(color: context.colors.outline),
+          side: BorderSide(color: context.hairline),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(

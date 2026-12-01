@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'appearance.dart';
 import 'backend.dart' show BackendFailure;
+import 'l10n.dart';
 
 typedef TrafficRequest = Future<Object?> Function(
   String method,
@@ -12,10 +14,22 @@ typedef TrafficRequest = Future<Object?> Function(
 );
 
 class TrafficPage extends StatefulWidget {
-  const TrafficPage({super.key, required this.request, this.visible = true});
+  const TrafficPage({
+    super.key,
+    required this.request,
+    this.visible = true,
+    this.activeCore,
+    this.lastRuleSetId,
+    this.onRememberRuleSet,
+    this.onOpenLogs,
+  });
 
   final TrafficRequest request;
   final bool visible;
+  final String? activeCore;
+  final String? lastRuleSetId;
+  final ValueChanged<String>? onRememberRuleSet;
+  final ValueChanged<String>? onOpenLogs;
 
   @override
   State<TrafficPage> createState() => _TrafficPageState();
@@ -336,6 +350,78 @@ class _TrafficPageState extends State<TrafficPage> {
     }
   }
 
+  Future<void> _clearHistory() async {
+    if (!_visible || _isLive || _closing) return;
+    setState(() {
+      _closing = true;
+      _closeError = null;
+    });
+    final operation = ++_generation;
+    _schedule(Duration.zero);
+    try {
+      await _readFlight;
+      if (!mounted || !_visible || operation != _generation) return;
+      await _request('traffic_clear_history', const {});
+      if (mounted && operation == _generation) {
+        setState(() {
+          _rows = const [];
+          _cursor = null;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted && operation == _generation) {
+        setState(() => _closeError = _errorMessage(error));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _closing = false);
+        _schedule(const Duration(milliseconds: 400));
+      }
+    }
+  }
+
+  Future<void> _addRuleForRow(_TrafficRow row) async {
+    List<Map<String, Object?>> sets;
+    try {
+      final raw = await widget.request('rules_list', const {});
+      if (raw is! List) throw const FormatException('无法读取规则集列表');
+      sets = raw
+          .whereType<Map<String, Object?>>()
+          .where((set) => set['remote_url'] == null || '${set['remote_url']}'.trim().isEmpty)
+          .toList(growable: false);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(_errorMessage(error))),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (sets.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(context.tr('暂无可写入的本地规则集，请先在设置→规则中创建。',
+            'No local rule sets available. Create one in Settings -> Rules first.'))),
+      );
+      return;
+    }
+    final savedSetId = await showDialog<String>(
+      context: context,
+      builder: (dialog) => _AddTrafficRuleDialog(
+        row: row,
+        ruleSets: sets,
+        initialSetId: widget.lastRuleSetId,
+        request: widget.request,
+      ),
+    );
+    if (savedSetId != null && mounted) {
+      widget.onRememberRuleSet?.call(savedSetId);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(context.tr('已添加到规则集并排队生效。', 'Rule added and queued to apply.'))),
+      );
+    }
+  }
+
   List<_TrafficRow> _visibleRows() {
     final search = _isLive ? _query.toLowerCase() : '';
     final result = _rows.where((row) {
@@ -364,101 +450,134 @@ class _TrafficPageState extends State<TrafficPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final rows = _visibleRows();
+    final coreLogTarget = switch (widget.activeCore) {
+      'xray' => 'xray',
+      'mihomo' => 'mihomo',
+      'singbox' => 'singbox',
+      _ => 'singbox',
+    };
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 680;
-      final searchWidth = constraints.maxWidth.clamp(0.0, 300.0).toDouble();
+      final searchWidth = constraints.maxWidth.clamp(0.0, 260.0).toDouble();
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text('流量', style: theme.textTheme.headlineSmall),
-              SegmentedButton<_Tab>(
-                segments: [
-                  for (final tab in _Tab.values)
-                    ButtonSegment(value: tab, label: Text(tab.label)),
-                ],
-                selected: {_tab},
-                showSelectedIcon: false,
-                onSelectionChanged: _closing ? null : (value) => _setTab(value.single),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _notice ??
-                (_tab == _Tab.failed ? '短时断开且流量很少的连接' : '当前连接与近期连接记录'),
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: searchWidth,
-                child: TextField(
-                  controller: _search,
-                  inputFormatters: [LengthLimitingTextInputFormatter(128)],
-                  onChanged: _setQuery,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: '过滤目标、节点或进程',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
+          Panel(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SegmentedButton<_Tab>(
+                      segments: [
+                        for (final tab in _Tab.values)
+                          ButtonSegment(value: tab, label: Text(tab.label)),
+                      ],
+                      selected: {_tab},
+                      showSelectedIcon: false,
+                      onSelectionChanged: _closing ? null : (value) => _setTab(value.single),
+                    ),
+                    SegmentedButton<_Scope>(
+                      segments: [
+                        for (final scope in _Scope.values)
+                          ButtonSegment(value: scope, label: Text(scope.label)),
+                      ],
+                      selected: {_scope},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (value) {
+                        setState(() => _scope = value.single);
+                        _scrollToTop();
+                      },
+                    ),
+                    if (widget.onOpenLogs != null)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                        onPressed: () => widget.onOpenLogs!(coreLogTarget),
+                        icon: const Icon(Icons.article_outlined, size: 16),
+                        label: Text(context.tr('内核日志', 'Core log')),
+                      ),
+                    if (_isLive)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 36),
+                          foregroundColor: theme.colorScheme.error,
+                        ),
+                        onPressed: _canCloseAll &&
+                                !_confirming &&
+                                !_closing &&
+                                _readError == null
+                            ? _closeAll
+                            : null,
+                        icon: const Icon(Icons.link_off_rounded, size: 16),
+                        label: Text(_closing ? '正在关闭…' : '关闭全部连接'),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                        onPressed: _closing || _rows.isEmpty ? null : _clearHistory,
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                        label: Text(context.tr('清空记录', 'Clear history')),
+                      ),
+                  ],
                 ),
-              ),
-              SegmentedButton<_Scope>(
-                segments: [
-                  for (final scope in _Scope.values)
-                    ButtonSegment(value: scope, label: Text(scope.label)),
-                ],
-                selected: {_scope},
-                showSelectedIcon: false,
-                onSelectionChanged: (value) {
-                  setState(() => _scope = value.single);
-                  _scrollToTop();
-                },
-              ),
-              DropdownButton<_Sort>(
-                value: _sort,
-                items: [
-                  for (final sort in _Sort.values)
-                    DropdownMenuItem(value: sort, child: Text(sort.label)),
-                ],
-                onChanged: (value) {
-                  if (value == null) return;
-                  setState(() => _sort = value);
-                  _scrollToTop();
-                },
-              ),
-              IconButton(
-                tooltip: '刷新',
-                onPressed: _closing ? null : _refresh,
-                icon: const Icon(Icons.refresh),
-              ),
-              if (_isLive)
-                OutlinedButton.icon(
-                  onPressed: _canCloseAll &&
-                          !_confirming &&
-                          !_closing &&
-                          _readError == null
-                      ? _closeAll
-                      : null,
-                  icon: const Icon(Icons.link_off),
-                  label: Text(_closing ? '正在关闭…' : '关闭全部连接'),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: searchWidth,
+                      child: TextField(
+                        controller: _search,
+                        inputFormatters: [LengthLimitingTextInputFormatter(128)],
+                        onChanged: _setQuery,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search_rounded, size: 18),
+                          hintText: '过滤目标、节点或进程',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    DropdownButton<_Sort>(
+                      value: _sort,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final sort in _Sort.values)
+                          DropdownMenuItem(value: sort, child: Text(sort.label)),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setState(() => _sort = value);
+                        _scrollToTop();
+                      },
+                    ),
+                    IconButton(
+                      tooltip: '刷新',
+                      onPressed: _closing ? null : _refresh,
+                      icon: const Icon(Icons.refresh_rounded, size: 19),
+                    ),
+                    Text(
+                      _notice ??
+                          (_tab == _Tab.failed ? '短时断开且流量很少的连接，可直接点击加规则' : '当前连接与近期连接记录'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
-            ],
+              ],
+            ),
           ),
           if (_readError case final error?) _errorLine(error),
           if (_closeError case final error?) _errorLine(error),
           const SizedBox(height: 10),
           Expanded(child: _table(rows, compact, theme)),
+          const SizedBox(height: 12),
         ],
       );
     });
@@ -556,6 +675,11 @@ class _TrafficPageState extends State<TrafficPage> {
   }
 
   void _showDetails(_TrafficRow row) {
+    final coreLogTarget = switch (widget.activeCore) {
+      'xray' => 'xray',
+      'mihomo' => 'mihomo',
+      _ => 'singbox',
+    };
     unawaited(showDialog<void>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -574,11 +698,202 @@ class _TrafficPageState extends State<TrafficPage> {
           '流量  ${row.volume}',
         ].join('\n'))),
         actions: [
+          if (widget.onOpenLogs != null)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialog);
+                widget.onOpenLogs!(coreLogTarget);
+              },
+              child: Text(context.tr('查看内核日志', 'Core log')),
+            ),
+          FilledButton.tonal(
+            onPressed: () {
+              Navigator.pop(dialog);
+              unawaited(_addRuleForRow(row));
+            },
+            child: Text(context.tr('加规则', 'Add rule')),
+          ),
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('完成')),
         ],
       ),
     ));
   }
+}
+
+class _AddTrafficRuleDialog extends StatefulWidget {
+  const _AddTrafficRuleDialog({
+    required this.row,
+    required this.ruleSets,
+    required this.initialSetId,
+    required this.request,
+  });
+
+  final _TrafficRow row;
+  final List<Map<String, Object?>> ruleSets;
+  final String? initialSetId;
+  final TrafficRequest request;
+
+  @override
+  State<_AddTrafficRuleDialog> createState() => _AddTrafficRuleDialogState();
+}
+
+class _AddTrafficRuleDialogState extends State<_AddTrafficRuleDialog> {
+  late String _setId;
+  late String _ruleType;
+  late final TextEditingController _payload;
+  String _target = 'proxy';
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final ids = widget.ruleSets.map((s) => '${s['id'] ?? ''}').toList(growable: false);
+    _setId = (widget.initialSetId != null && ids.contains(widget.initialSetId))
+        ? widget.initialSetId!
+        : ids.first;
+    final rawHost = widget.row.host.trim().isNotEmpty
+        ? widget.row.host.trim()
+        : widget.row.destination.split(':').first.trim();
+    final isIp = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(rawHost) || rawHost.contains(':');
+    _ruleType = isIp ? 'ip_cidr' : 'domain_suffix';
+    _payload = TextEditingController(
+      text: isIp ? (rawHost.contains('/') ? rawHost : '$rawHost/${rawHost.contains(':') ? 128 : 32}') : rawHost,
+    );
+    _target = _defaultTargetForSet(_setId);
+  }
+
+  String _defaultTargetForSet(String setId) {
+    final set = widget.ruleSets.where((s) => '${s['id']}' == setId).firstOrNull;
+    final strategy = '${set?['strategy'] ?? 'proxy'}';
+    return switch (strategy) {
+      'direct' || 'block' || 'proxy' => strategy,
+      _ => 'proxy',
+    };
+  }
+
+  @override
+  void dispose() {
+    _payload.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final payload = _payload.text.trim();
+    if (payload.isEmpty) {
+      setState(() => _error = '规则匹配内容不能为空');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.request('rules_save_item', {
+        'input': {
+          'set_id': _setId,
+          'rule_type': _ruleType,
+          'payload': payload,
+          'target': _target,
+          'enabled': true,
+        },
+      });
+      if (mounted) Navigator.of(context).pop(_setId);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = _errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(context.tr('从连接添加规则', 'Add rule from connection')),
+    scrollable: true,
+    content: SizedBox(
+      width: 440,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            initialValue: _setId,
+            decoration: InputDecoration(labelText: context.tr('目标规则集', 'Rule set')),
+            items: [
+              for (final set in widget.ruleSets)
+                DropdownMenuItem(
+                  value: '${set['id']}',
+                  child: Text('${set['name'] ?? set['id']}', overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) {
+                      setState(() {
+                        _setId = value;
+                        _target = _defaultTargetForSet(value);
+                      });
+                    }
+                  },
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _ruleType,
+            decoration: InputDecoration(labelText: context.tr('匹配类型', 'Match type')),
+            items: const [
+              DropdownMenuItem(value: 'domain_suffix', child: Text('域名后缀 (domain_suffix)')),
+              DropdownMenuItem(value: 'domain', child: Text('完整域名 (domain)')),
+              DropdownMenuItem(value: 'domain_keyword', child: Text('域名关键词 (domain_keyword)')),
+              DropdownMenuItem(value: 'ip_cidr', child: Text('IP-CIDR (ip_cidr)')),
+              DropdownMenuItem(value: 'process', child: Text('进程名 (process)')),
+            ],
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => _ruleType = value);
+                  },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _payload,
+            enabled: !_saving,
+            decoration: InputDecoration(labelText: context.tr('匹配值', 'Payload')),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            key: ValueKey(_target),
+            initialValue: _target,
+            decoration: InputDecoration(labelText: context.tr('规则动作', 'Action')),
+            items: const [
+              DropdownMenuItem(value: 'proxy', child: Text('代理 (Proxy)')),
+              DropdownMenuItem(value: 'direct', child: Text('直连 (Direct)')),
+              DropdownMenuItem(value: 'block', child: Text('拦截 (Block)')),
+            ],
+            onChanged: _saving
+                ? null
+                : (value) {
+                    if (value != null) setState(() => _target = value);
+                  },
+          ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 10),
+            Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.of(context).pop(),
+        child: Text(context.tr('取消', 'Cancel')),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _submit,
+        child: Text(_saving ? context.tr('保存中…', 'Saving…') : context.tr('添加', 'Add')),
+      ),
+    ],
+  );
 }
 
 class _TrafficRow {
