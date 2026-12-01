@@ -1,11 +1,13 @@
 use crate::core::{
     active_core_version, bundled_core_version, detect_platform, download_latest_core_with_progress,
     fetch_latest_app_tag, fetch_latest_app_tag_via_redirect, fetch_latest_prerelease_with_proxy,
-    fetch_latest_release_with_proxy, inspect_core_bin, CoreDownloadResult, CoreKind, CoreSource,
+    fetch_latest_release_with_proxy, inspect_core_bin, CoreDownloadProgress, CoreDownloadResult,
+    CoreKind, CoreSource,
 };
 use crate::error::AppError;
 use crate::state::AppState;
 use serde::Serialize;
+use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const CORE_DOWNLOAD_EVENT: &str = "core-download-progress";
@@ -47,11 +49,16 @@ pub fn get_core_info(
     state: State<'_, AppState>,
     kind: Option<String>,
 ) -> Result<CoreInfo, String> {
-    let kind = parse_kind(kind);
-    let platform = detect_platform().map_err(|e| e.to_string())?;
     let resource_dir = app.path().resource_dir().ok();
-    let res = resource_dir.as_deref();
+    get_core_info_for_state(&state, resource_dir.as_deref(), parse_kind(kind))
+}
 
+pub(crate) fn get_core_info_for_state(
+    state: &AppState,
+    res: Option<&Path>,
+    kind: CoreKind,
+) -> Result<CoreInfo, String> {
+    let platform = detect_platform().map_err(|e| e.to_string())?;
     let (path, source) = inspect_core_bin(&state.app_data_dir, res, kind);
     // Metadata-only inspection: do not stage/copy the bundled core during page load.
     let version = active_core_version(&state.app_data_dir, res, kind);
@@ -100,8 +107,15 @@ pub async fn check_core_update(
     kind: Option<String>,
     local_version: Option<String>,
 ) -> Result<CoreUpdateInfo, String> {
-    let kind = parse_kind(kind);
-    let proxy_url = current_download_proxy(&state)?;
+    check_core_update_for_state(&state, parse_kind(kind), local_version).await
+}
+
+pub(crate) async fn check_core_update_for_state(
+    state: &AppState,
+    kind: CoreKind,
+    local_version: Option<String>,
+) -> Result<CoreUpdateInfo, String> {
+    let proxy_url = current_download_proxy(state)?;
     let latest = fetch_latest_release_with_proxy(kind, proxy_url.as_deref())
         .await
         .map_err(|e| e.to_string())?;
@@ -307,17 +321,35 @@ pub async fn download_core(
     kind: Option<String>,
     tag: Option<String>,
 ) -> Result<CoreDownloadResult, String> {
-    let kind = parse_kind(kind);
-    let proxy_url = current_download_proxy(&state)?;
     let progress_app = app.clone();
+    download_core_for_state(
+        &state,
+        app.path().resource_dir().ok().as_deref(),
+        parse_kind(kind),
+        tag,
+        move |progress| {
+            let _ = progress_app.emit(CORE_DOWNLOAD_EVENT, progress);
+        },
+    )
+    .await
+}
+
+pub(crate) async fn download_core_for_state(
+    state: &AppState,
+    resource_dir: Option<&Path>,
+    kind: CoreKind,
+    tag: Option<String>,
+    progress: impl Fn(CoreDownloadProgress) + Send + Sync + 'static,
+) -> Result<CoreDownloadResult, String> {
+    let proxy_url = current_download_proxy(state)?;
+    let progress = std::sync::Arc::new(progress);
+    let binary_progress = progress.clone();
     let result = download_latest_core_with_progress(
         kind,
         &state.app_data_dir,
         tag,
         proxy_url.clone(),
-        move |progress| {
-            let _ = progress_app.emit(CORE_DOWNLOAD_EVENT, progress);
-        },
+        move |event| binary_progress(event),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -327,26 +359,22 @@ pub async fn download_core(
     // discover-and-download them while holding the store/runtime locks
     // (AGENTS.md §9.22). Failures are warnings; startup ensure_* still run
     // as the fallback.
-    let _ = app.emit(
-        CORE_DOWNLOAD_EVENT,
-        crate::core::CoreDownloadProgress {
-            kind: kind.as_str().into(),
-            stage: "assets",
-            downloaded: 0,
-            total: None,
-            percent: None,
-            via_proxy: proxy_url.is_some(),
-        },
-    );
+    progress(CoreDownloadProgress {
+        kind: kind.as_str().into(),
+        stage: "assets",
+        downloaded: 0,
+        total: None,
+        percent: None,
+        via_proxy: proxy_url.is_some(),
+    });
     let data_dir = state.app_data_dir.clone();
-    let resource_dir = app.path().resource_dir().ok();
-    let prefetch_proxy = proxy_url.clone();
-    let warnings = tauri::async_runtime::spawn_blocking(move || {
+    let resource_dir = resource_dir.map(Path::to_path_buf);
+    let warnings = tokio::task::spawn_blocking(move || {
         crate::core::prefetch_runtime_assets(
             kind,
             &data_dir,
             resource_dir.as_deref(),
-            prefetch_proxy.as_deref(),
+            proxy_url.as_deref(),
         )
     })
     .await
@@ -377,69 +405,73 @@ pub async fn set_core_type(
     app: AppHandle,
     kind: String,
 ) -> Result<crate::domain::AppSettings, String> {
-    if !matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "singbox" | "xray" | "mihomo"
-    ) {
-        return Err("未知内核类型".into());
-    }
-    let parsed = CoreKind::parse(&kind);
+    let parsed = checked_core_kind(&kind)?;
     let worker_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = worker_app
             .try_state::<AppState>()
             .ok_or_else(|| "app state unavailable".to_string())?;
         let resource_dir = worker_app.path().resource_dir().ok();
-        let running = state.is_core_running();
-        if running {
-            crate::core_selection::ensure_core_present(
-                &state.app_data_dir,
-                resource_dir.as_deref(),
-                parsed,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if parsed == CoreKind::Mihomo
-            && !crate::core::mihomo_geodata_state(&state.app_data_dir)
-                .iter()
-                .all(|(_, file)| file.present)
-        {
-            let proxy_url = current_download_proxy(&state)?;
-            crate::app_log::info("geodata", "preparing mihomo geodata before core switch");
-            crate::core::ensure_mihomo_geodata(
-                &state.app_data_dir,
-                resource_dir.as_deref(),
-                proxy_url.as_deref(),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        let settings = state
-            .with_store_mut(|store| {
-                store.settings.core_type = parsed.as_str().to_string();
-                store.settings.preferred_core_type = Some(parsed.as_str().to_string());
-                // Multi-core mode hangs off the sing-box config: switching to
-                // another core auto-disables it (the running sidecar stops
-                // with the restart below). Protocol pins are kept, so
-                // switching back only needs the switch re-flipped.
-                store.settings.enforce_multi_core_scope();
-                if parsed == crate::core::CoreKind::Mihomo
-                    && store
-                        .subscriptions
-                        .iter()
-                        .any(|s| s.enabled && store.mihomo_template_subscriptions.contains(&s.id))
-                {
-                    store.settings.auto_select = crate::domain::AutoSelectMode::Off;
-                }
-                Ok(store.settings.clone())
-            })
-            .map_err(|e| e.to_string())?;
-        if running {
+        set_core_type_for_state(&state, resource_dir.as_deref(), parsed, || {
             crate::rule_apply::request_restart(worker_app.clone(), Vec::new());
-        }
-        Ok(settings)
+        })
     })
     .await
     .map_err(|e| format!("core type switch task: {e}"))?
+}
+
+pub(crate) fn checked_core_kind(kind: &str) -> Result<CoreKind, String> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "singbox" | "xray" | "mihomo" => Ok(CoreKind::parse(kind)),
+        _ => Err("未知内核类型".into()),
+    }
+}
+
+pub(crate) fn set_core_type_for_state(
+    state: &AppState,
+    resource_dir: Option<&Path>,
+    parsed: CoreKind,
+    rebuild: impl FnOnce(),
+) -> Result<crate::domain::AppSettings, String> {
+    let running = state.is_core_running();
+    if running {
+        crate::core_selection::ensure_core_present(&state.app_data_dir, resource_dir, parsed)
+            .map_err(|e| e.to_string())?;
+    }
+    if parsed == CoreKind::Mihomo
+        && !crate::core::mihomo_geodata_state(&state.app_data_dir)
+            .iter()
+            .all(|(_, file)| file.present)
+    {
+        let proxy_url = current_download_proxy(state)?;
+        crate::app_log::info("geodata", "preparing mihomo geodata before core switch");
+        crate::core::ensure_mihomo_geodata(&state.app_data_dir, resource_dir, proxy_url.as_deref())
+            .map_err(|error| error.to_string())?;
+    }
+    let settings = state
+        .with_store_mut(|store| {
+            store.settings.core_type = parsed.as_str().to_string();
+            store.settings.preferred_core_type = Some(parsed.as_str().to_string());
+            // Multi-core mode hangs off the sing-box config: switching to
+            // another core auto-disables it (the running sidecar stops
+            // with the restart below). Protocol pins are kept, so
+            // switching back only needs the switch re-flipped.
+            store.settings.enforce_multi_core_scope();
+            if parsed == crate::core::CoreKind::Mihomo
+                && store
+                    .subscriptions
+                    .iter()
+                    .any(|s| s.enabled && store.mihomo_template_subscriptions.contains(&s.id))
+            {
+                store.settings.auto_select = crate::domain::AutoSelectMode::Off;
+            }
+            Ok(store.settings.clone())
+        })
+        .map_err(|e| e.to_string())?;
+    if running {
+        rebuild();
+    }
+    Ok(settings)
 }
 
 /// Restore a downloaded core to the copy bundled with the installer. Only a
@@ -456,21 +488,35 @@ pub async fn reset_core_to_bundled(
     let resource_dir = app.path().resource_dir().ok();
     let worker_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::core::reset_core_to_bundled(&app_data_dir, resource_dir.as_deref(), kind)
-            .map_err(|error| error.to_string())?;
+        restore_bundled_core(&app_data_dir, resource_dir.as_deref(), kind)?;
         let state = worker_app
             .try_state::<AppState>()
             .ok_or_else(|| "app state unavailable".to_string())?;
-        let active_kind = state
-            .with_store(|store| Ok(store.settings.core_type.clone()))
-            .unwrap_or_else(|_| "singbox".into());
-        if active_kind == kind.as_str() && state.is_core_running() {
+        rebuild_restored_core(&state, kind, || {
             crate::rule_apply::request_restart(worker_app.clone(), Vec::new());
-        }
+        });
         Ok(())
     })
     .await
     .map_err(|error| format!("core reset task: {error}"))?
+}
+
+pub(crate) fn restore_bundled_core(
+    data_dir: &Path,
+    resource_dir: Option<&Path>,
+    kind: CoreKind,
+) -> Result<(), String> {
+    crate::core::reset_core_to_bundled(data_dir, resource_dir, kind)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn rebuild_restored_core(state: &AppState, kind: CoreKind, rebuild: impl FnOnce()) {
+    let active_kind = state
+        .with_store(|store| Ok(store.settings.core_type.clone()))
+        .unwrap_or_else(|_| "singbox".into());
+    if active_kind == kind.as_str() && state.is_core_running() {
+        rebuild();
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -497,10 +543,17 @@ pub async fn refresh_geodata(
     force: Option<bool>,
     kind: Option<String>,
 ) -> Result<GeodataInfo, String> {
-    let force = force.unwrap_or(false);
     let kind = crate::core::CoreKind::parse(kind.as_deref().unwrap_or("xray"));
+    refresh_geodata_for_state(&state, kind, force.unwrap_or(false)).await
+}
+
+pub(crate) async fn refresh_geodata_for_state(
+    state: &AppState,
+    kind: CoreKind,
+    force: bool,
+) -> Result<GeodataInfo, String> {
     let proxy_url = if force {
-        current_download_proxy(&state)?
+        current_download_proxy(state)?
     } else {
         None
     };
@@ -508,7 +561,7 @@ pub async fn refresh_geodata(
     if force {
         match kind {
             crate::core::CoreKind::Mihomo => {
-                tauri::async_runtime::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     crate::core::download_missing_mihomo_geodata(
                         &app_data_dir,
                         proxy_url.as_deref(),
@@ -520,7 +573,7 @@ pub async fn refresh_geodata(
                 .map_err(|e| e.to_string())?;
             }
             _ => {
-                tauri::async_runtime::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     crate::core::download_missing_geodata(&app_data_dir, proxy_url.as_deref(), true)
                 })
                 .await

@@ -28,10 +28,7 @@ pub struct SaveRuleInput {
     pub chain_id: Option<String>,
 }
 
-/// Persisting is done; queue one globally debounced restart and return.
-fn apply_running(app: &AppHandle) {
-    crate::rule_apply::request_restart(app.clone(), Vec::new());
-}
+pub(crate) type RequestRuleRebuild<'a> = &'a (dyn Fn(Vec<std::path::PathBuf>) + Sync);
 
 /// Whether any rule set is enabled. Crossing zero enabled sets switches the
 /// builder between grouped sets and the legacy flat rule list, which does
@@ -70,6 +67,10 @@ fn dump_set(state: &AppState, set_id: &str) {
 
 #[tauri::command(async)]
 pub fn list_rule_sets(state: State<'_, AppState>) -> Result<Vec<RuleSetSummary>, String> {
+    list_rule_sets_for_state(&state)
+}
+
+pub(crate) fn list_rule_sets_for_state(state: &AppState) -> Result<Vec<RuleSetSummary>, String> {
     state
         .with_store(|store| Ok(store.list_rule_set_summaries()))
         .map_err(|e| e.to_string())
@@ -77,6 +78,10 @@ pub fn list_rule_sets(state: State<'_, AppState>) -> Result<Vec<RuleSetSummary>,
 
 #[tauri::command(async)]
 pub fn get_rule_set(state: State<'_, AppState>, id: String) -> Result<RuleSet, String> {
+    get_rule_set_for_state(&state, id)
+}
+
+pub(crate) fn get_rule_set_for_state(state: &AppState, id: String) -> Result<RuleSet, String> {
     state
         .with_store(|store| {
             store
@@ -268,6 +273,19 @@ pub async fn list_remote_rule_items(
     limit: u32,
     query: Option<String>,
 ) -> Result<RemoteRulePage, String> {
+    let resource_dir = app.path().resource_dir().ok();
+    list_remote_rule_items_for_state(&state, resource_dir.as_deref(), id, offset, limit, query)
+        .await
+}
+
+pub(crate) async fn list_remote_rule_items_for_state(
+    state: &AppState,
+    resource_dir: Option<&std::path::Path>,
+    id: String,
+    offset: u32,
+    limit: u32,
+    query: Option<String>,
+) -> Result<RemoteRulePage, String> {
     let (local_path, format) =
         state
             .with_store(|store| {
@@ -284,12 +302,12 @@ pub async fn list_remote_rule_items(
             })
             .map_err(|error| error.to_string())?;
 
-    let cache_dir = crate::portable::resolve_app_data_dir(&app)
-        .map_err(|error| error.to_string())?
+    let cache_dir = state
+        .app_data_dir
         .join("remote-rule-sets")
         .canonicalize()
         .map_err(|error| format!("远程规则缓存目录不可用: {error}"))?;
-    let path = std::path::PathBuf::from(local_path)
+    let path = std::path::PathBuf::from(&local_path)
         .canonicalize()
         .map_err(|error| format!("远程规则缓存不可用: {error}"))?;
     if path.parent() != Some(cache_dir.as_path()) {
@@ -298,17 +316,16 @@ pub async fn list_remote_rule_items(
     let query = query.unwrap_or_default();
     let persist_count = query.trim().is_empty();
     let core = if format == "binary" {
-        let resource_dir = app.path().resource_dir().ok();
         crate::core::resolve_core_bin(
             &state.app_data_dir,
-            resource_dir.as_deref(),
+            resource_dir,
             crate::core::CoreKind::SingBox,
         )
         .0
     } else {
         None
     };
-    let page = tauri::async_runtime::spawn_blocking(move || {
+    let page = tokio::task::spawn_blocking(move || {
         let bytes = if format == "binary" {
             let raw = std::fs::read(&path).map_err(|error| error.to_string())?;
             let scan = crate::srs::parse(&raw).map_err(|error| format!("SRS 解析失败: {error}"))?;
@@ -337,7 +354,10 @@ pub async fn list_remote_rule_items(
                     .iter()
                     .find(|set| set.id == id)
                     .and_then(|set| set.remote.as_ref())
-                    .is_some_and(|remote| remote.rule_count != Some(page.total)))
+                    .is_some_and(|remote| {
+                        remote.local_path.as_deref() == Some(local_path.as_str())
+                            && remote.rule_count != Some(page.total)
+                    }))
             })
             .map_err(|error| error.to_string())?;
         if needs_update {
@@ -348,6 +368,7 @@ pub async fn list_remote_rule_items(
                         .iter_mut()
                         .find(|set| set.id == id)
                         .and_then(|set| set.remote.as_mut())
+                        .filter(|remote| remote.local_path.as_deref() == Some(local_path.as_str()))
                     {
                         remote.rule_count = Some(page.total);
                     }
@@ -438,21 +459,9 @@ pub fn set_active_rule_set(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    // Back-compat: enable this set (does not disable others).
-    // An effectively-empty set never reaches the kernel config, so enabling
-    // it needs no restart unless the zero-enabled-sets boundary is crossed.
-    let skip_restart = state
-        .with_store_mut(|store| {
-            let boundary_before = any_rule_set_enabled(store);
-            store.set_rule_set_enabled(&id, true)?;
-            Ok(any_rule_set_enabled(store) == boundary_before
-                && store
-                    .get_rule_set(&id)
-                    .is_some_and(crate::config::rule_set_is_empty_for_config))
-        })
-        .map_err(|e| e.to_string())?;
-    if !skip_restart {
-        apply_running(&app);
+    // Back-compat: enabling one set does not disable the others.
+    if set_rule_set_enabled_for_state(&state, id, true)? {
+        crate::rule_apply::request_restart(app, Vec::new());
     }
     Ok(())
 }
@@ -464,6 +473,21 @@ pub fn set_rule_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    let needs_restart = set_rule_set_enabled_for_state(&state, id.clone(), enabled)?;
+    // Persist resolves immediately; restart is reported by the apply worker.
+    if needs_restart {
+        crate::rule_apply::request_apply(app, id, enabled);
+    } else {
+        crate::rule_apply::emit_ready_without_restart(&app, &id, enabled);
+    }
+    Ok(())
+}
+
+pub(crate) fn set_rule_set_enabled_for_state(
+    state: &AppState,
+    id: String,
+    enabled: bool,
+) -> Result<bool, String> {
     // Empty sets never reach the kernel config; skip the restart (and just
     // ack the UI) unless this toggle crosses the zero-enabled-sets boundary,
     // where the builder would fall back to the legacy flat rule list.
@@ -477,14 +501,7 @@ pub fn set_rule_set_enabled(
                     .is_some_and(crate::config::rule_set_is_empty_for_config))
         })
         .map_err(|e| e.to_string())?;
-    // Persist resolves immediately; restart runs in the background and
-    // reports via the `rule-set-apply-status` event (see `rule_apply`).
-    if skip_restart {
-        crate::rule_apply::emit_ready_without_restart(&app, &id, enabled);
-    } else {
-        crate::rule_apply::request_apply(app, id, enabled);
-    }
-    Ok(())
+    Ok(!skip_restart)
 }
 
 #[tauri::command(async)]
@@ -493,6 +510,17 @@ pub fn set_rule_set_strategy(
     state: State<'_, AppState>,
     id: String,
     strategy: RuleSetStrategy,
+) -> Result<RuleSet, String> {
+    set_rule_set_strategy_for_state(&state, id, strategy, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn set_rule_set_strategy_for_state(
+    state: &AppState,
+    id: String,
+    strategy: RuleSetStrategy,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<RuleSet, String> {
     let (set, needs_restart) = state
         .with_store_mut(|store| {
@@ -568,7 +596,7 @@ pub fn set_rule_set_strategy(
         })
         .map_err(|e| e.to_string())?;
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     Ok(set)
 }
@@ -585,6 +613,30 @@ pub fn batch_set_rule_targets(
     smart_exclude: Option<Vec<String>>,
     chain_id: Option<String>,
 ) -> Result<RuleSet, String> {
+    batch_set_rule_targets_for_state(
+        &state,
+        id,
+        target,
+        node_id,
+        node_ids,
+        smart_include,
+        smart_exclude,
+        chain_id,
+        &|paths| crate::rule_apply::request_restart(app.clone(), paths),
+    )
+}
+
+pub(crate) fn batch_set_rule_targets_for_state(
+    state: &AppState,
+    id: String,
+    target: RuleTarget,
+    node_id: Option<String>,
+    node_ids: Option<Vec<String>>,
+    smart_include: Option<Vec<String>>,
+    smart_exclude: Option<Vec<String>>,
+    chain_id: Option<String>,
+    rebuild: RequestRuleRebuild<'_>,
+) -> Result<RuleSet, String> {
     let (set, needs_restart) = state
         .with_store_mut(|store| {
             store.batch_set_rule_targets(
@@ -599,7 +651,7 @@ pub fn batch_set_rule_targets(
         })
         .map_err(|e| e.to_string())?;
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     Ok(set)
 }
@@ -610,6 +662,17 @@ pub fn set_rule_set_dns_strategy(
     state: State<'_, AppState>,
     id: String,
     strategy: RuleSetDnsStrategy,
+) -> Result<RuleSet, String> {
+    set_rule_set_dns_strategy_for_state(&state, id, strategy, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn set_rule_set_dns_strategy_for_state(
+    state: &AppState,
+    id: String,
+    strategy: RuleSetDnsStrategy,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<RuleSet, String> {
     let (set, needs_restart) = state
         .with_store_mut(|store| {
@@ -626,7 +689,7 @@ pub fn set_rule_set_dns_strategy(
         })
         .map_err(|e| e.to_string())?;
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     Ok(set)
 }
@@ -638,18 +701,28 @@ pub fn reorder_rule_sets(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> Result<Vec<RuleSetSummary>, String> {
+    reorder_rule_sets_for_state(&state, ids, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn reorder_rule_sets_for_state(
+    state: &AppState,
+    ids: Vec<String>,
+    rebuild: RequestRuleRebuild<'_>,
+) -> Result<Vec<RuleSetSummary>, String> {
     if ids.is_empty() {
         return Err("ids is empty".into());
     }
     // Empty sets are skipped by the config builder, so only a changed order
     // of contributing sets can affect the kernel.
-    let contributing_before = enabled_contributing_ids(&state);
+    let contributing_before = enabled_contributing_ids(state);
     state
         .with_store_mut(|store| store.reorder_rule_sets(&ids))
         .map_err(|e| e.to_string())?;
-    if enabled_contributing_ids(&state) != contributing_before {
+    if enabled_contributing_ids(state) != contributing_before {
         // Order is already saved; restart failure must not revert UI order.
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     state
         .with_store(|store| Ok(store.list_rule_set_summaries()))
@@ -659,6 +732,34 @@ pub fn reorder_rule_sets(
 #[tauri::command(async)]
 pub fn create_rule_set(
     state: State<'_, AppState>,
+    name: String,
+    remote_url: Option<String>,
+    target: Option<RuleTarget>,
+    update_interval: Option<String>,
+    node_id: Option<String>,
+    node_ids: Option<Vec<String>>,
+    smart_include: Option<Vec<String>>,
+    smart_exclude: Option<Vec<String>>,
+    chain_id: Option<String>,
+    dns_strategy: Option<RuleSetDnsStrategy>,
+) -> Result<RuleSet, String> {
+    create_rule_set_for_state(
+        &state,
+        name,
+        remote_url,
+        target,
+        update_interval,
+        node_id,
+        node_ids,
+        smart_include,
+        smart_exclude,
+        chain_id,
+        dns_strategy,
+    )
+}
+
+pub(crate) fn create_rule_set_for_state(
+    state: &AppState,
     name: String,
     remote_url: Option<String>,
     target: Option<RuleTarget>,
@@ -757,7 +858,7 @@ pub fn create_rule_set(
     } else {
         set
     };
-    dump_set(&state, &set.id);
+    dump_set(state, &set.id);
     Ok(set)
 }
 
@@ -770,6 +871,26 @@ pub fn update_rule_set(
     remote_url: Option<String>,
     update_interval: Option<String>,
     dns_strategy: Option<RuleSetDnsStrategy>,
+) -> Result<RuleSet, String> {
+    update_rule_set_for_state(
+        &state,
+        id,
+        name,
+        remote_url,
+        update_interval,
+        dns_strategy,
+        &|paths| crate::rule_apply::request_restart(app.clone(), paths),
+    )
+}
+
+pub(crate) fn update_rule_set_for_state(
+    state: &AppState,
+    id: String,
+    name: String,
+    remote_url: Option<String>,
+    update_interval: Option<String>,
+    dns_strategy: Option<RuleSetDnsStrategy>,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<RuleSet, String> {
     let (set, needs_restart) = state
         .with_store_mut(|store| {
@@ -822,7 +943,12 @@ pub fn update_rule_set(
                             "自动更新周期必须是 disabled/1h/12h/24h".into(),
                         )
                     })?;
-                remote.url = url.to_string();
+                if url != remote.url {
+                    remote.url = url.to_string();
+                    remote.last_attempt = None;
+                    remote.download_status = "idle".into();
+                    remote.download_error = None;
+                }
                 remote.update_interval = interval.to_string();
             }
             if let Some(dns_strategy) = dns_strategy {
@@ -838,9 +964,9 @@ pub fn update_rule_set(
         })
         .map_err(|error| error.to_string())?;
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
-    dump_set(&state, &id);
+    dump_set(state, &id);
     Ok(set)
 }
 
@@ -857,34 +983,39 @@ pub fn delete_rule_set(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let (cached_path, was_contributing, boundary_before) = state
-        .with_store(|store| {
+    delete_rule_set_for_state(&state, id, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn delete_rule_set_for_state(
+    state: &AppState,
+    id: String,
+    rebuild: RequestRuleRebuild<'_>,
+) -> Result<(), String> {
+    let (cached_path, needs_restart) = state
+        .with_store_mut(|store| {
             let set = store.get_rule_set(&id);
-            Ok((
-                set.and_then(|set| set.remote.as_ref())
-                    .and_then(|remote| remote.local_path.clone()),
-                set.is_some_and(|set| !crate::config::rule_set_is_empty_for_config(set)),
-                any_rule_set_enabled(store),
-            ))
+            let cached_path = set
+                .and_then(|set| set.remote.as_ref())
+                .and_then(|remote| remote.local_path.clone());
+            let was_contributing =
+                set.is_some_and(|set| !crate::config::rule_set_is_empty_for_config(set));
+            let boundary_before = any_rule_set_enabled(store);
+            store.delete_rule_set(&id)?;
+            let needs_restart = was_contributing || boundary_before != any_rule_set_enabled(store);
+            Ok((cached_path, needs_restart))
         })
         .map_err(|e| e.to_string())?;
-    state
-        .with_store_mut(|store| store.delete_rule_set(&id))
-        .map_err(|e| e.to_string())?;
     remove_rule_set_files(&state.app_data_dir, &id);
-    if let Some(path) = cached_path.map(std::path::PathBuf::from) {
-        let cache_dir = state.app_data_dir.join("remote-rule-sets");
-        if path.parent() == Some(cache_dir.as_path()) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    // Deleting an effectively-empty set changes nothing the kernel sees,
-    // unless it was the last enabled set (legacy fallback boundary).
-    let boundary_after = state
-        .with_store(|store| Ok(any_rule_set_enabled(store)))
-        .unwrap_or(true);
-    if was_contributing || boundary_before != boundary_after {
-        apply_running(&app);
+    let cache_dir = state.app_data_dir.join("remote-rule-sets");
+    let retired = cached_path
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.parent() == Some(cache_dir.as_path()));
+    if needs_restart {
+        rebuild(retired.into_iter().collect());
+    } else if let Some(path) = retired {
+        let _ = std::fs::remove_file(path);
     }
     Ok(())
 }
@@ -898,6 +1029,16 @@ pub fn reset_rule_set(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RuleSet, String> {
+    reset_rule_set_for_state(&state, id, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn reset_rule_set_for_state(
+    state: &AppState,
+    id: String,
+    rebuild: RequestRuleRebuild<'_>,
+) -> Result<RuleSet, String> {
     let (set, stale_cache) = state
         .with_store_mut(|store| {
             store.reset_rule_set(&state.app_data_dir, state.resource_dir.as_deref(), &id)
@@ -906,7 +1047,7 @@ pub fn reset_rule_set(
     remove_rule_set_files(&state.app_data_dir, &set.id);
     // Superseded cache files are deleted only after the core restart
     // (the running core may still be reading them).
-    crate::rule_apply::request_restart(app, stale_cache);
+    rebuild(stale_cache);
     Ok(set)
 }
 
@@ -916,6 +1057,15 @@ pub fn reset_rule_set(
 pub fn reset_builtin_rule_set(
     app: AppHandle,
     state: State<'_, AppState>,
+) -> Result<RuleSet, String> {
+    reset_builtin_rule_set_for_state(&state, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn reset_builtin_rule_set_for_state(
+    state: &AppState,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<RuleSet, String> {
     let (restored, stale_cache) = state
         .with_store_mut(|store| {
@@ -930,13 +1080,20 @@ pub fn reset_builtin_rule_set(
                 .ok_or_else(|| crate::error::AppError::NotFound("builtin remote rule sets".into()))
         })
         .map_err(|e| e.to_string())?;
-    crate::rule_apply::request_restart(app, stale_cache);
+    rebuild(stale_cache);
     Ok(restored)
 }
 
 /// List rules of a set (default: active set).
 #[tauri::command(async)]
 pub fn list_rules(state: State<'_, AppState>, set_id: Option<String>) -> Result<Vec<Rule>, String> {
+    list_rules_for_state(&state, set_id)
+}
+
+pub(crate) fn list_rules_for_state(
+    state: &AppState,
+    set_id: Option<String>,
+) -> Result<Vec<Rule>, String> {
     state
         .with_store(|store| {
             let id = set_id.unwrap_or_else(|| {
@@ -962,6 +1119,25 @@ pub fn save_rule(
     app: AppHandle,
     state: State<'_, AppState>,
     input: SaveRuleInput,
+) -> Result<Rule, String> {
+    let rule = save_rule_for_state(&state, input, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })?;
+    if matches!(rule.target, RuleTarget::Smart) && rule.enabled {
+        let rule = rule.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(state) = app.try_state::<AppState>() {
+                refresh_saved_smart_rule(&state, &rule).await;
+            }
+        });
+    }
+    Ok(rule)
+}
+
+pub(crate) fn save_rule_for_state(
+    state: &AppState,
+    input: SaveRuleInput,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<Rule, String> {
     let (rule, needs_restart) = state
         .with_store_mut(|store| {
@@ -1137,30 +1313,23 @@ pub fn save_rule(
         })
         .map_err(|e| e.to_string())?;
     // Dual files: Clash route list + optional SYSTEM DNS sidecar.
-    if let Some(sid) = rule_set_id_of(&state, &rule) {
-        dump_set(&state, &sid);
+    if let Some(sid) = rule_set_id_of(state, &rule) {
+        dump_set(state, &sid);
     } else if let Some(sid) = input.set_id.as_deref() {
-        dump_set(&state, sid);
+        dump_set(state, sid);
     }
     if needs_restart {
-        apply_running(&app);
-    }
-    // Best-effort: pick best node for new/updated smart rule after core restarts.
-    if matches!(rule.target, RuleTarget::Smart) && rule.enabled {
-        let r = rule.clone();
-        let app2 = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(state) = app2.try_state::<AppState>() {
-                // Wait for the shared config-apply queue (including any
-                // follow-up batch) before selecting the smart-rule outbound.
-                while crate::rule_apply::is_pending(&state) {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-                let _ = crate::smart_switch::refresh_smart_rule_now(&state, &r).await;
-            }
-        });
+        rebuild(Vec::new());
     }
     Ok(rule)
+}
+
+pub(crate) async fn refresh_saved_smart_rule(state: &AppState, rule: &Rule) {
+    // Wait for every queued config batch before selecting an outbound.
+    while crate::rule_apply::is_pending(state) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let _ = crate::smart_switch::refresh_smart_rule_now(state, rule).await;
 }
 
 fn rule_set_id_of(state: &AppState, rule: &Rule) -> Option<String> {
@@ -1182,6 +1351,17 @@ pub fn remove_rule(
     state: State<'_, AppState>,
     id: String,
     set_id: Option<String>,
+) -> Result<(), String> {
+    remove_rule_for_state(&state, id, set_id, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn remove_rule_for_state(
+    state: &AppState,
+    id: String,
+    set_id: Option<String>,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<(), String> {
     let sid = match set_id {
         Some(sid) => sid,
@@ -1210,9 +1390,9 @@ pub fn remove_rule(
             Ok(!(empty_before && empty_after))
         })
         .map_err(|e| e.to_string())?;
-    dump_set(&state, &sid);
+    dump_set(state, &sid);
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     Ok(())
 }
@@ -1224,6 +1404,18 @@ pub fn set_rule_enabled(
     id: String,
     enabled: bool,
     set_id: Option<String>,
+) -> Result<Rule, String> {
+    set_rule_enabled_for_state(&state, id, enabled, set_id, &|paths| {
+        crate::rule_apply::request_restart(app.clone(), paths)
+    })
+}
+
+pub(crate) fn set_rule_enabled_for_state(
+    state: &AppState,
+    id: String,
+    enabled: bool,
+    set_id: Option<String>,
+    rebuild: RequestRuleRebuild<'_>,
 ) -> Result<Rule, String> {
     let sid = match set_id {
         Some(sid) => sid,
@@ -1259,9 +1451,9 @@ pub fn set_rule_enabled(
             Ok((rule, !(empty_before && empty_after)))
         })
         .map_err(|e| e.to_string())?;
-    dump_set(&state, &sid);
+    dump_set(state, &sid);
     if needs_restart {
-        apply_running(&app);
+        rebuild(Vec::new());
     }
     Ok(rule)
 }

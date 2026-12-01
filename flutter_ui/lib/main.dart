@@ -15,6 +15,7 @@ import 'logs.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
 import 'profiles_page.dart';
+import 'settings_page.dart';
 import 'traffic_page.dart';
 import 'windows_tray.dart';
 
@@ -81,6 +82,7 @@ class _ShellState extends State<_Shell> {
   NodeSort _nodeSort = NodeSort.original;
   bool _nodeGrid = false;
   bool _sidebarCollapsed = false;
+  String? _settingsSection;
   String? _nativeTitle;
   DashboardAppearance? _renderedAppearance;
   late ThemeData _appearanceTheme;
@@ -112,7 +114,16 @@ class _ShellState extends State<_Shell> {
         ..start();
     }
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
-    unawaited(_preview.connect());
+    unawaited(_launch());
+  }
+
+  Future<void> _launch() async {
+    await _preview.connect();
+    if (!mounted || !_preview.ready) return;
+    if (_preview.settings['silent_start'] == true) await _tray?.hideAtStartup();
+    if (mounted && _preview.settings['auto_start_proxy'] == true) {
+      await _preview.setProxyRunning(true);
+    }
   }
 
   void _updateVisibility(AppLifecycleState? state) {
@@ -160,10 +171,13 @@ class _ShellState extends State<_Shell> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _navigate(_Page page) {
+  void _navigate(_Page page, {String? settingsSection}) {
     if (_page == page) return;
     _searchFocus.unfocus();
-    setState(() => _page = page);
+    setState(() {
+      _page = page;
+      _settingsSection = settingsSection;
+    });
     _preview.setDashboardVisible(page == _Page.dashboard);
     _syncWindowTitle();
   }
@@ -216,7 +230,9 @@ class _ShellState extends State<_Shell> {
             return Theme(
               data: _themeFor(appearance),
               child: Scaffold(
-                body: LayoutBuilder(builder: _buildLayout),
+                body: !_windowVisible && _preview.settings['unload_ui_on_tray'] == true
+                    ? const SizedBox.shrink()
+                    : LayoutBuilder(builder: _buildLayout),
               ),
             );
           },
@@ -267,6 +283,10 @@ class _ShellState extends State<_Shell> {
       _Page.dashboard => DashboardPage(
         controller: _preview,
         openNodes: () => _navigate(_Page.nodes),
+        openProfiles: () => _navigate(_Page.profiles),
+        openTraffic: () => _navigate(_Page.traffic),
+        openCoreSettings: () => _navigate(_Page.settings, settingsSection: 'core'),
+        openPorts: () => _navigate(_Page.settings, settingsSection: 'ports'),
       ),
       _Page.nodes => NodesPage(
         controller: _preview,
@@ -283,13 +303,7 @@ class _ShellState extends State<_Shell> {
         onDeleteNodes: _preview.deleteNodes,
         onReorderNodes: _preview.reorderNodes,
       ),
-      _Page.settings => DashboardAppearancePage(
-        appearance: _preview.appearance,
-        enabled: _preview.canRequest,
-        onStyle: _preview.setDashboardStyle,
-        onMotion: _preview.setUiMotion,
-        onAppearance: _preview.updateAppearance,
-      ),
+      _Page.settings => SettingsPage(controller: _preview, initialSection: _settingsSection),
       _Page.logs => LogsPage(
         key: ValueKey(_preview.backendGeneration),
         request: _preview.requestPage,

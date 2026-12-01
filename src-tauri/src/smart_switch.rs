@@ -351,15 +351,14 @@ fn note_engine_idle(last: &mut Option<(&'static str, Instant)>, reason: &'static
 /// task's future would starve its own timeout — as a detached child the
 /// block only strands that child, the supervisor's timer still fires, the
 /// round is abandoned with a visible log, and the loop keeps running.
-async fn supervise_round<F, Fut>(app: &AppHandle, label: &'static str, make: F)
+async fn supervise_round<Fut>(label: &'static str, round: Fut)
 where
-    F: FnOnce(AppHandle) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let started = Instant::now();
     // tokio::spawn (not tauri::async_runtime::spawn) so the handle survives
     // the timeout wrapper and can be aborted afterwards.
-    let mut handle = tokio::spawn(make(app.clone()));
+    let mut handle = tokio::spawn(round);
     match tokio::time::timeout(WORK_HARD_LIMIT, &mut handle).await {
         Ok(Ok(Ok(()))) => {
             app_log::debug(
@@ -389,52 +388,85 @@ where
     }
 }
 
+enum EngineRound {
+    Bootstrap,
+    Node,
+    Rules,
+}
+
+impl EngineRound {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Bootstrap => "bootstrap",
+            Self::Node => "tick",
+            Self::Rules => "smart rules",
+        }
+    }
+
+    async fn run(self, state: &AppState) -> Result<(), String> {
+        match self {
+            Self::Bootstrap => {
+                bootstrap_if_smart(state).await;
+                Ok(())
+            }
+            Self::Node => tick(state).await,
+            Self::Rules => tick_smart_rules(state).await,
+        }
+    }
+}
+
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        // A fresh app session that starts the core while auto_select=smart
-        // never passes through the UI's enable-time bootstrap
-        // (`smart_switch_now` is only invoked on the toggle) — the engine
-        // must engage itself on the core's Stopped→Running edge.
-        let mut edge = RunningEdge::default();
-        let mut idle_note: Option<(&'static str, Instant)> = None;
-        loop {
-            if let Some(state) = app.try_state::<AppState>() {
-                if state.is_core_transitioning() {
-                    edge.observe(None);
-                    note_engine_idle(&mut idle_note, "core transitioning");
-                    tokio::time::sleep(IDLE_POLL).await;
-                    continue;
-                }
-                let running = state.is_core_running();
-                if edge.observe(Some(running)) {
-                    supervise_round(&app, "bootstrap", |app| async move {
-                        let state = app.state::<AppState>();
-                        bootstrap_if_smart(&state).await;
-                        Ok(())
-                    })
-                    .await;
-                }
-                if running {
-                    idle_note = None;
-                    supervise_round(&app, "tick", |app| async move {
-                        let state = app.state::<AppState>();
-                        tick(&state).await
-                    })
-                    .await;
-                    supervise_round(&app, "smart rules", |app| async move {
-                        let state = app.state::<AppState>();
-                        tick_smart_rules(&state).await
-                    })
-                    .await;
-                    tokio::time::sleep(TICK).await;
-                    continue;
-                }
-                note_engine_idle(&mut idle_note, "core not running");
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        run_engine(&state, |round: EngineRound| {
+            let app = app.clone();
+            async move { round.run(&app.state::<AppState>()).await }
+        })
+        .await;
+    });
+}
+
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) async fn run_for_preview(state: std::sync::Arc<AppState>) {
+    run_engine(&state, |round: EngineRound| {
+        let state = state.clone();
+        async move { round.run(&state).await }
+    })
+    .await;
+}
+
+async fn run_engine<Fut>(state: &AppState, make_round: impl Fn(EngineRound) -> Fut)
+where
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let mut edge = RunningEdge::default();
+    let mut idle_note = None;
+    loop {
+        if state.is_core_transitioning() {
+            edge.observe(None);
+            note_engine_idle(&mut idle_note, "core transitioning");
+            tokio::time::sleep(IDLE_POLL).await;
+            continue;
+        }
+        let running = state.is_core_running();
+        if edge.observe(Some(running)) {
+            let round = EngineRound::Bootstrap;
+            supervise_round(round.label(), make_round(round)).await;
+        }
+        if running {
+            idle_note = None;
+            for round in [EngineRound::Node, EngineRound::Rules] {
+                supervise_round(round.label(), make_round(round)).await;
             }
+            tokio::time::sleep(TICK).await;
+        } else {
+            note_engine_idle(&mut idle_note, "core not running");
             tokio::time::sleep(IDLE_POLL).await;
         }
-    });
+    }
 }
 
 /// The core just came up: if smart mode is on, run the same verified

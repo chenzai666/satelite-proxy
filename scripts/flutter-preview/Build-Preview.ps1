@@ -97,6 +97,38 @@ if ($version.frameworkRevision -cne $sdk.commit -or $version.frameworkVersion -c
 }
 
 Copy-Item -LiteralPath "$source/pubspec.yaml", "$source/lib", "$source/test" -Destination $project -Recurse
+$trayAssets = Join-Path $project 'lib/assets/settings_tray'
+foreach ($style in @('badge','mark','ghost','ghost2','buddy','danger','danger2','faceid','saturn','saturn-classic')) {
+    foreach ($activity in @('on','off')) {
+        $stem = "$style-$activity"
+        $png = [IO.File]::ReadAllBytes((Join-Path $repo "src-tauri/icons/tray/$stem.png"))
+        if ($png.Length -lt 33 -or [Convert]::ToHexString($png[0..7]) -cne '89504E470D0A1A0A') {
+            throw "托盘资源格式不正确：$stem"
+        }
+        $width = [int]$png[18] * 256 + $png[19]
+        $height = [int]$png[22] * 256 + $png[23]
+        if ($png[16] -or $png[17] -or $png[20] -or $png[21] -or
+            $width -lt 1 -or $width -gt 256 -or $height -lt 1 -or $height -gt 256) {
+            throw "托盘资源尺寸不受支持：$stem"
+        }
+        $stream = [IO.MemoryStream]::new(22 + $png.Length)
+        $writer = [IO.BinaryWriter]::new($stream)
+        try {
+            $writer.Write([uint16]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]1)
+            $writer.Write([byte]($width % 256))
+            $writer.Write([byte]($height % 256))
+            $writer.Write([uint16]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]32)
+            $writer.Write([uint32]$png.Length)
+            $writer.Write([uint32]22)
+            $writer.Write($png)
+            [IO.File]::WriteAllBytes((Join-Path $trayAssets "$stem.ico"), $stream.ToArray())
+        } finally { $writer.Dispose() }
+    }
+}
 $hasLock = Test-Path -LiteralPath "$source/pubspec.lock" -PathType Leaf
 if ($hasLock) { Copy-Item -LiteralPath "$source/pubspec.lock" -Destination $project }
 $nameLine = Select-String -LiteralPath "$source/pubspec.yaml" -Pattern '^name:\s*([a-z][a-z0-9_]*)\s*$'

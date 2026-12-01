@@ -250,7 +250,56 @@ function Test-Backend {
             -not (Get-CoreApi 'version' $active.experimental.clash_api.secret).version) {
             throw '运行中的内核未加载刷新后的配置。'
         }
-        $null = Invoke-BackendRpc $process 44 'shutdown' -TimeoutSeconds 90
+        $settings = Invoke-BackendRpc $process 44 'settings_get'
+        if ($settings.mixed_port -ne $mixedPort -or $settings.api_port -ne $apiPort -or
+            $settings.runtime_source -ne 'generated') {
+            throw 'Flutter 设置页未读取正式版设置。'
+        }
+        Invoke-BackendRpc $process 45 'settings_update' @{
+            patch = @{ unknown_settings_test_field = $true }
+        } -ExpectError
+        $savedNetwork = Invoke-BackendRpc $process 46 'settings_update' @{
+            patch = @{ tun_stack = 'gvisor'; block_quic = $true; allow_lan = $false }
+            restart = $true
+        } -TimeoutSeconds 90
+        $updatedCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
+        $newStore = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json -AsHashtable
+        if ($savedNetwork.tun_stack -ne 'gvisor' -or -not $savedNetwork.block_quic -or
+            $updatedCore.Count -ne 1 -or $updatedCore[0].ProcessId -eq $afterCore[0].ProcessId -or
+            $newStore.settings.tun_stack -ne 'gvisor' -or -not $newStore.settings.block_quic) {
+            throw 'Flutter 端口页配置未保存或未切换运行中的内核。'
+        }
+        $summary = Invoke-BackendRpc $process 47 'dashboard_summary' @{}
+        if (-not $summary.Contains('core_version') -or -not $summary.Contains('activity') -or
+            -not ($summary.profiles | Where-Object { $_.id -ceq $file.id -and $_.enabled })) {
+            throw 'Flutter 概览未读到生效配置及运行时卡片数据。'
+        }
+        $config = Invoke-BackendRpc $process 48 'preview_config' @{}
+        if ($config.preview -notmatch '"server_port":\s*43103') { throw 'Flutter 概览配置预览未使用生效节点。' }
+        $dns = Invoke-BackendRpc $process 49 'dns_get' @{}
+        $dns.cache = -not $dns.cache
+        $dnsSaved = Invoke-BackendRpc $process 50 'dns_update' @{ settings = $dns; scope = 'general'; apply = $false }
+        if ($dnsSaved.cache -ne $dns.cache -or -not $dnsSaved.Contains('hosts')) {
+            throw 'Flutter DNS 保存未读回正式版配置。'
+        }
+        $hosts = Invoke-BackendRpc $process 51 'hosts_read_system' @{}
+        if ($null -eq $hosts) { throw 'Flutter Hosts 页面未读取 Windows Hosts。' }
+        $rule = Invoke-BackendRpc $process 52 'rules_create' @{ name = 'CI rule'; target = 'direct' }
+        $ruleSets = Invoke-BackendRpc $process 53 'rules_list' @{}
+        if (-not ($ruleSets | Where-Object { $_.id -ceq $rule.id -and $_.name -ceq 'CI rule' })) {
+            throw 'Flutter 规则页新增结果没有持久化。'
+        }
+        $pool = Invoke-BackendRpc $process 54 'chain_save_pool' @{
+            name = 'CI pool'; mode = @{ mode = 'explicit'; node_ids = @($activeNodes.id) }
+        }
+        $chains = Invoke-BackendRpc $process 55 'chain_list' @{}
+        if (-not ($chains.pools | Where-Object { $_.id -ceq $pool.id -and $_.name -ceq 'CI pool' })) {
+            throw 'Flutter 节点池没有保存。'
+        }
+        $cores = Invoke-BackendRpc $process 56 'core_list' @{}
+        if (($cores.cores.kind -join ',') -cne 'singbox,xray,mihomo' -or
+            -not $cores.cores[0].installed) { throw 'Flutter 内核列表未正确读取。' }
+        $null = Invoke-BackendRpc $process 57 'shutdown' -TimeoutSeconds 90
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -263,6 +312,8 @@ function Test-Backend {
             service_selection = $true; service_request_validation = $true
             ip_request_validation = $true; node_batch = $true
             file_refresh = $true; live_profile_apply = $true
+            dashboard_cards = $true; network_settings = $true
+            dns_hosts_settings = $true; rules_chains_settings = $true; core_settings = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }

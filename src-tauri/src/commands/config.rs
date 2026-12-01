@@ -58,6 +58,10 @@ pub struct NodePage {
 
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    read_settings(&state)
+}
+
+pub(crate) fn read_settings(state: &AppState) -> Result<AppSettings, String> {
     state
         .with_store(|store| Ok(store.settings.clone()))
         .map_err(|e| e.to_string())
@@ -148,6 +152,149 @@ pub fn update_settings(
     tls_fragment_singbox: Option<bool>,
     tls_fragment_xray: Option<bool>,
 ) -> Result<AppSettings, String> {
+    let (settings, effects) = update_store_settings(
+        &state,
+        SettingsPatch {
+            mixed_port,
+            allow_lan,
+            api_port,
+            extra_inbounds,
+            probe_url,
+            tun_enabled,
+            tun_stack,
+            tun_ipv6_enabled,
+            block_quic,
+            udp_tls_compat,
+            bypass_lan,
+            direct_ip_strategy,
+            close_to_tray,
+            launch_at_login,
+            silent_start,
+            auto_start_proxy,
+            close_connections_on_switch,
+            locale,
+            theme,
+            accent,
+            glow_color,
+            hero_style,
+            glass_frost,
+            tray_icon,
+            unload_ui_on_tray,
+            smart_switch,
+            auto_select,
+            route_final,
+            find_process,
+            multi_core_enabled,
+            protocol_cores,
+            protocol_core_defaults,
+            sidecar_port,
+            tls_fragment_singbox,
+            tls_fragment_xray,
+        },
+    )?;
+    if let Some(enabled) = effects.launch_changed {
+        crate::autostart::set_launch_at_login(enabled).map_err(|e| e.to_string())?;
+    }
+    crate::tray::refresh_icon(&app);
+    if effects.theme_changed {
+        crate::window_ctrl::apply_window_theme(&app);
+    } else if effects.titlebar_tint_changed {
+        crate::window_ctrl::apply_titlebar_accent(&app);
+    }
+    if effects.need_restart {
+        crate::rule_apply::request_restart(app, Vec::new());
+    }
+    Ok(settings)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SettingsPatch {
+    mixed_port: Option<u16>,
+    allow_lan: Option<bool>,
+    api_port: Option<u16>,
+    extra_inbounds: Option<Vec<crate::domain::ExtraInbound>>,
+    probe_url: Option<String>,
+    tun_enabled: Option<bool>,
+    tun_stack: Option<String>,
+    tun_ipv6_enabled: Option<bool>,
+    block_quic: Option<bool>,
+    udp_tls_compat: Option<bool>,
+    bypass_lan: Option<bool>,
+    direct_ip_strategy: Option<String>,
+    close_to_tray: Option<bool>,
+    launch_at_login: Option<bool>,
+    silent_start: Option<bool>,
+    auto_start_proxy: Option<bool>,
+    close_connections_on_switch: Option<bool>,
+    locale: Option<String>,
+    theme: Option<String>,
+    accent: Option<String>,
+    glow_color: Option<String>,
+    hero_style: Option<String>,
+    glass_frost: Option<bool>,
+    tray_icon: Option<String>,
+    unload_ui_on_tray: Option<bool>,
+    smart_switch: Option<bool>,
+    auto_select: Option<String>,
+    route_final: Option<String>,
+    find_process: Option<bool>,
+    multi_core_enabled: Option<bool>,
+    protocol_cores: Option<Vec<crate::domain::ProtocolCoreItem>>,
+    protocol_core_defaults: Option<Vec<crate::domain::ProtocolCoreItem>>,
+    sidecar_port: Option<u16>,
+    tls_fragment_singbox: Option<bool>,
+    tls_fragment_xray: Option<bool>,
+}
+
+pub(crate) struct SettingsEffects {
+    pub launch_changed: Option<bool>,
+    pub need_restart: bool,
+    theme_changed: bool,
+    titlebar_tint_changed: bool,
+}
+
+pub(crate) fn update_store_settings(
+    state: &AppState,
+    patch: SettingsPatch,
+) -> Result<(AppSettings, SettingsEffects), String> {
+    let SettingsPatch {
+        mixed_port,
+        allow_lan,
+        api_port,
+        extra_inbounds,
+        probe_url,
+        tun_enabled,
+        tun_stack,
+        tun_ipv6_enabled,
+        block_quic,
+        udp_tls_compat,
+        bypass_lan,
+        direct_ip_strategy,
+        close_to_tray,
+        launch_at_login,
+        silent_start,
+        auto_start_proxy,
+        close_connections_on_switch,
+        locale,
+        theme,
+        accent,
+        glow_color,
+        hero_style,
+        glass_frost,
+        tray_icon,
+        unload_ui_on_tray,
+        smart_switch,
+        auto_select,
+        route_final,
+        find_process,
+        multi_core_enabled,
+        protocol_cores,
+        protocol_core_defaults,
+        sidecar_port,
+        tls_fragment_singbox,
+        tls_fragment_xray,
+    } = patch;
     let mut launch_changed: Option<bool> = None;
     let mut auto_select_changed: Option<(
         crate::domain::AutoSelectMode,
@@ -466,16 +613,6 @@ pub fn update_settings(
         })
         .map_err(|e| e.to_string())?;
 
-    if let Some(enabled) = launch_changed {
-        crate::autostart::set_launch_at_login(enabled).map_err(|e| e.to_string())?;
-    }
-    crate::tray::refresh_icon(&app);
-    if theme_changed {
-        crate::window_ctrl::apply_window_theme(&app);
-    } else if titlebar_tint_changed {
-        crate::window_ctrl::apply_titlebar_accent(&app);
-    }
-
     // route.final must restart: sing-box Clash PUT /configs often returns OK without
     // re-applying route.final (file updates, process keeps old final).
     // selector ↔ urltest also needs a full restart (outbound type changes).
@@ -488,11 +625,15 @@ pub fn update_settings(
         || auto_select_changed
             .map(|(prev, next)| prev.is_kernel() != next.is_kernel())
             .unwrap_or(false);
-    if need_restart {
-        crate::rule_apply::request_restart(app, Vec::new());
-    }
-
-    Ok(settings)
+    Ok((
+        settings,
+        SettingsEffects {
+            launch_changed,
+            need_restart,
+            theme_changed,
+            titlebar_tint_changed,
+        },
+    ))
 }
 
 #[tauri::command]
@@ -1236,6 +1377,12 @@ pub fn get_active_config_path(state: State<'_, AppState>) -> Result<Option<Strin
 #[tauri::command]
 pub async fn preview_singbox_config(
     state: State<'_, AppState>,
+) -> Result<GenerateConfigResult, String> {
+    preview_config_for_state(&state).await
+}
+
+pub(crate) async fn preview_config_for_state(
+    state: &AppState,
 ) -> Result<GenerateConfigResult, String> {
     let (mut nodes, settings, rules, remote_rule_sets, mihomo_configs, dns, chains) = state
         .with_store(|store| {

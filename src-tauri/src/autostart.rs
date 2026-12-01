@@ -109,44 +109,7 @@ pub fn set_launch_at_login(enabled: bool) -> AppResult<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Registry Run key via reg.exe
-        let exe = current_exe()?;
-        if enabled {
-            let mut cmd = Command::new("reg");
-            cmd.args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "SateliteProxy",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &format!("\"{}\"", exe.display()),
-                "/f",
-            ]);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let status = cmd
-                .status()
-                .map_err(|e| AppError::Core(format!("reg: {e}")))?;
-            if !status.success() {
-                return Err(AppError::Core("failed to set Windows autostart".into()));
-            }
-            Ok(())
-        } else {
-            let mut cmd = Command::new("reg");
-            cmd.args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "SateliteProxy",
-                "/f",
-            ]);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let _ = cmd.status();
-            Ok(())
-        }
+        set_windows_login_item(enabled, "SateliteProxy", &current_exe()?)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -155,4 +118,47 @@ pub fn set_launch_at_login(enabled: bool) -> AppResult<()> {
             "autostart unsupported on this platform".into(),
         ))
     }
+}
+
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) fn set_preview_launch_at_login(
+    enabled: bool,
+    resources: &std::path::Path,
+) -> AppResult<()> {
+    let exe = resources.join("satelite_flutter.exe");
+    if enabled && !exe.is_file() {
+        return Err(AppError::Core(
+            "找不到 Flutter 应用，无法设置登录启动".into(),
+        ));
+    }
+    set_windows_login_item(enabled, "SateliteFlutterPreview", &exe)
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_login_item(enabled: bool, name: &str, exe: &std::path::Path) -> AppResult<()> {
+    const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let mut cmd = Command::new("reg");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    if enabled {
+        cmd.args([
+            "add",
+            RUN,
+            "/v",
+            name,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &format!("\"{}\"", exe.display()),
+            "/f",
+        ]);
+        let status = cmd
+            .status()
+            .map_err(|e| AppError::Core(format!("reg: {e}")))?;
+        if !status.success() {
+            return Err(AppError::Core("failed to set Windows autostart".into()));
+        }
+    } else {
+        let _ = cmd.args(["delete", RUN, "/v", name, "/f"]).status();
+    }
+    Ok(())
 }

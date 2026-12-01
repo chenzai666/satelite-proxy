@@ -14,9 +14,17 @@ mod flutter_appearance;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_backend;
 #[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_core_settings;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_dashboard;
+#[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_nodes;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_profiles;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_rule_settings;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_settings;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_traffic;
 mod log_listener;

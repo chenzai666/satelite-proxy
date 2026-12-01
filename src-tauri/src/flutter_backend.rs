@@ -117,10 +117,13 @@ fn serve() -> Result<(), String> {
     let resources = exe.parent().ok_or("无法找到预览版资源目录")?;
     let data = preview_data_dir(resources)?;
     let _data_lock = lock_data_dir(&data)?;
+    let store_path = crate::storage::default_store_path(&data);
+    let new_store =
+        !store_path.is_file() && !store_path.with_file_name("store.backup.json").is_file();
     crate::app_log::init(data.join("logs"));
     let state =
         Arc::new(AppState::load(data, Some(resources.to_path_buf())).map_err(|e| e.to_string())?);
-    configure_preview(&state)?;
+    configure_preview(&state, new_store)?;
     // A marker from this same isolated data directory is required before
     // touching Windows proxy state left by an interrupted preview.
     let port = state.proxy_status().map_err(|e| e.to_string())?.mixed_port;
@@ -135,6 +138,8 @@ fn serve() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let apply_status = Arc::new(Mutex::new(None));
+    let smart_switch =
+        async_runtime.spawn(crate::smart_switch::run_for_preview(Arc::clone(&state)));
     let auto_updates = {
         let state = Arc::clone(&state);
         let apply_status = Arc::clone(&apply_status);
@@ -146,12 +151,33 @@ fn serve() -> Result<(), String> {
                 let handle = handle.clone();
                 async move {
                     let rebuild = || {
-                        crate::rule_apply::request_preview_restart(&state, &handle, &apply_status);
+                        crate::rule_apply::request_preview_restart(
+                            &state,
+                            &handle,
+                            &apply_status,
+                            Vec::new(),
+                        );
                     };
                     crate::commands::refresh_subscription_for_state(&state, &rebuild, id, None)
                         .await
                 }
             })
+            .await;
+        })
+    };
+    let remote_updates = {
+        let state = Arc::clone(&state);
+        let phase = Arc::clone(&apply_status);
+        let handle = async_runtime.handle().clone();
+        async_runtime.spawn(async move {
+            crate::remote_rule_auto::run_auto_updates(
+                &state,
+                |id| {
+                    let state = Arc::clone(&state);
+                    async move { crate::remote_rule_auto::refresh_for_state(&state, id).await }
+                },
+                &|paths| crate::rule_apply::request_preview_restart(&state, &handle, &phase, paths),
+            )
             .await;
         })
     };
@@ -180,7 +206,11 @@ fn serve() -> Result<(), String> {
         )
     });
     auto_updates.abort();
+    remote_updates.abort();
+    smart_switch.abort();
     let _ = async_runtime.block_on(auto_updates);
+    let _ = async_runtime.block_on(remote_updates);
+    let _ = async_runtime.block_on(smart_switch);
     state.shutdown_runtime();
     crate::app_log::flush();
     result.map_err(|e| e.to_string())
@@ -227,22 +257,17 @@ fn lock_data_dir(data: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn configure_preview(state: &AppState) -> Result<(), String> {
+fn configure_preview(state: &AppState, new_store: bool) -> Result<(), String> {
     state
         .with_store_mut(|store| {
             let settings = &mut store.settings;
             // Keep this preview's local listeners separate from the installed app.
-            if settings.mixed_port == 2080 {
+            if new_store && settings.mixed_port == 2080 {
                 settings.mixed_port = 42080;
             }
-            if settings.api_port == 19090 {
+            if new_store && settings.api_port == 19090 {
                 settings.api_port = 42090;
             }
-            settings.allow_lan = false;
-            settings.extra_inbounds.clear();
-            settings.multi_core_enabled = false;
-            settings.auto_select = crate::domain::AutoSelectMode::Off;
-            settings.smart_switch = false;
             crate::builtin_remote_rules::seed(
                 &state.app_data_dir,
                 state.resource_dir.as_deref(),
@@ -265,8 +290,10 @@ fn serve_requests(
     let mut service_task = BackgroundRequest::default();
     let mut ip_task = BackgroundRequest::default();
     let mut metadata_task = BackgroundRequest::default();
-    let rebuild =
-        || crate::rule_apply::request_preview_restart(state, runtime.handle(), apply_status);
+    let rebuild_rules = |paths| {
+        crate::rule_apply::request_preview_restart(state, runtime.handle(), apply_status, paths);
+    };
+    let rebuild = || rebuild_rules(Vec::new());
     let mut line = Vec::new();
     while read_request_line(&mut input, &mut line)? {
         let parsed = serde_json::from_slice(&line);
@@ -294,7 +321,14 @@ fn serve_requests(
             }
             continue;
         }
-        let result = handle_request(state, runtime, apply_status, &rebuild, &request);
+        let result = crate::flutter_rule_settings::dispatch(
+            state,
+            runtime,
+            &request.method,
+            &request.params,
+            &rebuild_rules,
+        )
+        .unwrap_or_else(|| handle_request(state, runtime, apply_status, &rebuild, &request));
         let shutdown = request.method == "shutdown" && result.is_ok();
         let response = match result {
             Ok(result) => json!({"id": request.id, "result": result}),
@@ -481,6 +515,35 @@ fn handle_request(
             Ok(json!({"ids": ids}))
         }
         "nodes" => list_nodes(state),
+        "settings_get" => serialize(crate::flutter_settings::read(state)?),
+        "settings_update" => serialize(crate::flutter_settings::update(
+            state,
+            &request.params,
+            rebuild,
+        )?),
+        "regenerate_api_secret" => serialize(
+            state
+                .regenerate_api_secret(state.resource_dir.as_deref())
+                .map_err(|error| error.to_string())?,
+        ),
+        "dashboard_summary" => crate::flutter_dashboard::summary(state),
+        "get_lan_ip" => serialize(crate::commands::get_lan_ip()),
+        "preview_config" => runtime.block_on(crate::flutter_dashboard::preview_config(state)),
+        "restart_proxy" => serialize(
+            state
+                .restart_proxy(state.resource_dir.as_deref())
+                .map_err(|error| error.to_string())?,
+        ),
+        "smart_switch_now" => {
+            serialize(runtime.block_on(crate::smart_switch::select_best_now(state))?)
+        }
+        method
+            if method.starts_with("dns_")
+                || method.starts_with("hosts_")
+                || method.starts_with("core_") =>
+        {
+            crate::flutter_core_settings::dispatch(state, runtime, method, &request.params, rebuild)
+        }
         "favorite_node" => {
             let id = node_id()?;
             serialize(

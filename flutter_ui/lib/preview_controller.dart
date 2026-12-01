@@ -47,6 +47,7 @@ final class PreviewController extends ChangeNotifier {
   List<ProxyNode>? nodes;
   List<({int up, int down})> traffic = const [];
   DashboardAppearance appearance = const DashboardAppearance();
+  Map<String, Object?> settings = const {};
 
   bool get connecting => _opening != null;
   bool get exiting => _shutdownFlight != null;
@@ -105,6 +106,7 @@ final class PreviewController extends ChangeNotifier {
       }
 
       connectionError = null;
+      settings = const {};
       nodes = null;
       nodesError = null;
       _readings.clear();
@@ -118,7 +120,7 @@ final class PreviewController extends ChangeNotifier {
       await _readStatus(backend);
       if (!_closed && ready && identical(backend, _backend)) {
         try {
-          appearance = DashboardAppearance.fromJson(await backend.request('get_dashboard_appearance'));
+          _acceptSettings(await backend.request('settings_get'));
         } on BackendFailure {
           if (!_closed) _notice('无法读取首页动效设置。');
         }
@@ -358,12 +360,31 @@ final class PreviewController extends ChangeNotifier {
       updateAppearance({'ui_motion': motion.name});
 
   Future<void> updateAppearance(Map<String, Object?> patch) async {
-    await _run('set_dashboard_appearance', '保存界面外观失败。', (backend) async {
+    final saved = await _run('set_dashboard_appearance', '保存界面外观失败。', (backend) async {
       appearance = DashboardAppearance.fromJson(
         await backend.request('set_dashboard_appearance', params: patch),
       );
+      settings = Map.unmodifiable({...settings, ...patch});
     });
+    if (!saved) throw BackendFailure.reply;
   }
+
+  void _acceptSettings(Object? result) {
+    settings = Map.unmodifiable(responseObject(result));
+    appearance = DashboardAppearance.fromJson(settings);
+  }
+
+  void setSettingsSnapshot(Map<String, Object?> value) {
+    if (_closed) return;
+    _acceptSettings(value);
+    _notify();
+  }
+
+  Future<Map<String, Object?>> saveSettings(
+    Map<String, Object?> patch, {required bool restart}
+  ) async => responseObject(await requestPage('settings_update', {
+    'patch': patch, 'restart': restart,
+  }));
 
   Future<Object?> requestPage(String method, Map<String, Object?> params) async {
     final backend = _backend;
@@ -380,19 +401,45 @@ final class PreviewController extends ChangeNotifier {
         'profiles_import_url', 'profiles_import_file', 'profiles_import_text',
         'profiles_import_custom', 'profiles_refresh', 'profiles_refresh_all', 'profiles_update',
       }.contains(method);
-      final result = await backend.request(
-        method, params: params,
-        // Refresh-all uses the production per-subscription network deadlines.
-        timeout: mutatesProfiles ? null : const Duration(seconds: 15),
-      );
-      if (!_closed && identical(backend, _backend) && mutatesProfiles) {
+      final settingsSnapshot = const {'settings_get', 'settings_update', 'regenerate_api_secret'}
+          .contains(method);
+      final coreChanged = const {'core_switch', 'core_restore', 'core_download'}.contains(method);
+      final longAction = const {
+        'settings_update', 'regenerate_api_secret', 'restart_proxy', 'smart_switch_now',
+        'core_list', 'core_switch', 'core_download', 'core_restore', 'core_check_update',
+        'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
+        'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',
+      }.contains(method);
+      Object? result;
+      try {
+        result = await backend.request(method, params: params,
+          timeout: mutatesProfiles || longAction ? null : const Duration(seconds: 15));
+      } on BackendFailure {
+        if (method == 'settings_update' && !_closed && backend.connected) {
+          // Production saves the settings before it attempts the kernel restart.
+          _acceptSettings(await backend.request('settings_get'));
+          await _readStatus(backend);
+          _notify();
+        }
+        rethrow;
+      }
+      if (!_closed && identical(backend, _backend) && (mutatesProfiles || coreChanged)) {
         try {
           await _loadNodes(backend);
         } on BackendFailure {
           if (!_closed) nodesError = '配置已保存，节点列表刷新失败。';
         }
         await _readStatus(backend);
+        if (mutatesProfiles) _acceptSettings(await backend.request('settings_get'));
         _notify();
+      }
+      if (!_closed && identical(backend, _backend) && (settingsSnapshot || coreChanged)) {
+        _acceptSettings(coreChanged ? await backend.request('settings_get') : result);
+        if (method != 'settings_get' && !coreChanged) await _readStatus(backend);
+        _notify();
+      }
+      if (!_closed && identical(backend, _backend) && method == 'restart_proxy') {
+        _setStatus(ProxyStatus.fromJson(responseObject(result)));
       }
       return result;
     }();

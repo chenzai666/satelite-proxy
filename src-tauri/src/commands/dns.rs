@@ -1,9 +1,14 @@
 //! DNS settings commands (docs/dns.md).
 
 use crate::config::{dump_dns_rules_file, lookup_hosts};
-use crate::domain::{read_system_hosts_entries, DnsSettings, HostsEntry};
+use crate::domain::{
+    read_system_hosts_entries, DnsRuleSet, DnsRuleSetKind, DnsSettings, HostsEntry,
+    BUILTIN_DNS_SET_ID, SYSTEM_HOSTS_SET_ID,
+};
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::net::ToSocketAddrs;
 use std::time::Instant;
 use tauri::{AppHandle, State};
@@ -20,6 +25,10 @@ fn dump_dns_rules(state: &AppState) {
 
 #[tauri::command(async)]
 pub fn get_dns_settings(state: State<'_, AppState>) -> Result<DnsSettings, String> {
+    get_dns_settings_for_state(&state)
+}
+
+pub(crate) fn get_dns_settings_for_state(state: &AppState) -> Result<DnsSettings, String> {
     state
         .with_store(|store| Ok(store.dns.clone()))
         .map_err(|e| e.to_string())
@@ -28,7 +37,11 @@ pub fn get_dns_settings(state: State<'_, AppState>) -> Result<DnsSettings, Strin
 /// Read the OS hosts file into a read-only entry list (for the Hosts UI).
 #[tauri::command]
 pub async fn read_system_hosts() -> Result<Vec<HostsEntry>, String> {
-    tauri::async_runtime::spawn_blocking(read_system_hosts_entries)
+    read_system_hosts_shared().await
+}
+
+pub(crate) async fn read_system_hosts_shared() -> Result<Vec<HostsEntry>, String> {
+    tokio::task::spawn_blocking(read_system_hosts_entries)
         .await
         .map_err(|error| format!("read system hosts task: {error}"))
 }
@@ -38,29 +51,115 @@ pub async fn read_system_hosts() -> Result<Vec<HostsEntry>, String> {
 pub fn update_dns_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    mut settings: DnsSettings,
+    settings: DnsSettings,
     apply: Option<bool>,
 ) -> Result<DnsSettings, String> {
-    let apply = apply.unwrap_or(true);
-    settings.ensure_rule_sets();
-    settings.normalize_remote_dns();
-    crate::domain::validate_remote_dns(&settings.remote_dns)?;
-    state
+    update_dns_settings_for_state(&state, settings, None, apply.unwrap_or(true), || {
+        crate::rule_apply::request_restart(app, Vec::new());
+    })
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DnsUpdateScope {
+    General,
+    Hosts,
+}
+
+fn merge_hosts_sets(
+    current: &[DnsRuleSet],
+    submitted: Vec<DnsRuleSet>,
+) -> AppResult<Vec<DnsRuleSet>> {
+    let saved_by_id: HashMap<_, _> = current.iter().map(|set| (set.id.as_str(), set)).collect();
+    let mut seen = HashSet::new();
+    let mut hosts = Vec::new();
+    for mut set in submitted
+        .into_iter()
+        .filter(|set| set.kind == DnsRuleSetKind::Hosts)
+    {
+        if set.id == BUILTIN_DNS_SET_ID || !seen.insert(set.id.clone()) {
+            return Err(AppError::Config("Hosts 规则集 ID 无效或重复".into()));
+        }
+        if let Some(saved) = saved_by_id.get(set.id.as_str()).copied() {
+            if saved.kind != DnsRuleSetKind::Hosts {
+                return Err(AppError::Config("Hosts 规则集 ID 与 DNS 规则集冲突".into()));
+            }
+            if saved.builtin || saved.read_only || saved.id == SYSTEM_HOSTS_SET_ID {
+                let enabled = set.enabled;
+                set = saved.clone();
+                set.enabled = enabled;
+            } else {
+                set.builtin = saved.builtin;
+                set.read_only = saved.read_only;
+            }
+        } else if set.builtin || set.read_only || set.id == SYSTEM_HOSTS_SET_ID {
+            return Err(AppError::Config("不能添加系统或只读 Hosts 规则集".into()));
+        }
+        hosts.push(set);
+    }
+    hosts.extend(
+        current
+            .iter()
+            .filter(|set| {
+                set.kind == DnsRuleSetKind::Hosts
+                    && (set.builtin || set.read_only || set.id == SYSTEM_HOSTS_SET_ID)
+                    && !seen.contains(&set.id)
+            })
+            .cloned(),
+    );
+
+    let mut hosts = hosts.into_iter();
+    let mut merged = Vec::new();
+    for set in current {
+        match set.kind {
+            DnsRuleSetKind::Dns => merged.push(set.clone()),
+            DnsRuleSetKind::Hosts => merged.extend(hosts.next()),
+        }
+    }
+    merged.extend(hosts);
+    Ok(merged)
+}
+
+pub(crate) fn update_dns_settings_for_state(
+    state: &AppState,
+    mut settings: DnsSettings,
+    scope: Option<DnsUpdateScope>,
+    apply: bool,
+    rebuild: impl FnOnce(),
+) -> Result<DnsSettings, String> {
+    if !matches!(scope, Some(DnsUpdateScope::Hosts)) {
+        settings.normalize_remote_dns();
+        crate::domain::validate_remote_dns(&settings.remote_dns)?;
+    }
+    let dns = state
         .with_store_mut(|store| {
-            store.dns = settings;
+            match scope {
+                None => {
+                    settings.ensure_rule_sets();
+                    store.dns = settings;
+                }
+                Some(DnsUpdateScope::General) => {
+                    store.dns.hijack = settings.hijack;
+                    store.dns.cache = settings.cache;
+                    store.dns.dns_final = settings.dns_final;
+                    store.dns.remote_dns = settings.remote_dns;
+                    store.dns.fake_ip = settings.fake_ip;
+                }
+                Some(DnsUpdateScope::Hosts) => {
+                    store.dns.rule_sets =
+                        merge_hosts_sets(&store.dns.rule_sets, settings.rule_sets)?;
+                }
+            }
             Ok(store.dns.clone())
         })
         .map_err(|e| e.to_string())?;
 
-    let dns = state
-        .with_store(|s| Ok(s.dns.clone()))
-        .map_err(|e| e.to_string())?;
-
-    // Export user DNS rules to disk (mirror routing rule export).
-    dump_dns_rules(&state);
+    if scope.is_none() {
+        dump_dns_rules(state);
+    }
 
     if apply {
-        crate::rule_apply::request_restart(app, Vec::new());
+        rebuild();
     }
 
     Ok(dns)
@@ -75,7 +174,17 @@ pub fn reset_dns_defaults(
     section: String,
     apply: Option<bool>,
 ) -> Result<DnsSettings, String> {
-    let apply = apply.unwrap_or(true);
+    reset_dns_defaults_for_state(&state, &section, apply.unwrap_or(true), || {
+        crate::rule_apply::request_restart(app, Vec::new());
+    })
+}
+
+pub(crate) fn reset_dns_defaults_for_state(
+    state: &AppState,
+    section: &str,
+    apply: bool,
+    rebuild: impl FnOnce(),
+) -> Result<DnsSettings, String> {
     let section = section.trim().to_ascii_lowercase();
 
     let dns = state
@@ -94,10 +203,10 @@ pub fn reset_dns_defaults(
         })
         .map_err(|e| e.to_string())?;
 
-    dump_dns_rules(&state);
+    dump_dns_rules(state);
 
     if apply {
-        crate::rule_apply::request_restart(app, Vec::new());
+        rebuild();
     }
 
     Ok(dns)
@@ -119,6 +228,13 @@ pub struct DnsTestResult {
 #[tauri::command]
 pub async fn test_dns_lookup(
     state: State<'_, AppState>,
+    domain: String,
+) -> Result<DnsTestResult, String> {
+    test_dns_lookup_for_state(&state, domain).await
+}
+
+pub(crate) async fn test_dns_lookup_for_state(
+    state: &AppState,
     domain: String,
 ) -> Result<DnsTestResult, String> {
     let domain = domain.trim().to_string();
@@ -153,7 +269,7 @@ pub async fn test_dns_lookup(
         });
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let query = format!("{host}:0");
         match query.to_socket_addrs() {
             Ok(iter) => {
@@ -188,6 +304,13 @@ pub async fn test_dns_lookup(
 #[tauri::command]
 pub async fn diagnose_dns(
     state: State<'_, AppState>,
+    domains: Vec<String>,
+) -> Result<crate::services::dns_diag::DnsDiagReport, String> {
+    diagnose_dns_for_state(&state, domains).await
+}
+
+pub(crate) async fn diagnose_dns_for_state(
+    state: &AppState,
     domains: Vec<String>,
 ) -> Result<crate::services::dns_diag::DnsDiagReport, String> {
     let input = state

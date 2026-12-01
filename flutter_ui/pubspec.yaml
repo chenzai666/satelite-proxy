@@ -1,7 +1,7 @@
 name: satelite_flutter
 description: Satelite Proxy 的 Flutter 桌面预览。
 publish_to: 'none'
-version: 0.2.4+1
+version: 0.2.5+1
 
 environment:
   sdk: '>=3.6.0 <4.0.0'
@@ -24,3 +24,4 @@ flutter:
   uses-material-design: true
   assets:
     - lib/assets/satelite-tray.ico
+    - lib/assets/settings_tray/

@@ -32,12 +32,16 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
+    report/backend-smoke.json >/dev/null
+fi
+if [[ "$version" == 0.2.5 ]]; then
+  jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
 if [[ "$sha" != "$test_sha" ]]; then
@@ -105,6 +109,14 @@ EOF
 本轮继续迁移正式版交互。概览可查看完整 IP 信息，代理停止时查询直连出口，切换路线自动刷新。节点支持多选、批量测速、复制、删除和拖动排序。配置支持链接、文件和文本导入、单项刷新或刷新全部、混合模式和在线启用。配置变更通过正式版 Rust 逻辑生效，保留原配置来源及自动更新策略。
 
 这仍是独立预览版。正式版的高级设置、节点编辑和旧版数据迁移继续按验收表核对。
+
+EOF
+  fi
+  if [[ "$version" == 0.2.5 ]]; then
+    cat <<'EOF'
+概览恢复宽屏卡片布局，包括独立上传和下载、服务状态、接管与路由控制、内核、网络探测、启用订阅、系统端口、分类流量和活动。卡片读取实际运行数据。
+
+设置恢复应用、端口、规则、链式代理、多内核、DNS、Hosts 和内核分区。配置继续用正式版 Rust 数据格式、校验和应用流程。Windows CI 验证运行中的网络设置保存及重启、DNS/Hosts、规则与节点池，以及安装包与便携包。
 
 EOF
   fi

@@ -2,6 +2,7 @@
 //! multi-hop chains built from them (see `config::builder`'s
 //! `build_pool_selectors` / `build_chain_outbounds`).
 
+use super::RequestRebuild;
 use crate::domain::{ChainHop, NodePool, PoolMode, ProxyChain};
 use crate::state::AppState;
 use tauri::{AppHandle, State};
@@ -15,6 +16,10 @@ fn apply_running(app: &AppHandle) {
 
 #[tauri::command(async)]
 pub fn list_pools(state: State<'_, AppState>) -> Result<Vec<NodePool>, String> {
+    list_pools_for_state(&state)
+}
+
+pub(crate) fn list_pools_for_state(state: &AppState) -> Result<Vec<NodePool>, String> {
     state
         .with_store(|store| Ok(store.pools.clone()))
         .map_err(|e| e.to_string())
@@ -23,6 +28,14 @@ pub fn list_pools(state: State<'_, AppState>) -> Result<Vec<NodePool>, String> {
 #[tauri::command(async)]
 pub fn create_pool(
     state: State<'_, AppState>,
+    name: String,
+    mode: PoolMode,
+) -> Result<NodePool, String> {
+    create_pool_for_state(&state, name, mode)
+}
+
+pub(crate) fn create_pool_for_state(
+    state: &AppState,
     name: String,
     mode: PoolMode,
 ) -> Result<NodePool, String> {
@@ -39,26 +52,48 @@ pub fn update_pool(
     name: String,
     mode: PoolMode,
 ) -> Result<NodePool, String> {
+    update_pool_for_state(&state, id, name, mode, &|| apply_running(&app))
+}
+
+pub(crate) fn update_pool_for_state(
+    state: &AppState,
+    id: String,
+    name: String,
+    mode: PoolMode,
+    rebuild: RequestRebuild<'_>,
+) -> Result<NodePool, String> {
     let pool = state
         .with_store_mut(|store| store.update_pool(&id, &name, mode))
         .map_err(|e| e.to_string())?;
     // A pool's membership feeds every chain/rule that references it —
     // always worth a restart, same as editing a rule set's keyword filter.
-    apply_running(&app);
+    rebuild();
     Ok(pool)
 }
 
 #[tauri::command(async)]
 pub fn delete_pool(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_pool_for_state(&state, id, &|| apply_running(&app))
+}
+
+pub(crate) fn delete_pool_for_state(
+    state: &AppState,
+    id: String,
+    rebuild: RequestRebuild<'_>,
+) -> Result<(), String> {
     state
         .with_store_mut(|store| store.delete_pool(&id))
         .map_err(|e| e.to_string())?;
-    apply_running(&app);
+    rebuild();
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn list_chains(state: State<'_, AppState>) -> Result<Vec<ProxyChain>, String> {
+    list_chains_for_state(&state)
+}
+
+pub(crate) fn list_chains_for_state(state: &AppState) -> Result<Vec<ProxyChain>, String> {
     state
         .with_store(|store| Ok(store.chains.clone()))
         .map_err(|e| e.to_string())
@@ -71,6 +106,12 @@ pub fn list_chains(state: State<'_, AppState>) -> Result<Vec<ProxyChain>, String
 pub fn list_chain_usage(
     state: State<'_, AppState>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    list_chain_usage_for_state(&state)
+}
+
+pub(crate) fn list_chain_usage_for_state(
+    state: &AppState,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     state
         .with_store(|store| Ok(store.chain_rule_usage()))
         .map_err(|e| e.to_string())
@@ -79,6 +120,14 @@ pub fn list_chain_usage(
 #[tauri::command(async)]
 pub fn create_chain(
     state: State<'_, AppState>,
+    name: String,
+    hops: Vec<ChainHop>,
+) -> Result<ProxyChain, String> {
+    create_chain_for_state(&state, name, hops)
+}
+
+pub(crate) fn create_chain_for_state(
+    state: &AppState,
     name: String,
     hops: Vec<ChainHop>,
 ) -> Result<ProxyChain, String> {
@@ -95,19 +144,37 @@ pub fn update_chain(
     name: String,
     hops: Vec<ChainHop>,
 ) -> Result<ProxyChain, String> {
+    update_chain_for_state(&state, id, name, hops, &|| apply_running(&app))
+}
+
+pub(crate) fn update_chain_for_state(
+    state: &AppState,
+    id: String,
+    name: String,
+    hops: Vec<ChainHop>,
+    rebuild: RequestRebuild<'_>,
+) -> Result<ProxyChain, String> {
     let chain = state
         .with_store_mut(|store| store.update_chain(&id, &name, hops))
         .map_err(|e| e.to_string())?;
-    apply_running(&app);
+    rebuild();
     Ok(chain)
 }
 
 #[tauri::command(async)]
 pub fn delete_chain(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_chain_for_state(&state, id, &|| apply_running(&app))
+}
+
+pub(crate) fn delete_chain_for_state(
+    state: &AppState,
+    id: String,
+    rebuild: RequestRebuild<'_>,
+) -> Result<(), String> {
     state
         .with_store_mut(|store| store.delete_chain(&id))
         .map_err(|e| e.to_string())?;
-    apply_running(&app);
+    rebuild();
     Ok(())
 }
 
@@ -121,6 +188,13 @@ pub fn delete_chain(app: AppHandle, state: State<'_, AppState>, id: String) -> R
 #[tauri::command]
 pub async fn diagnose_chain(
     state: State<'_, AppState>,
+    chain_id: String,
+) -> Result<crate::services::chain_diag::ChainDiagnosis, String> {
+    diagnose_chain_for_state(&state, chain_id).await
+}
+
+pub(crate) async fn diagnose_chain_for_state(
+    state: &AppState,
     chain_id: String,
 ) -> Result<crate::services::chain_diag::ChainDiagnosis, String> {
     let (chain, pools, nodes, core_kind, probe_url, locale) = state

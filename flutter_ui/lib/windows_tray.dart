@@ -20,6 +20,8 @@ final class WindowsTray with WindowListener, TrayListener {
 
   Future<void>? _initializing;
   Future<void> _windowChange = Future.value();
+  Future<void> _iconChange = Future.value();
+  String? _appliedIcon;
   bool _hasIcon = false;
   bool _ready = false;
   bool _menuOpen = false;
@@ -29,6 +31,8 @@ final class WindowsTray with WindowListener, TrayListener {
   void start() {
     windowManager.addListener(this);
     trayManager.addListener(this);
+    _preview.addListener(_updateIcon);
+    _preview.status.addListener(_updateIcon);
     _initializing = _initialize();
   }
 
@@ -41,10 +45,32 @@ final class WindowsTray with WindowListener, TrayListener {
       _hasIcon = true;
       await trayManager.setToolTip('$_title · Ctrl+Q 退出');
       _ready = !_disposed;
+      _updateIcon();
     } on Object {
       await _removeIcon();
       if (!_disposed) _notice('托盘初始化失败。关闭按钮会最小化窗口，Ctrl+Q 可退出。');
     }
+  }
+
+  void _updateIcon() {
+    if (!_ready || _disposed) return;
+    final style = _preview.settings['tray_icon'];
+    const styles = {'badge', 'mark', 'ghost', 'ghost2', 'buddy', 'danger',
+      'danger2', 'faceid', 'saturn', 'saturn_classic'};
+    final stem = style is String && styles.contains(style)
+        ? style.replaceAll('_', '-') : 'badge';
+    final state = _preview.status.value?.running == true ? 'on' : 'off';
+    final icon = 'lib/assets/settings_tray/$stem-$state.ico';
+    if (_appliedIcon == icon) return;
+    _appliedIcon = icon;
+    _iconChange = _iconChange.then((_) async {
+      if (!_ready || _disposed || _appliedIcon != icon) return;
+      try {
+        await trayManager.setIcon(icon);
+      } on Object {
+        // Keep the installed icon when its replacement could not be loaded.
+      }
+    });
   }
 
   @override
@@ -53,6 +79,10 @@ final class WindowsTray with WindowListener, TrayListener {
   Future<void> requestWindowClose() async {
     await _initializing;
     if (_disposed || _exitRequested) return;
+    if (_preview.settings['close_to_tray'] == false) {
+      await exit();
+      return;
+    }
     if (_ready) {
       await _setWindowVisible(false);
       return;
@@ -62,6 +92,11 @@ final class WindowsTray with WindowListener, TrayListener {
     } on Exception {
       _notice('无法最小化窗口，可使用 Ctrl+Q 退出。');
     }
+  }
+
+  Future<void> hideAtStartup() async {
+    await _initializing;
+    if (_ready && !_disposed && !_exitRequested) await _setWindowVisible(false);
   }
 
   @override
@@ -142,6 +177,7 @@ final class WindowsTray with WindowListener, TrayListener {
       return false;
     }
     await _initializing;
+    await _iconChange;
     await _removeIcon();
     return true;
   }
@@ -174,6 +210,11 @@ final class WindowsTray with WindowListener, TrayListener {
     _disposed = true;
     windowManager.removeListener(this);
     trayManager.removeListener(this);
-    unawaited(_initializing?.whenComplete(_removeIcon));
+    _preview.removeListener(_updateIcon);
+    _preview.status.removeListener(_updateIcon);
+    unawaited(_initializing?.whenComplete(() async {
+      await _iconChange;
+      await _removeIcon();
+    }));
   }
 }

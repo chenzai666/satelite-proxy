@@ -1,9 +1,13 @@
 //! Download remote rule sets in the app, so sing-box only loads local files.
 
-use crate::domain::RuleSet;
+use crate::commands::RequestRuleRebuild;
+use crate::domain::{RemoteRuleSetConfig, RuleSet};
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use serde::Serialize;
 use std::collections::HashSet;
+use std::future::Future;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -16,6 +20,9 @@ const TICK_SECS: u64 = 60;
 const AUTO_UPDATE_CONCURRENCY: usize = 3;
 
 static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+type RefreshResult = Result<(RuleSet, Vec<PathBuf>), String>;
+type ReportStatus<'a> = &'a (dyn Fn(&str, &str, Option<String>) + Sync);
 
 struct ActiveDownload {
     id: String,
@@ -91,65 +98,86 @@ fn emit(app: &AppHandle, id: &str, status: &str, error: Option<String>) {
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        match cleanup_orphaned_cache(&app).await {
-            Ok(removed) if removed > 0 => crate::app_log::info(
-                "remote_rules",
-                format!("removed {removed} orphaned cache file(s)"),
-            ),
-            Err(error) => crate::app_log::warn(
-                "remote_rules",
-                format!("orphaned cache cleanup failed: {error}"),
-            ),
-            _ => {}
-        }
-        loop {
-            let due = due_ids(&app);
-            let mut changed = false;
-            let mut cleanup_after_apply = Vec::new();
-            let mut pending = due.into_iter();
-            let mut downloads = tokio::task::JoinSet::new();
-            for _ in 0..AUTO_UPDATE_CONCURRENCY {
-                if let Some(id) = pending.next() {
-                    spawn_auto_download(&mut downloads, app.clone(), id);
-                }
-            }
-            while let Some(joined) = downloads.join_next().await {
-                match joined {
-                    Ok((_, Ok(downloaded))) => {
-                        changed = true;
-                        cleanup_after_apply.extend(downloaded.cleanup_after_apply);
-                    }
-                    Ok((id, Err(error))) => crate::app_log::warn(
-                        "remote_rules",
-                        format!("refresh {id} failed: {error}"),
-                    ),
-                    Err(error) => crate::app_log::warn(
-                        "remote_rules",
-                        format!("refresh task failed: {error}"),
-                    ),
-                }
-                if let Some(id) = pending.next() {
-                    spawn_auto_download(&mut downloads, app.clone(), id);
-                }
-            }
-            // Apply the entire due set with one restart instead of restarting
-            // once after every sequential download.
-            if changed {
-                crate::rule_apply::request_restart(app.clone(), cleanup_after_apply);
-            }
-            tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
-        }
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        run_auto_updates(
+            &state,
+            |id| {
+                let app = app.clone();
+                async move { refresh_with_status(&app, id).await }
+            },
+            &|paths| crate::rule_apply::request_restart(app.clone(), paths),
+        )
+        .await;
     });
 }
 
-async fn cleanup_orphaned_cache(app: &AppHandle) -> Result<usize, String> {
-    let cache_dir = crate::portable::resolve_app_data_dir(app)
-        .map_err(|error| error.to_string())?
-        .join("remote-rule-sets");
-    let referenced = app
-        .try_state::<AppState>()
-        .ok_or_else(|| "app state unavailable".to_string())?
+/// Run on the host's Tokio runtime. The host supplies a refresh future that
+/// owns its state handle and queues a single rebuild for each successful batch.
+pub(crate) async fn run_auto_updates<F, Fut>(
+    state: &AppState,
+    refresh: F,
+    rebuild: RequestRuleRebuild<'_>,
+) where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = RefreshResult> + Send + 'static,
+{
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    match cleanup_orphaned_cache(state).await {
+        Ok(removed) if removed > 0 => crate::app_log::info(
+            "remote_rules",
+            format!("removed {removed} orphaned cache file(s)"),
+        ),
+        Err(error) => crate::app_log::warn(
+            "remote_rules",
+            format!("orphaned cache cleanup failed: {error}"),
+        ),
+        _ => {}
+    }
+    loop {
+        let mut changed = false;
+        let mut cleanup_after_apply = Vec::new();
+        let mut pending = due_ids(state).into_iter();
+        let mut downloads = tokio::task::JoinSet::new();
+        for id in pending.by_ref().take(AUTO_UPDATE_CONCURRENCY) {
+            spawn_auto_download(&mut downloads, refresh(id.clone()), id);
+        }
+        while let Some(joined) = downloads.join_next().await {
+            match joined {
+                Ok((_, Ok((_, old_paths)))) => {
+                    changed = true;
+                    cleanup_after_apply.extend(old_paths);
+                }
+                Ok((id, Err(error))) => {
+                    crate::app_log::warn("remote_rules", format!("refresh {id} failed: {error}"))
+                }
+                Err(error) => {
+                    crate::app_log::warn("remote_rules", format!("refresh task failed: {error}"))
+                }
+            }
+            if let Some(id) = pending.next() {
+                spawn_auto_download(&mut downloads, refresh(id.clone()), id);
+            }
+        }
+        if changed {
+            rebuild(cleanup_after_apply);
+        }
+        tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
+    }
+}
+
+async fn cleanup_orphaned_cache(state: &AppState) -> Result<usize, String> {
+    // Snapshot cache paths only while no download is writing a candidate.
+    let active = ACTIVE
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map_err(|_| "remote rule download lock poisoned")?;
+    if !active.is_empty() || crate::rule_apply::is_pending(state) {
+        return Ok(0);
+    }
+    let cache_dir = state.app_data_dir.join("remote-rule-sets");
+    let referenced = state
         .with_store(|store| {
             Ok(store
                 .rule_sets
@@ -160,9 +188,7 @@ async fn cleanup_orphaned_cache(app: &AppHandle) -> Result<usize, String> {
         })
         .map_err(|error| error.to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || cleanup_cache_dir(&cache_dir, &referenced))
-        .await
-        .map_err(|error| error.to_string())?
+    cleanup_cache_dir(&cache_dir, &referenced)
 }
 
 fn cleanup_cache_dir(cache_dir: &Path, referenced: &HashSet<PathBuf>) -> Result<usize, String> {
@@ -195,21 +221,17 @@ fn cleanup_cache_dir(cache_dir: &Path, referenced: &HashSet<PathBuf>) -> Result<
     Ok(removed)
 }
 
-fn spawn_auto_download(
-    downloads: &mut tokio::task::JoinSet<(String, Result<DownloadedRule, String>)>,
-    app: AppHandle,
+fn spawn_auto_download<Fut>(
+    downloads: &mut tokio::task::JoinSet<(String, RefreshResult)>,
+    refresh: Fut,
     id: String,
-) {
-    downloads.spawn(async move {
-        let result = refresh_download(app, id.clone()).await;
-        (id, result)
-    });
+) where
+    Fut: Future<Output = RefreshResult> + Send + 'static,
+{
+    downloads.spawn(async move { (id, refresh.await) });
 }
 
-fn due_ids(app: &AppHandle) -> Vec<String> {
-    let Some(state) = app.try_state::<AppState>() else {
-        return Vec::new();
-    };
+fn due_ids(state: &AppState) -> Vec<String> {
     let now = now_secs();
     state
         .with_store(|store| {
@@ -233,26 +255,29 @@ fn due_ids(app: &AppHandle) -> Vec<String> {
 }
 
 pub async fn refresh(app: AppHandle, id: String) -> Result<RuleSet, String> {
-    let downloaded = refresh_download(app.clone(), id).await?;
-    crate::rule_apply::request_restart(app, downloaded.cleanup_after_apply);
-    Ok(downloaded.set)
+    let (set, old_paths) = refresh_with_status(&app, id).await?;
+    crate::rule_apply::request_restart(app, old_paths);
+    Ok(set)
 }
 
-struct DownloadedRule {
-    set: RuleSet,
-    cleanup_after_apply: Vec<std::path::PathBuf>,
+pub(crate) async fn refresh_for_state(state: &AppState, id: String) -> RefreshResult {
+    refresh_download(state, &id, &|_, _, _| {}).await
 }
 
-async fn refresh_download(app: AppHandle, id: String) -> Result<DownloadedRule, String> {
-    let _active = ActiveDownload::acquire(&id)?;
-    refresh_inner(&app, &id).await
+async fn refresh_with_status(app: &AppHandle, id: String) -> RefreshResult {
+    let state = app.try_state::<AppState>().ok_or("app state unavailable")?;
+    refresh_download(&state, &id, &|id, status, error| {
+        emit(app, id, status, error)
+    })
+    .await
 }
 
-async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, String> {
-    let state = app
-        .try_state::<AppState>()
-        .ok_or_else(|| "app state unavailable".to_string())?;
-    let attempt = now_secs();
+async fn refresh_download(state: &AppState, id: &str, report: ReportStatus<'_>) -> RefreshResult {
+    let _active = ActiveDownload::acquire(id)?;
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let attempt = started.as_secs() as i64;
     let use_proxy = state.is_core_running();
     let (url, mixed_port) = state
         .with_store_mut(|store| {
@@ -272,7 +297,8 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
             Ok((remote.url.clone(), mixed_port))
         })
         .map_err(|error| error.to_string())?;
-    emit(app, id, "downloading", None);
+    report(id, "downloading", None);
+    let fail = |error| fail_download(state, report, id, &url, attempt, error);
 
     let bytes = match download(&url, use_proxy.then_some(mixed_port)).await {
         Ok(bytes) => Ok(bytes),
@@ -284,7 +310,7 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
 
     let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(error) => return fail(app, id, error),
+        Err(error) => return fail(error),
     };
     let (bytes, format, source_scan, binary_scan) = match validate_source(&bytes) {
         Ok(scan) => (bytes, RuleSetFileFormat::Source, Some(scan), None),
@@ -294,7 +320,7 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
             // rule-sets, which `sing-box rule-set decompile` refuses.
             match crate::srs::parse(&bytes) {
                 Ok(parsed) => (bytes, RuleSetFileFormat::Binary, None, Some(parsed)),
-                Err(error) => return fail(app, id, format!("SRS 校验失败: {error}")),
+                Err(error) => return fail(format!("SRS 校验失败: {error}")),
             }
         }
         Err(source_error) => match convert_clash_list_to_source(&bytes) {
@@ -307,19 +333,14 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
                 (converted, RuleSetFileFormat::Source, Some(scan), None)
             }
             Err(clash_error) => {
-                return fail(
-                    app,
-                    id,
-                    format!("{source_error}; Clash 规则列表转换失败: {clash_error}"),
-                )
+                return fail(format!(
+                    "{source_error}; Clash 规则列表转换失败: {clash_error}"
+                ))
             }
         },
     };
 
-    let cache_dir = match crate::portable::resolve_app_data_dir(&app) {
-        Ok(path) => path.join("remote-rule-sets"),
-        Err(error) => return fail(app, id, error.to_string()),
-    };
+    let cache_dir = state.app_data_dir.join("remote-rule-sets");
     let safe_id: String = id
         .chars()
         .map(|ch| {
@@ -330,18 +351,29 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
             }
         })
         .collect();
-    let path = cache_dir.join(format!("{safe_id}-{attempt}.{}", format.extension()));
+    let path = cache_dir.join(format!(
+        "{safe_id}-{}-{}.{}",
+        started.as_nanos(),
+        std::process::id(),
+        format.extension()
+    ));
     let write_path = path.clone();
     let write_dir = cache_dir.clone();
-    let write_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let write_result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&write_dir).map_err(|error| error.to_string())?;
-        std::fs::write(&write_path, bytes).map_err(|error| error.to_string())
+        let mut file = std::fs::File::create_new(&write_path).map_err(|error| error.to_string())?;
+        if let Err(error) = file.write_all(&bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&write_path);
+            return Err(error.to_string());
+        }
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())
     .and_then(|result| result);
     if let Err(error) = write_result {
-        return fail(app, id, error);
+        return fail(error);
     }
 
     let (rule_count, contains_ip) = match source_scan {
@@ -353,10 +385,9 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
                 // structural scan above already validated the file.
                 (parsed.display_count, false)
             } else {
-                let resource_dir = app.path().resource_dir().ok();
                 let (core, _) = crate::core::resolve_core_bin(
                     &state.app_data_dir,
-                    resource_dir.as_deref(),
+                    state.resource_dir.as_deref(),
                     crate::core::CoreKind::SingBox,
                 );
                 match core {
@@ -364,7 +395,7 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
                     // an against-the-core check and an exact JSON count.
                     Some(core) => {
                         let input = path.clone();
-                        let result = tauri::async_runtime::spawn_blocking(move || {
+                        let result = tokio::task::spawn_blocking(move || {
                             let source = decompile_srs(&core, &input)?;
                             validate_source(&source)
                         })
@@ -375,7 +406,7 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
                             Ok(scan) => scan,
                             Err(error) => {
                                 let _ = std::fs::remove_file(&path);
-                                return fail(app, id, error);
+                                return fail(error);
                             }
                         }
                     }
@@ -402,8 +433,9 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
                 .remote
                 .as_mut()
                 .ok_or_else(|| crate::error::AppError::Config("该规则集不是远程规则集".into()))?;
+            verify_attempt(remote, &url, attempt)?;
             remote.format = format.as_str().to_string();
-            let old_path = remote.local_path.replace(path_text);
+            let old_path = remote.local_path.replace(path_text.clone());
             remote.download_status = "ready".into();
             remote.download_error = None;
             remote.last_update = Some(attempt);
@@ -414,24 +446,23 @@ async fn refresh_inner(app: &AppHandle, id: &str) -> Result<DownloadedRule, Stri
         .map_err(|error| error.to_string());
     let (set, old_path) = match updated {
         Ok(updated) => updated,
-        Err(error) => return fail(app, id, error),
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            return fail(error);
+        }
     };
 
     // The cache is ready even if applying it to a currently running core later
     // fails. Tell the UI to stop spinning and surface restart failure separately.
-    emit(app, id, "ready", None);
+    report(id, "ready", None);
 
-    let mut cleanup_after_apply = Vec::new();
-    if let Some(old_path) = old_path.filter(|old| old != &path.to_string_lossy()) {
-        let old = std::path::PathBuf::from(old_path);
-        if old.parent() == Some(cache_dir.as_path()) {
-            cleanup_after_apply.push(old);
-        }
-    }
-    Ok(DownloadedRule {
-        set,
-        cleanup_after_apply,
-    })
+    let cleanup_after_apply = old_path
+        .filter(|old| old != &path_text)
+        .map(PathBuf::from)
+        .filter(|old| old.parent() == Some(cache_dir.as_path()))
+        .into_iter()
+        .collect();
+    Ok((set, cleanup_after_apply))
 }
 
 async fn download(url: &str, proxy_port: Option<u16>) -> Result<Vec<u8>, String> {
@@ -647,22 +678,39 @@ pub(crate) fn decompile_srs(core: &Path, input: &Path) -> Result<Vec<u8>, String
     bytes
 }
 
-fn fail<T>(app: &AppHandle, id: &str, error: String) -> Result<T, String> {
-    if let Some(state) = app.try_state::<AppState>() {
-        let _ = state.with_store_mut(|store| {
-            if let Some(remote) = store
-                .rule_sets
-                .iter_mut()
-                .find(|set| set.id == id)
-                .and_then(|set| set.remote.as_mut())
-            {
-                remote.download_status = "error".into();
-                remote.download_error = Some(error.clone());
-            }
-            Ok(())
-        });
+fn verify_attempt(remote: &RemoteRuleSetConfig, url: &str, attempt: i64) -> AppResult<()> {
+    if remote.url != url
+        || remote.last_attempt != Some(attempt)
+        || remote.download_status != "downloading"
+    {
+        return Err(AppError::Config(
+            "下载期间远程规则集已更改，请重新刷新".into(),
+        ));
     }
-    emit(app, id, "error", Some(error.clone()));
+    Ok(())
+}
+
+fn fail_download(
+    state: &AppState,
+    report: ReportStatus<'_>,
+    id: &str,
+    url: &str,
+    attempt: i64,
+    error: String,
+) -> RefreshResult {
+    let _ = state.with_store_mut(|store| {
+        let remote = store
+            .rule_sets
+            .iter_mut()
+            .find(|set| set.id == id)
+            .and_then(|set| set.remote.as_mut())
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        verify_attempt(remote, url, attempt)?;
+        remote.download_status = "error".into();
+        remote.download_error = Some(error.clone());
+        Ok(())
+    });
+    report(id, "error", Some(error.clone()));
     Err(error)
 }
 

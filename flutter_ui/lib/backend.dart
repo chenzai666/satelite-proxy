@@ -201,12 +201,16 @@ final class ProxyStatus {
       mixedPort = integerField(json['mixed_port']),
       currentNodeId = textField(json['current_node_id']),
       outboundMode = textField(json['outbound_mode']),
+      autoSelect = textField(json['auto_select']),
       captureMode = CaptureMode.fromJson(json['capture_mode']),
       coreStartedAt = integerField(json['core_started_at']),
       runtimeProfileId = textField(json['runtime_profile_id']),
       customInboundPort = integerField(json['custom_inbound_port']),
       serviceRouteEpoch = integerField(json['service_route_epoch']),
       memoryBytes = integerField(json['core_memory_bytes']),
+      sidecarRunning = json['sidecar_running'] == true,
+      trafficBreakdown = json['traffic_breakdown'] is Map<String, Object?>
+          ? responseObject(json['traffic_breakdown']) : null,
       hasError = textField(json['error']) != null {
     if (json['running'] is! bool) throw BackendFailure.reply;
   }
@@ -222,12 +226,15 @@ final class ProxyStatus {
   final int? mixedPort;
   final String? currentNodeId;
   final String? outboundMode;
+  final String? autoSelect;
   final CaptureMode? captureMode;
   final int? coreStartedAt;
   final String? runtimeProfileId;
   final int? customInboundPort;
   final int? serviceRouteEpoch;
   final int? memoryBytes;
+  final bool sidecarRunning;
+  final Map<String, Object?>? trafficBreakdown;
   final bool hasError;
 
   bool get transitioning => coreState == 'starting' || coreState == 'stopping';

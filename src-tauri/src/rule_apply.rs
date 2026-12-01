@@ -230,10 +230,11 @@ pub(crate) fn request_preview_restart(
     state: &std::sync::Arc<AppState>,
     runtime: &tokio::runtime::Handle,
     status: &std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+    cleanup_after_apply: Vec<PathBuf>,
 ) {
     if !state
         .lock_rule_apply_queue()
-        .enqueue_restart(Vec::new(), false)
+        .enqueue_restart(cleanup_after_apply, false)
     {
         return;
     }
