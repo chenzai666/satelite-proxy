@@ -233,6 +233,13 @@ Section "Uninstall"
     Delete "${SHORTCUT}"
     IfErrors uninstall_failed
 shortcut_skipped:
+  ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SateliteFlutterPreview"
+  StrCmp $0 '"$INSTDIR\satelite_flutter.exe"' 0 launch_item_skipped
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SateliteFlutterPreview"
+    IfErrors uninstall_failed
+launch_item_skipped:
+  ClearErrors
   Delete "$INSTDIR\Uninstall.exe"
   IfErrors uninstall_failed
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

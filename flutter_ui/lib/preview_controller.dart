@@ -405,7 +405,7 @@ final class PreviewController extends ChangeNotifier {
           .contains(method);
       final coreChanged = const {'core_switch', 'core_restore', 'core_download'}.contains(method);
       final longAction = const {
-        'settings_update', 'regenerate_api_secret', 'restart_proxy', 'smart_switch_now',
+        'settings_update', 'regenerate_api_secret', 'enable_uwp_loopback', 'restart_proxy', 'smart_switch_now',
         'core_list', 'core_switch', 'core_download', 'core_restore', 'core_check_update',
         'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
         'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',

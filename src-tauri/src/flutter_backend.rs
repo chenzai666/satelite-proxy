@@ -528,6 +528,9 @@ fn handle_request(
         ),
         "dashboard_summary" => crate::flutter_dashboard::summary(state),
         "get_lan_ip" => serialize(crate::commands::get_lan_ip()),
+        "enable_uwp_loopback" => serialize(
+            crate::uwp_loopback::enable(&state.app_data_dir).map_err(|error| error.to_string())?,
+        ),
         "preview_config" => runtime.block_on(crate::flutter_dashboard::preview_config(state)),
         "restart_proxy" => serialize(
             state

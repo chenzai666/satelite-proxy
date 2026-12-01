@@ -133,6 +133,7 @@ pub fn run_flutter_preview() -> i32 {
     {
         Some("--flutter-backend") => flutter_backend::run(),
         Some("--satelite-core-helper") => core::manager::try_run_elevated_log_helper().unwrap_or(2),
+        Some("--satelite-uwp-loopback-helper") => uwp_loopback::try_run_helper().unwrap_or(2),
         _ => 2,
     }
 }
