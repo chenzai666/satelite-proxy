@@ -151,7 +151,11 @@ final class SingleInstanceBridge {
   Future<void> dispose() async {
     if (_closed) return;
     _closed = true;
-    await _server.close().catchError((Object _) {});
+    try {
+      await _server.close();
+    } on Object {
+      // Ignore socket close failures during teardown.
+    }
     try {
       if (await _recordFile.exists()) {
         final decoded = jsonDecode(await _recordFile.readAsString());

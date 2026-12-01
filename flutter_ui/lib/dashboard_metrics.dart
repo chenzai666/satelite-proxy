@@ -174,8 +174,7 @@ class _RateCard extends StatelessWidget {
           const SizedBox(height: 8),
           Wrap(
             spacing: 5,
-            crossAxisAlignment: WrapCrossAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 unitAt < 0 ? display : display.substring(0, unitAt),
