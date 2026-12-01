@@ -526,7 +526,7 @@ class _NodesPageState extends State<NodesPage> {
           onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
               ? () {
                   final visibleIds = selected.toSet();
-                  return _test(_selected.where(visibleIds.contains).toList());
+                  unawaited(_test(_selected.where(visibleIds.contains).toList()));
                 }
               : null,
           child: Text(_testing.isEmpty ? '批量测速' : '正在测速（${_testing.length}）'),
