@@ -670,28 +670,33 @@ pub fn rename_node(
 #[tauri::command(async)]
 pub fn get_node_draft(state: State<'_, AppState>, id: String) -> Result<ManualNodeDraft, String> {
     state
-        .with_store(|store| {
-            let node = store
-                .find_node(&id)
-                .ok_or_else(|| AppError::NotFound(id.clone()))?;
-            if node.protocol == crate::domain::Protocol::Unknown {
-                return Err(AppError::Config(
-                    "原文透传节点暂不支持表单编辑，请编辑原始配置".into(),
-                ));
-            }
-            let mut draft = node_to_draft(node);
-            draft.preferred_core = Some(
-                store
-                    .settings
-                    .node_core_overrides
-                    .get(&id)
-                    .filter(|core| matches!(core.as_str(), "singbox" | "xray" | "mihomo"))
-                    .cloned()
-                    .unwrap_or_else(|| "auto".to_string()),
-            );
-            Ok(draft)
-        })
+        .with_store(|store| stored_node_draft(store, &id))
         .map_err(|e| e.to_string())
+}
+
+pub(crate) fn stored_node_draft(
+    store: &crate::storage::AppStore,
+    id: &str,
+) -> crate::error::AppResult<ManualNodeDraft> {
+    let node = store
+        .find_node(id)
+        .ok_or_else(|| AppError::NotFound(id.to_owned()))?;
+    if node.protocol == crate::domain::Protocol::Unknown {
+        return Err(AppError::Config(
+            "原文透传节点暂不支持表单编辑，请编辑原始配置".into(),
+        ));
+    }
+    let mut draft = node_to_draft(node);
+    draft.preferred_core = Some(
+        store
+            .settings
+            .node_core_overrides
+            .get(id)
+            .filter(|core| matches!(core.as_str(), "singbox" | "xray" | "mihomo"))
+            .cloned()
+            .unwrap_or_else(|| "auto".to_string()),
+    );
+    Ok(draft)
 }
 
 /// Return a portable node share URI for local copy / QR rendering. The URI is
@@ -724,17 +729,7 @@ pub fn update_node(
     draft: ManualNodeDraft,
 ) -> Result<ProxyNode, String> {
     let (node, enabled, changed) = state
-        .with_store_mut(|store| {
-            let enabled = store.nodes.iter().any(|entry| {
-                entry.node.id == id
-                    && store
-                        .subscriptions
-                        .iter()
-                        .any(|sub| sub.id == entry.subscription_id && sub.enabled)
-            });
-            let (node, changed) = update_node_with_preference(store, &id, &draft)?;
-            Ok((node, enabled, changed))
-        })
+        .with_store_mut(|store| update_stored_node(store, &id, &draft))
         .map_err(|e| e.to_string())?;
     if changed && enabled && state.is_core_running() {
         crate::app_log::info(
@@ -744,6 +739,22 @@ pub fn update_node(
         crate::rule_apply::request_restart(app, Vec::new());
     }
     Ok(node)
+}
+
+pub(crate) fn update_stored_node(
+    store: &mut crate::storage::AppStore,
+    id: &str,
+    draft: &ManualNodeDraft,
+) -> crate::error::AppResult<(ProxyNode, bool, bool)> {
+    let enabled = store.nodes.iter().any(|entry| {
+        entry.node.id == id
+            && store
+                .subscriptions
+                .iter()
+                .any(|sub| sub.id == entry.subscription_id && sub.enabled)
+    });
+    let (node, changed) = update_node_with_preference(store, id, draft)?;
+    Ok((node, enabled, changed))
 }
 
 fn update_node_with_preference(
@@ -988,6 +999,16 @@ pub fn list_nodes_page(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<NodePage, String> {
+    list_nodes_page_for_state(&state, query, sort_mode, offset, limit)
+}
+
+pub(crate) fn list_nodes_page_for_state(
+    state: &AppState,
+    query: Option<String>,
+    sort_mode: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<NodePage, String> {
     state
         .with_store(|store| {
             let names: HashMap<&str, &str> = store
@@ -1048,6 +1069,14 @@ pub fn list_nodes_page(
 #[tauri::command(async)]
 pub fn list_node_ids(
     state: State<'_, AppState>,
+    query: Option<String>,
+    sort_mode: Option<String>,
+) -> Result<Vec<String>, String> {
+    list_node_ids_for_state(&state, query, sort_mode)
+}
+
+pub(crate) fn list_node_ids_for_state(
+    state: &AppState,
     query: Option<String>,
     sort_mode: Option<String>,
 ) -> Result<Vec<String>, String> {

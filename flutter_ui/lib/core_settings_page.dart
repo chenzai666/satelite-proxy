@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '_settings_page_support.dart';
-import 'backend.dart' show responseObject;
+import 'backend.dart' show displayWindowsPath, responseObject;
 
 class CoreSettingsPage extends StatefulWidget {
   const CoreSettingsPage({
@@ -282,7 +282,8 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
     final installed = core?['installed'] == true;
     final version = core?['version'] ?? (installed ? '版本未知' : '未安装');
     final monitored = available && !busy;
-    final path = core?['path'] as String?;
+    final rawPath = core?['path'] as String?;
+    final path = rawPath == null ? null : displayWindowsPath(rawPath);
     final source = switch (core?['source']) {
       'bundled' => '内置',
       'downloaded' => '已下载',

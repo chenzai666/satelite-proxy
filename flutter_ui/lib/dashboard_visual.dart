@@ -4,7 +4,101 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
+import 'ui_motion.dart';
+
 enum DashboardVisualStyle { particle, classic, smiley }
+
+/// The slow decorative layer sits behind the status-card controls.
+class DashboardCardAmbient extends StatefulWidget {
+  const DashboardCardAmbient({super.key, required this.tone, required this.running});
+
+  final Color tone;
+  final bool running;
+
+  @override
+  State<DashboardCardAmbient> createState() => _DashboardCardAmbientState();
+}
+
+class _DashboardCardAmbientState extends State<DashboardCardAmbient>
+    with SingleTickerProviderStateMixin {
+  late final _phase = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 24),
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  bool _allowsLoop = false;
+
+  void _syncLoop() {
+    if (widget.running && _allowsLoop) {
+      if (!_phase.isAnimating) _phase.repeat();
+    } else if (_phase.isAnimating) {
+      _phase.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _allowsLoop = PreviewMotion.loops(context);
+    _syncLoop();
+  }
+
+  @override
+  void didUpdateWidget(covariant DashboardCardAmbient oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.running != widget.running) _syncLoop();
+  }
+
+  @override
+  void dispose() {
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      painter: _DashboardAmbientPainter(
+        widget.tone,
+        widget.running && !PreviewMotion.reduced(context)
+            ? _phase : const AlwaysStoppedAnimation(0.0),
+      ),
+    ),
+  );
+}
+
+class _DashboardAmbientPainter extends CustomPainter {
+  _DashboardAmbientPainter(this.tone, this.phase) : super(repaint: phase);
+
+  final Color tone;
+  final Animation<double> phase;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final wave = 1 - (2 * phase.value - 1).abs();
+    const bounds = Rect.fromLTWH(-110, -110, 220, 220);
+    canvas.save();
+    canvas.translate(size.width - 90, 98);
+    canvas.rotate(math.pi * wave);
+    final scale = 0.95 + 0.08 * wave;
+    canvas.scale(scale);
+    canvas.drawRRect(
+      RRect.fromRectAndCorners(
+        bounds,
+        topLeft: const Radius.elliptical(84, 99),
+        topRight: const Radius.elliptical(136, 84),
+        bottomRight: const Radius.elliptical(125, 136),
+        bottomLeft: const Radius.elliptical(95, 121),
+      ),
+      Paint()..color = tone.withValues(alpha: 0.05),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashboardAmbientPainter oldDelegate) =>
+      tone != oldDelegate.tone || phase != oldDelegate.phase;
+}
 
 /// Paints the complete hero, including its center mark, in a square viewport.
 /// A repeating 0–1 [progress] drives the animation while running or switching.

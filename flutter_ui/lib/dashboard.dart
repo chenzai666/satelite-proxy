@@ -12,6 +12,7 @@ import 'dashboard_visual.dart';
 import 'exit_info_panel.dart';
 import 'preview_controller.dart';
 import 'service_status_card.dart';
+import 'ui_motion.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({
@@ -197,7 +198,7 @@ class _DashboardPageState extends State<DashboardPage> {
       if (!_sameBackend(controller, generation)) return;
       unawaited(showDialog<void>(
         context: context,
-        animationStyle: MediaQuery.disableAnimationsOf(context) ? AnimationStyle.noAnimation : null,
+        animationStyle: PreviewMotion.dialogStyle(context),
         builder: (context) => DashboardConfigPreview(
           core: dashboardCoreName(controller.status.value?.coreType),
           preview: preview,
@@ -393,8 +394,7 @@ class _ConnectionCard extends StatelessWidget {
       _ when controller.connectionError != null => ('后端未连接', colors.error, Icons.error_outline_rounded),
       _ => ('正在连接后端', colors.onSurfaceVariant, Icons.more_horiz_rounded),
     };
-    final motion = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero : const Duration(milliseconds: 240);
+    final motion = PreviewMotion.duration(context, PreviewMotion.surface);
     final node = controller.currentNode;
     final uptime = dashboardUptime(status);
     final custom = status?.runtimeProfileId != null;
@@ -408,11 +408,95 @@ class _ConnectionCard extends StatelessWidget {
           ? controller.toggleProxy : null,
     );
 
+    final content = LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(1);
+      final inlineExit = constraints.maxWidth >= 345 * scale;
+      final inlinePower = constraints.maxWidth >= 220 * scale;
+      final exit = _ExitSummary(controller: controller);
+      final badge = _StateBadge(label: label, color: tone, icon: symbol);
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (inlinePower)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      badge,
+                      if (inlineExit) ...[const SizedBox(height: 15), exit],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 18),
+                power,
+              ],
+            )
+          else ...[
+            badge,
+            Align(alignment: AlignmentDirectional.centerEnd, child: power),
+          ],
+          if (!inlineExit) ...[const SizedBox(height: 12), exit],
+          const SizedBox(height: 14),
+          Divider(color: colors.outline, height: 1),
+          const SizedBox(height: 13),
+          Text(custom ? '正在使用自定义配置' : '当前节点', style: _detail(context)),
+          const SizedBox(height: 4),
+          SelectableText(
+            custom ? profileName ?? '自定义配置'
+                : node?.name ?? (status?.currentNodeId == null ? '未选择节点' : '正在读取节点'),
+            style: const TextStyle(fontSize: 18, height: 1.3, fontWeight: FontWeight.w700),
+          ),
+          Wrap(
+            spacing: 12,
+            runSpacing: 3,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (!custom && node?.protocol != null)
+                Text(node!.protocol!.toUpperCase(), style: _detail(context)),
+              if (!custom && node?.latency != null)
+                Text('${node!.latency} ms', style: _detail(context)),
+              if (!custom && node?.subscription != null)
+                Text(node!.subscription!, style: _detail(context)),
+              if (uptime != '—') Text('运行 $uptime', style: _detail(context)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              TextButton.icon(
+                onPressed: openNodes,
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: const Text('切换节点'),
+              ),
+              PopupMenuButton<String>(
+                tooltip: '代理快捷操作',
+                popUpAnimationStyle: PreviewMotion.popupStyle(context),
+                onSelected: (id) => actions[id]?.onSelect?.call(),
+                itemBuilder: (context) => [
+                  for (final entry in actions.entries)
+                    PopupMenuItem(
+                      value: entry.key,
+                      enabled: entry.value.onSelect != null,
+                      child: Text(entry.value.label),
+                    ),
+                ],
+              ),
+              if (action == 'preview') const Spinner(label: '正在读取配置'),
+            ],
+          ),
+        ],
+      );
+    });
     return ClipRRect(
       borderRadius: BorderRadius.circular(22),
       child: AnimatedContainer(
         duration: motion,
-        padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(22),
           border: Border.all(color: Color.lerp(colors.outline, tone, running ? 0.21 : 0.1)!),
@@ -426,90 +510,19 @@ class _ConnectionCard extends StatelessWidget {
             ],
           ),
         ),
-        child: LayoutBuilder(builder: (context, constraints) {
-          final scale = MediaQuery.textScalerOf(context).scale(1);
-          final inlineExit = constraints.maxWidth >= 345 * scale;
-          final inlinePower = constraints.maxWidth >= 220 * scale;
-          final exit = _ExitSummary(controller: controller);
-          final badge = _StateBadge(label: label, color: tone, icon: symbol);
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (inlinePower)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          badge,
-                          if (inlineExit) ...[const SizedBox(height: 15), exit],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    power,
-                  ],
-                )
-              else ...[
-                badge,
-                Align(alignment: AlignmentDirectional.centerEnd, child: power),
-              ],
-              if (!inlineExit) ...[const SizedBox(height: 12), exit],
-              const SizedBox(height: 14),
-              Divider(color: colors.outline, height: 1),
-              const SizedBox(height: 13),
-              Text(custom ? '正在使用自定义配置' : '当前节点', style: _detail(context)),
-              const SizedBox(height: 4),
-              SelectableText(
-                custom ? profileName ?? '自定义配置'
-                    : node?.name ?? (status?.currentNodeId == null ? '未选择节点' : '正在读取节点'),
-                style: const TextStyle(fontSize: 18, height: 1.3, fontWeight: FontWeight.w700),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DashboardCardAmbient(tone: colors.surfaceTint, running: running),
               ),
-              Wrap(
-                spacing: 12,
-                runSpacing: 3,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (!custom && node?.protocol != null)
-                    Text(node!.protocol!.toUpperCase(), style: _detail(context)),
-                  if (!custom && node?.latency != null)
-                    Text('${node!.latency} ms', style: _detail(context)),
-                  if (!custom && node?.subscription != null)
-                    Text(node!.subscription!, style: _detail(context)),
-                  if (uptime != '—') Text('运行 $uptime', style: _detail(context)),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  TextButton.icon(
-                    onPressed: openNodes,
-                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                    label: const Text('切换节点'),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: '代理快捷操作',
-                    onSelected: (id) => actions[id]?.onSelect?.call(),
-                    itemBuilder: (context) => [
-                      for (final entry in actions.entries)
-                        PopupMenuItem(
-                          value: entry.key,
-                          enabled: entry.value.onSelect != null,
-                          child: Text(entry.value.label),
-                        ),
-                    ],
-                  ),
-                  if (action == 'preview') const Spinner(label: '正在读取配置'),
-                ],
-              ),
-            ],
-          );
-        }),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+              child: content,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -622,12 +635,13 @@ class _PowerControl extends StatefulWidget {
 
 class _PowerControlState extends State<_PowerControl> with SingleTickerProviderStateMixin {
   late final _rotation = AnimationController(
-    vsync: this, duration: const Duration(seconds: 9),
+    vsync: this,
+    duration: const Duration(seconds: 9),
+    animationBehavior: AnimationBehavior.preserve,
   );
 
   void _syncMotion() {
-    final animate = (widget.running || widget.busy) && !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.of(context);
+    final animate = PreviewMotion.loops(context) && (widget.running || widget.busy);
     if (animate && !_rotation.isAnimating) {
       _rotation.repeat();
     } else if (!animate && _rotation.isAnimating) {
@@ -673,7 +687,7 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
                 child: CustomPaint(
                   size: const Size.square(110),
                   painter: DashboardVisualPainter(
-                    MediaQuery.disableAnimationsOf(context)
+                    PreviewMotion.reduced(context)
                         ? const AlwaysStoppedAnimation(0.0) : _rotation,
                     widget.tone,
                     widget.style,
@@ -710,7 +724,7 @@ class _QuickControls extends StatelessWidget {
   final DashboardAutoSelect? autoSelect;
   final bool canAct;
   final String? action;
-  final ValueChanged<DashboardAutoSelect> onAutoSelect;
+  final Future<void> Function(DashboardAutoSelect) onAutoSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -725,7 +739,9 @@ class _QuickControls extends StatelessWidget {
         current: status?.outboundMode,
         label: (mode) => mode.label,
         busy: operation == 'set_outbound_mode' ? '正在应用路由' : null,
-        onSelect: canAct && !custom ? controller.setOutboundMode : null,
+        onSelect: canAct && !custom ? (mode) async {
+          await controller.setOutboundMode(mode);
+        } : null,
       ),
       _ModeControl(
         title: '自动选择',
@@ -757,7 +773,9 @@ class _QuickControls extends StatelessWidget {
           CaptureMode.system => !custom || status?.customInboundPort != null,
           CaptureMode.tun => !custom && hasNode,
         },
-        onSelect: canAct ? controller.setCaptureMode : null,
+        onSelect: canAct ? (mode) async {
+          await controller.setCaptureMode(mode);
+        } : null,
       ),
     ];
     return DashboardPanel(
@@ -812,7 +830,7 @@ class _ModeControl<T extends Enum> extends StatelessWidget {
   final List<T> options;
   final String? current;
   final String Function(T) label;
-  final ValueChanged<T>? onSelect;
+  final Future<void> Function(T)? onSelect;
   final String? busy;
   final bool Function(T)? optionEnabled;
 
@@ -832,35 +850,17 @@ class _ModeControl<T extends Enum> extends StatelessWidget {
       else
         Text(title, style: _detail(context)),
       const SizedBox(height: 4),
-      Wrap(
-        spacing: 7,
-        runSpacing: 4,
-        children: [
-          for (final option in options)
-            MergeSemantics(
-              child: Semantics(
-                identifier: '$id-${option.name}',
-                child: ChoiceChip(
-                  showCheckmark: false,
-                  side: BorderSide(color: current == option.name
-                      ? context.colors.primary.withValues(alpha: 0.35) : context.colors.outline),
-                  backgroundColor: context.backdrop,
-                  selectedColor: Color.alphaBlend(
-                    context.colors.primary.withValues(alpha: 0.17), context.colors.surface,
-                  ),
-                  labelStyle: TextStyle(
-                    color: current == option.name ? context.colors.primary : context.colors.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  label: Text(label(option), semanticsLabel: '$title ${label(option)}'),
-                  selected: current == option.name,
-                  onSelected: onSelect == null || optionEnabled?.call(option) == false ? null : (selected) {
-                    if (selected) onSelect!(option);
-                  },
-                ),
-              ),
-            ),
-        ],
+      ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 300 * MediaQuery.textScalerOf(context).scale(1)),
+        child: PreviewGlassSegments<T>(
+          options: options,
+          selection: options.where((option) => option.name == current).firstOrNull,
+          label: label,
+          semanticId: (option) => '$id-${option.name}',
+          groupLabel: title,
+          onSelected: onSelect,
+          enabled: optionEnabled,
+        ),
       ),
     ],
   );

@@ -116,6 +116,7 @@ fn serve() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let resources = exe.parent().ok_or("无法找到预览版资源目录")?;
     let data = preview_data_dir(resources)?;
+    let _migration_lock = crate::flutter_migration::lock_destination(&data)?;
     let _data_lock = lock_data_dir(&data)?;
     let store_path = crate::storage::default_store_path(&data);
     let new_store =
@@ -185,6 +186,11 @@ fn serve() -> Result<(), String> {
     // async diagnostics and delay probes enter its reactor.
     let stop_monitor = AtomicBool::new(false);
     let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            crate::conn_journal::collect_connection_history(&state, || {
+                stop_monitor.load(Ordering::Acquire)
+            });
+        });
         let monitor = scope.spawn(|| {
             while !stop_monitor.load(Ordering::Acquire) {
                 std::thread::park_timeout(Duration::from_secs(2));
@@ -214,6 +220,22 @@ fn serve() -> Result<(), String> {
     state.shutdown_runtime();
     crate::app_log::flush();
     result.map_err(|e| e.to_string())
+}
+
+pub(crate) fn run_migration() -> i32 {
+    let result = (|| {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let resources = exe.parent().ok_or("无法找到预览版资源目录")?;
+        let data = preview_data_dir(resources)?;
+        crate::flutter_migration::serve(&data)
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
 }
 
 fn preview_data_dir(resources: &Path) -> Result<PathBuf, String> {
@@ -475,7 +497,6 @@ fn handle_request(
     };
     match request.method.as_str() {
         "status" => {
-            sample_traffic(state);
             let before = state.preview_service_route_epoch();
             let mut result = serialize(state.proxy_status().map_err(|e| e.to_string())?)?;
             if before == state.preview_service_route_epoch() && !state.is_core_transitioning() {
@@ -515,6 +536,23 @@ fn handle_request(
             Ok(json!({"ids": ids}))
         }
         "nodes" => list_nodes(state),
+        "diagnose_network" => serialize(crate::commands::diagnose_network()),
+        "ui_visibility" => {
+            let visible = request
+                .params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .ok_or("界面可见性参数无效")?;
+            state.set_ui_visible(visible);
+            Ok(Value::Null)
+        }
+        "ui_preferences_get" => serialize(crate::flutter_ui_preferences::Preferences::read(
+            &state.app_data_dir,
+        )?),
+        "ui_preferences_update" => serialize(crate::flutter_ui_preferences::Preferences::update(
+            &state.app_data_dir,
+            &request.params,
+        )?),
         "settings_get" => serialize(crate::flutter_settings::read(state)?),
         "settings_update" => serialize(crate::flutter_settings::update(
             state,
@@ -616,15 +654,32 @@ fn handle_request(
             &request.params,
             rebuild,
         )),
-        "test_nodes" | "copy_nodes" | "delete_nodes" | "reorder_nodes" => {
-            crate::flutter_nodes::dispatch(
-                state,
-                runtime,
-                &request.method,
-                &request.params,
-                rebuild,
-            )
-        }
+        "test_nodes" | "copy_nodes" | "delete_nodes" | "reorder_nodes" | "node_editor_get"
+        | "node_editor_add" | "node_editor_update" => crate::flutter_nodes::dispatch(
+            state,
+            runtime,
+            &request.method,
+            &request.params,
+            rebuild,
+        ),
+        "list_nodes_page"
+        | "list_node_ids"
+        | "list_subscription_nodes"
+        | "list_custom_config_nodes"
+        | "test_custom_nodes_latency"
+        | "add_subscription_node"
+        | "list_mihomo_proxy_groups"
+        | "select_mihomo_proxy_group"
+        | "get_mihomo_template"
+        | "save_mihomo_template"
+        | "fetch_mihomo_template"
+        | "reorder_mihomo_groups" => crate::flutter_simple::dispatch(
+            state,
+            runtime,
+            &request.method,
+            &request.params,
+            rebuild,
+        ),
         "traffic_read" | "traffic_close_all" => {
             crate::flutter_traffic::dispatch(state, &request.method, &request.params)
         }
@@ -820,21 +875,6 @@ fn change_capture(
 
 fn serialize(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|_| "无法编码预览响应".into())
-}
-
-fn sample_traffic(state: &AppState) {
-    if !state.is_core_running() {
-        return;
-    }
-    if let Some(api) = state.try_clash_api_clone() {
-        if let Ok(snapshot) = api.list_connections() {
-            state.try_apply_connection_snapshot(&api, snapshot);
-        }
-    } else if let Some(metrics) = state.try_xray_metrics_clone() {
-        if let Some((totals, classified)) = metrics.traffic_snapshot() {
-            state.try_apply_metrics_snapshot(&metrics, totals, classified);
-        }
-    }
 }
 
 fn list_nodes(state: &AppState) -> Result<Value, String> {

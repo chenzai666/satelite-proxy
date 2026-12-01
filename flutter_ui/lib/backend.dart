@@ -29,7 +29,7 @@ final class PreviewBackend {
         );
   }
 
-  static Future<PreviewBackend> open() async {
+  static Future<PreviewBackend> open({bool migration = false}) async {
     final override = Platform.environment['SATELITE_PREVIEW_BACKEND'];
     final sibling = File(Platform.resolvedExecutable).parent.uri.resolve(
       'satelite-proxy.exe',
@@ -40,7 +40,7 @@ final class PreviewBackend {
     try {
       final process = await Process.start(
         executable,
-        const ['--flutter-backend'],
+        [migration ? '--flutter-migrate' : '--flutter-backend'],
         includeParentEnvironment: true,
       );
       return PreviewBackend._(process);
@@ -162,6 +162,17 @@ final class PreviewBackend {
 
 String? textField(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
+
+/// Show regular Explorer paths while leaving handles and IPC values unchanged.
+String displayWindowsPath(String path) {
+  const extended = '\\\\?\\';
+  if (!path.startsWith(extended)) return path;
+  final tail = path.substring(extended.length);
+  if (tail.toUpperCase().startsWith('UNC\\')) return '\\\\${tail.substring(4)}';
+  if (RegExp(r'^[A-Za-z]:\\').hasMatch(tail)) return tail;
+  // Volume GUIDs and device namespaces have no equivalent drive-letter path.
+  return path;
+}
 
 int? integerField(Object? value) => value is int && value >= 0 ? value : null;
 

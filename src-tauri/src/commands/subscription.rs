@@ -360,6 +360,16 @@ pub async fn add_subscription_node(
     uri: Option<String>,
     node: Option<ManualNodeDraft>,
 ) -> Result<ImportResult, String> {
+    add_node_subscription_for_state(&state, &|| request_rebuild(&app), name, uri, node).await
+}
+
+pub(crate) async fn add_node_subscription_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    name: Option<String>,
+    uri: Option<String>,
+    node: Option<ManualNodeDraft>,
+) -> Result<ImportResult, String> {
     let preference = node.as_ref().and_then(|draft| draft.preferred_core.clone());
     if let Some(raw) = preference.as_deref() {
         crate::domain::validate_preferred_core_value(raw).map_err(|e| e.to_string())?;
@@ -378,7 +388,7 @@ pub async fn add_subscription_node(
         }
         None => None,
     };
-    persist_import_replacing(&state, &|| request_rebuild(&app), outcome, None, preference)
+    persist_import_replacing(state, rebuild, outcome, None, preference)
 }
 
 /// Add a complete custom config ("自定义配置"). The kernel type (sing-box /
@@ -943,6 +953,13 @@ pub fn get_subscription_core_support(
 pub fn list_subscription_nodes(
     state: State<'_, AppState>,
     id: String,
+) -> Result<Vec<ProxyNode>, String> {
+    list_subscription_nodes_for_state(&state, &id)
+}
+
+pub(crate) fn list_subscription_nodes_for_state(
+    state: &AppState,
+    id: &str,
 ) -> Result<Vec<ProxyNode>, String> {
     state
         .with_store(|store| {

@@ -243,7 +243,15 @@ pub async fn test_custom_nodes_latency(
     timeout_ms: Option<u64>,
     on_result: Channel<LatencyResult>,
 ) -> Result<LatencyBatchResult, String> {
-    let nodes: Vec<_> = custom_config_nodes(&state)?
+    test_custom_nodes_for_state(&state, timeout_ms, |row| stream_result(&on_result, row)).await
+}
+
+pub(crate) async fn test_custom_nodes_for_state(
+    state: &AppState,
+    timeout_ms: Option<u64>,
+    on_result: impl Fn(&LatencyResult) + Send + Sync,
+) -> Result<LatencyBatchResult, String> {
+    let nodes: Vec<_> = custom_config_nodes(state)?
         .into_iter()
         .map(|listed| listed.node)
         .collect();
@@ -266,7 +274,7 @@ pub async fn test_custom_nodes_latency(
         Some(30),
         None,
         String::new(),
-        |r| stream_result(&on_result, r),
+        on_result,
         false,
     )
     .await

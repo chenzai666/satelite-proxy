@@ -18,6 +18,8 @@ mod flutter_core_settings;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_dashboard;
 #[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_migration;
+#[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_nodes;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_profiles;
@@ -26,7 +28,11 @@ mod flutter_rule_settings;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_settings;
 #[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_simple;
+#[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_traffic;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_ui_preferences;
 mod log_listener;
 mod log_retention;
 mod portable;
@@ -132,6 +138,7 @@ pub fn run_flutter_preview() -> i32 {
         .and_then(|arg| arg.to_str())
     {
         Some("--flutter-backend") => flutter_backend::run(),
+        Some("--flutter-migrate") => flutter_backend::run_migration(),
         Some("--satelite-core-helper") => core::manager::try_run_elevated_log_helper().unwrap_or(2),
         Some("--satelite-uwp-loopback-helper") => uwp_loopback::try_run_helper().unwrap_or(2),
         _ => 2,

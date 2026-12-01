@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'appearance.dart';
 import 'service_status.dart';
+import 'ui_motion.dart';
 
 const _cardId = 'service-status-card';
 const _dialogId = 'service-status-dialog';
@@ -163,25 +164,23 @@ Color _statusColor(BuildContext context, String? status) => switch (status) {
   _ => context.colors.onSurfaceVariant,
 };
 
-Duration _motion(BuildContext context) => MediaQuery.disableAnimationsOf(context)
-    ? Duration.zero
-    : const Duration(milliseconds: 180);
-
 class ServiceStatusCard extends StatelessWidget {
   const ServiceStatusCard({super.key, required this.monitor});
 
   final ServiceStatusMonitor monitor;
 
   void _open(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = PreviewMotion.reduced(context);
     unawaited(showDialog<void>(
       context: context,
       requestFocus: true,
-      animationStyle: reducedMotion ? AnimationStyle.noAnimation : null,
-      builder: (context) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(disableAnimations: reducedMotion),
-        child: _ServiceDetails(monitor: monitor),
-      ),
+      animationStyle: PreviewMotion.dialogStyle(context),
+      builder: (context) => PreviewMotionScope.maybeOf(context) != null
+          ? _ServiceDetails(monitor: monitor)
+          : MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: reducedMotion),
+              child: _ServiceDetails(monitor: monitor),
+            ),
     ));
   }
 
@@ -326,10 +325,12 @@ class _ServiceSummary extends StatelessWidget {
                             semanticsLabel: _Copy.failed.text(context),
                             style: TextStyle(color: context.colors.error, fontWeight: FontWeight.bold),
                           ),
-                        if (pending && _motion(context) != Duration.zero)
+                        if (pending)
                           SizedBox.square(
                             dimension: 9,
-                            child: CircularProgressIndicator(strokeWidth: 1.5, color: context.colors.primary),
+                            child: PreviewMotion.loops(context)
+                                ? CircularProgressIndicator(strokeWidth: 1.5, color: context.colors.primary)
+                                : Icon(Icons.circle_outlined, size: 9, color: context.colors.primary),
                           )
                         else if (status != null)
                           Icon(Icons.circle, size: 5, color: tone),
@@ -727,7 +728,7 @@ class _AuxiliaryEvidenceState extends State<_AuxiliaryEvidence> {
   @override
   Widget build(BuildContext context) {
     final controlId = 'service-status-auxiliary-${widget.id.name}';
-    final motion = _motion(context);
+    final motion = PreviewMotion.duration(context, PreviewMotion.dialog);
     final label = _Copy.auxiliary.text(context).replaceFirst('{count}', '${widget.routes.length}');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

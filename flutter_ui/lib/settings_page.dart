@@ -9,20 +9,21 @@ import 'hosts_settings_page.dart';
 import 'network_settings_page.dart';
 import 'preview_controller.dart';
 import 'rule_settings_page.dart';
+import 'ui_motion.dart';
 
 enum _Section {
-  app('应用', 'App', Icons.tune_rounded),
-  ports('端口', 'Ports', Icons.settings_ethernet_rounded),
-  rules('规则', 'Rules', Icons.alt_route_rounded),
-  chain('链式代理', 'Chains', Icons.link_rounded),
-  multiCore('多内核', 'Multi-core', Icons.hub_outlined),
-  dns('DNS', 'DNS', Icons.dns_outlined),
-  hosts('Hosts', 'Hosts', Icons.list_alt_rounded),
-  core('内核', 'Core', Icons.memory_rounded);
+  app('应用', 'App', Icons.settings_outlined, Icons.settings_rounded),
+  ports('端口', 'Ports', Icons.settings_ethernet_outlined, Icons.settings_ethernet_rounded),
+  rules('规则', 'Rules', Icons.rule_outlined, Icons.rule_rounded),
+  chain('链式代理', 'Chains', Icons.link_outlined, Icons.link_rounded),
+  multiCore('多内核', 'Multi-core', Icons.hub_outlined, Icons.hub_rounded),
+  dns('DNS', 'DNS', Icons.dns_outlined, Icons.dns_rounded),
+  hosts('Hosts', 'Hosts', Icons.list_alt_outlined, Icons.list_alt_rounded),
+  core('内核', 'Core', Icons.memory_outlined, Icons.memory_rounded);
 
-  const _Section(this.zh, this.en, this.icon);
+  const _Section(this.zh, this.en, this.outline, this.filled);
   final String zh, en;
-  final IconData icon;
+  final IconData outline, filled;
   bool get generatedOnly => this != app && this != ports && this != core;
 }
 
@@ -43,6 +44,7 @@ class _SettingsPageState extends State<SettingsPage> {
   );
   bool _retrying = false;
   bool _readError = false;
+  _Section? _requestedSection;
 
   Future<void> _retry() async {
     setState(() {
@@ -111,8 +113,10 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
     };
-    final motion = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero : const Duration(milliseconds: 190);
+    final animate = _requestedSection == selected;
+    _requestedSection = null;
+    final motion = PreviewMotion.popupStyle(context);
+    final chipMotion = ChipAnimationStyle(selectAnimation: motion, enableAnimation: motion);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -125,11 +129,16 @@ class _SettingsPageState extends State<SettingsPage> {
               for (final section in _Section.values)
                 ChoiceChip(
                   key: ValueKey(section),
-                  avatar: Icon(section.icon, size: 15),
+                  avatar: Icon(selected == section ? section.filled : section.outline, size: 15),
                   label: Text(english ? section.en : section.zh),
                   selected: selected == section,
+                  showCheckmark: false,
+                  chipAnimationStyle: chipMotion,
                   onSelected: custom && section.generatedOnly ? null : (value) {
-                    if (value) setState(() => _selection = section);
+                    if (value) setState(() {
+                      _selection = section;
+                      _requestedSection = section;
+                    });
                   },
                 ),
             ],
@@ -137,15 +146,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         Expanded(
-          child: TweenAnimationBuilder<double>(
+          child: PreviewPageTransition(
             key: ValueKey(selected),
-            duration: motion,
-            tween: Tween(begin: motion == Duration.zero ? 1.0 : 0.0, end: 1.0),
-            curve: Curves.easeOutCubic,
-            builder: (context, progress, child) => Opacity(
-              opacity: progress,
-              child: Transform.translate(offset: Offset(0, (1 - progress) * 4), child: child),
-            ),
+            animate: animate,
             child: content,
           ),
         ),

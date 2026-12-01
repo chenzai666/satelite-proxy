@@ -84,6 +84,11 @@ jobs:
       - name: 采集可见桌面窗口的真实进程内存
         run: ./scripts/flutter-preview/Measure-Preview.ps1 -WorkDir $env:PREVIEW_WORK
 
+      - name: 验证正式版数据迁移
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./scripts/flutter-preview/Test-Migration.ps1 -WorkDir $env:PREVIEW_WORK
+
       - name: 验证 Windows 系统代理、TUN 和退出恢复
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5

@@ -71,11 +71,16 @@ fn interval_for(visible: bool, demand: bool, last_frame_connections: usize) -> u
 
 fn journal_loop(app: AppHandle) {
     loop {
-        let Some(state) = app.try_state::<AppState>() else {
-            thread::sleep(Duration::from_millis(IDLE_MS));
-            continue;
-        };
+        if let Some(state) = app.try_state::<AppState>() {
+            collect_connection_history(&state, || false);
+            return;
+        }
+        thread::sleep(Duration::from_millis(IDLE_MS));
+    }
+}
 
+pub(crate) fn collect_connection_history(state: &AppState, stopping: impl Fn() -> bool) {
+    while !stopping() {
         if state.is_core_transitioning() {
             thread::sleep(Duration::from_millis(IDLE_MS));
             continue;
@@ -87,7 +92,7 @@ fn journal_loop(app: AppHandle) {
             // Xray mode: no Clash API — poll the metrics module for traffic
             // totals instead. Per-connection data does not exist.
             if let Some(metrics) = state.try_xray_metrics_clone() {
-                poll_xray_metrics(&state, &metrics);
+                poll_xray_metrics(state, &metrics, &stopping);
             } else {
                 thread::sleep(Duration::from_millis(IDLE_MS));
             }
@@ -102,13 +107,17 @@ fn journal_loop(app: AppHandle) {
             continue;
         }
 
-        let interval = journal_interval_ms(&state);
+        let interval = journal_interval_ms(state);
         let chosen_at = std::time::Instant::now();
 
         match stream_ws_snapshots(
             &api,
             interval,
-            || chosen_at.elapsed() >= INTERVAL_RECHECK && journal_interval_ms(&state) != interval,
+            || {
+                stopping()
+                    || (chosen_at.elapsed() >= INTERVAL_RECHECK
+                        && journal_interval_ms(state) != interval)
+            },
             |text| {
                 if state.is_core_transitioning() {
                     return;
@@ -127,7 +136,7 @@ fn journal_loop(app: AppHandle) {
             Err(e) => {
                 crate::app_log::debug("journal", format!("WS: {e}; fallback HTTP"));
                 for _ in 0..10 {
-                    if state.is_core_transitioning() {
+                    if stopping() || state.is_core_transitioning() {
                         break;
                     }
                     let still = state.try_clash_api_clone();
@@ -149,9 +158,13 @@ fn journal_loop(app: AppHandle) {
 /// Xray metrics polling loop: sample `/debug/vars` traffic totals until the
 /// session goes away or a core transition starts. 1s cadence — the counters
 /// are cumulative, so faster polling buys nothing.
-fn poll_xray_metrics(state: &AppState, metrics: &crate::api::XrayMetrics) {
+fn poll_xray_metrics(
+    state: &AppState,
+    metrics: &crate::api::XrayMetrics,
+    stopping: impl Fn() -> bool,
+) {
     const XRAY_POLL_MS: u64 = 1000;
-    while metrics.is_active() && !state.is_core_transitioning() {
+    while !stopping() && metrics.is_active() && !state.is_core_transitioning() {
         match metrics.traffic_snapshot() {
             Some((totals, classified)) => {
                 state.try_apply_metrics_snapshot(metrics, totals, classified);
@@ -159,7 +172,7 @@ fn poll_xray_metrics(state: &AppState, metrics: &crate::api::XrayMetrics) {
             None => break,
         }
         for _ in 0..(XRAY_POLL_MS / 50) {
-            if !metrics.is_active() || state.is_core_transitioning() {
+            if stopping() || !metrics.is_active() || state.is_core_transitioning() {
                 return;
             }
             thread::sleep(Duration::from_millis(50));

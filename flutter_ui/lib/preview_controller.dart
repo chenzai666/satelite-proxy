@@ -48,6 +48,7 @@ final class PreviewController extends ChangeNotifier {
   List<({int up, int down})> traffic = const [];
   DashboardAppearance appearance = const DashboardAppearance();
   Map<String, Object?> settings = const {};
+  Map<String, Object?> uiPreferences = const {};
 
   bool get connecting => _opening != null;
   bool get exiting => _shutdownFlight != null;
@@ -107,6 +108,7 @@ final class PreviewController extends ChangeNotifier {
 
       connectionError = null;
       settings = const {};
+      uiPreferences = const {};
       nodes = null;
       nodesError = null;
       _readings.clear();
@@ -124,6 +126,13 @@ final class PreviewController extends ChangeNotifier {
         } on BackendFailure {
           if (!_closed) _notice('无法读取首页动效设置。');
         }
+        try {
+          final prefs = await backend.request('ui_preferences_get');
+          if (!_closed) uiPreferences = Map.unmodifiable(responseObject(prefs));
+        } on BackendFailure {
+          if (!_closed) _notice('无法读取已保存的界面布局。');
+        }
+        _publishVisibility();
         try {
           final selection = await backend.request('get_service_card_selection');
           if (!_closed) serviceStatus.restoreSelection(selection);
@@ -146,6 +155,7 @@ final class PreviewController extends ChangeNotifier {
   void setVisible(bool visible) {
     if (_visible == visible || _closed) return;
     _visible = visible;
+    _publishVisibility();
     _syncServiceStatus();
     _syncExitLookup();
     if (visible) {
@@ -153,6 +163,14 @@ final class PreviewController extends ChangeNotifier {
     } else {
       _nextPoll?.cancel();
     }
+  }
+
+  void _publishVisibility() {
+    final backend = _backend;
+    if (backend == null || !connected || _closed || exiting) return;
+    unawaited(backend.request(
+      'ui_visibility', params: {'visible': _visible}, disconnectOnTimeout: false,
+    ).then<void>((_) {}, onError: (Object _) {}));
   }
 
   void setDashboardVisible(bool visible) {
@@ -386,6 +404,30 @@ final class PreviewController extends ChangeNotifier {
     'patch': patch, 'restart': restart,
   }));
 
+  // Mode switches, drag-resize and node display controls share the same
+  // presentation file. Serialize writes to apply each patch to the latest one.
+  Future<void> _preferenceWrites = Future.value();
+
+  Future<void> updateUiPreferences(Map<String, Object?> patch) {
+    final backend = _backend;
+    if (_closed || exiting || backend == null || !connected) {
+      return Future.error(BackendFailure.unavailable);
+    }
+    final write = _preferenceWrites.then((_) async {
+      if (_closed || exiting || !identical(backend, _backend)) {
+        throw BackendFailure.disconnected;
+      }
+      final reply = await backend.request(
+        'ui_preferences_update', params: patch, disconnectOnTimeout: false,
+      );
+      if (_closed || !identical(backend, _backend)) return;
+      uiPreferences = Map.unmodifiable(responseObject(reply));
+      _notify();
+    });
+    _preferenceWrites = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
+  }
+
   Future<Object?> requestPage(String method, Map<String, Object?> params) async {
     final backend = _backend;
     if (!canRequest || backend == null || _pageFlight != null) {
@@ -400,15 +442,19 @@ final class PreviewController extends ChangeNotifier {
         'profiles_activate', 'profiles_set_mix', 'profiles_remove',
         'profiles_import_url', 'profiles_import_file', 'profiles_import_text',
         'profiles_import_custom', 'profiles_refresh', 'profiles_refresh_all', 'profiles_update',
+        'add_subscription_node',
       }.contains(method);
       final settingsSnapshot = const {'settings_get', 'settings_update', 'regenerate_api_secret'}
           .contains(method);
       final coreChanged = const {'core_switch', 'core_restore', 'core_download'}.contains(method);
+      final editsNode = const {'node_editor_add', 'node_editor_update'}.contains(method);
       final longAction = const {
         'settings_update', 'regenerate_api_secret', 'enable_uwp_loopback', 'restart_proxy', 'smart_switch_now',
         'core_list', 'core_switch', 'core_download', 'core_restore', 'core_check_update',
         'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
         'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',
+        'node_editor_add', 'node_editor_update', 'test_custom_nodes_latency',
+        'fetch_mihomo_template', 'save_mihomo_template',
       }.contains(method);
       Object? result;
       try {
@@ -423,7 +469,8 @@ final class PreviewController extends ChangeNotifier {
         }
         rethrow;
       }
-      if (!_closed && identical(backend, _backend) && (mutatesProfiles || coreChanged)) {
+      final nodeSaved = editsNode && responseObject(result)['ok'] == true;
+      if (!_closed && identical(backend, _backend) && (mutatesProfiles || coreChanged || nodeSaved)) {
         try {
           await _loadNodes(backend);
         } on BackendFailure {
@@ -440,6 +487,11 @@ final class PreviewController extends ChangeNotifier {
       }
       if (!_closed && identical(backend, _backend) && method == 'restart_proxy') {
         _setStatus(ProxyStatus.fromJson(responseObject(result)));
+      }
+      if (!_closed && identical(backend, _backend) && method == 'save_mihomo_template') {
+        _acceptSettings(await backend.request('settings_get'));
+        await _readStatus(backend);
+        _notify();
       }
       return result;
     }();
@@ -648,6 +700,7 @@ final class PreviewController extends ChangeNotifier {
     try {
       await _opening;
       await _operationFlight;
+      await _preferenceWrites;
       await _statusFlight;
       await _pageFlight?.then<void>((_) {}, onError: (Object _) {});
       final backend = _backend;

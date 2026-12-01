@@ -32,17 +32,24 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
+fi
+if [[ "$version" == 0.2.6 ]]; then
+  jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
+    report/backend-smoke.json >/dev/null
+  jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
+    and .external_path_rolled_back and .existing_preview_preserved and .normal_backend_read
+    and .live_preview_refused' report/migration.json >/dev/null
 fi
 if [[ "$sha" != "$test_sha" ]]; then
   git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
@@ -117,6 +124,14 @@ EOF
 概览恢复宽屏卡片布局，包括独立上传和下载、服务状态、接管与路由控制、内核、网络探测、启用订阅、系统端口、分类流量和活动。卡片读取实际运行数据。
 
 设置恢复应用、端口、规则、链式代理、多内核、DNS、Hosts 和内核分区。配置继续用正式版 Rust 数据格式、校验和应用流程。Windows CI 验证运行中的网络设置保存及重启、DNS/Hosts、规则与节点池，以及安装包与便携包。
+
+EOF
+  fi
+  if [[ "$version" == 0.2.6 ]]; then
+    cat <<'EOF'
+恢复简洁模式及独立窗口尺寸，节点表单使用正式版草稿结构和保存路径。补齐菜单、分段控件和页面的动效档位。内核路径使用常规 Windows 路径显示。
+
+空预览目录首次启动可迁移正式安装版或便携版资料。正式版作为迁移来源，Flutter 使用独立副本。迁移前请从托盘退出旧版。
 
 EOF
   fi

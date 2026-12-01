@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 import 'backend.dart';
+import 'node_editor.dart';
+import 'node_editor_draft.dart';
 import 'node_reorder.dart';
 import 'preview_controller.dart';
 
@@ -32,6 +34,7 @@ class NodesPage extends StatefulWidget {
     this.onCopyNodes,
     this.onDeleteNodes,
     this.onReorderNodes,
+    this.onNodeEditorRequest,
   });
 
   final PreviewController controller;
@@ -48,6 +51,7 @@ class NodesPage extends StatefulWidget {
   final Future<bool> Function(List<String>)? onCopyNodes;
   final Future<bool> Function(List<String>)? onDeleteNodes;
   final Future<bool> Function(List<String>)? onReorderNodes;
+  final NodeEditorRequest? onNodeEditorRequest;
 
   @override
   State<NodesPage> createState() => _NodesPageState();
@@ -61,14 +65,20 @@ class _NodesPageState extends State<NodesPage> {
   bool _mutating = false;
   bool _copying = false;
   bool _confirming = false;
+  bool _editing = false;
   late int _generation;
   List<ProxyNode>? _nodesSnapshot;
   late String _searchText;
 
   PreviewController get controller => widget.controller;
-  bool get _readOnly =>
-      widget.readOnly || controller.status.value?.runtimeProfileId != null;
-  bool get _changing => _mutating || _confirming;
+  bool get _readOnly {
+    final source = controller.settings['runtime_source'];
+    return widget.readOnly ||
+        controller.status.value?.runtimeProfileId != null ||
+        (source is String && source.trim().startsWith('singbox:') &&
+            source.trim().substring('singbox:'.length).trim().isNotEmpty);
+  }
+  bool get _changing => _mutating || _confirming || _editing;
   bool get _canBatch => !_readOnly && controller.canAct && !_changing;
   bool get _canDrag => _canBatch &&
       !_copying && _testing.isEmpty && widget.onReorderNodes != null;
@@ -324,6 +334,60 @@ class _NodesPageState extends State<NodesPage> {
     }
   }
 
+  Future<void> _openEditor([ProxyNode? node]) async {
+    final request = widget.onNodeEditorRequest;
+    if (!_canBatch || request == null ||
+        (node != null && !nodeProtocols.containsKey(node.protocol))) return;
+    final preview = controller;
+    final generation = preview.backendGeneration;
+    final delete = widget.onDeleteNodes;
+    bool canWrite() => mounted && identical(preview, controller) &&
+        generation == preview.backendGeneration && !_readOnly && preview.canAct;
+
+    setState(() => _editing = true);
+    try {
+      final result = await showNodeEditor(
+        context,
+        nodeId: node?.id,
+        nodeName: node?.name,
+        subscription: node?.subscription,
+        canWrite: canWrite,
+        request: (method, params) async {
+          if (!canWrite()) throw BackendFailure.unavailable;
+          final reply = await request(method, params);
+          if (mounted && identical(preview, controller) &&
+              generation == preview.backendGeneration &&
+              method == NodeEditorMethod.update && node != null &&
+              reply is Map<String, Object?> && reply['ok'] == true) {
+            setState(() => _readings.remove(node.id));
+          }
+          return reply;
+        },
+        onDelete: node == null || delete == null ? null : () async {
+          if (!canWrite()) return false;
+          final deleted = await delete([node.id]);
+          if (deleted && mounted && generation == preview.backendGeneration &&
+              identical(preview, controller)) {
+            setState(() {
+              _selected.remove(node.id);
+              _readings.remove(node.id);
+            });
+          }
+          return deleted;
+        },
+      );
+      if (!mounted || generation != preview.backendGeneration ||
+          !identical(preview, controller)) return;
+      if (result == NodeEditorResult.added) _notice('单节点已添加。');
+      if (result == NodeEditorResult.addedDisabled) {
+        _notice('单节点已添加，请在配置页启用。');
+      }
+      if (result == NodeEditorResult.deleted) _notice('节点已删除。');
+    } finally {
+      if (mounted) setState(() => _editing = false);
+    }
+  }
+
   void _notice(String message) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
   }
@@ -432,6 +496,12 @@ class _NodesPageState extends State<NodesPage> {
                         : null,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
+                  if (!_readOnly && widget.onNodeEditorRequest != null)
+                    OutlinedButton.icon(
+                      onPressed: _canBatch ? () => _openEditor() : null,
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('添加单节点'),
+                    ),
                   if (!_readOnly && visible.isNotEmpty)
                     TextButton(
                       onPressed: _changing ? null : () => _selectAll(visible),
@@ -565,6 +635,14 @@ class _NodesPageState extends State<NodesPage> {
         onSelect: !_readOnly && !_changing ? () => _select(node.id) : null,
         onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
         onTest: _canBatch && _testing.isEmpty ? () => _test([node.id]) : null,
+        showEdit: !_readOnly && widget.onNodeEditorRequest != null,
+        onEdit: _canBatch && nodeProtocols.containsKey(node.protocol) &&
+                widget.onNodeEditorRequest != null
+            ? () => _openEditor(node)
+            : null,
+        onDelete: _canBatch && widget.onDeleteNodes != null
+            ? () => _delete([node.id])
+            : null,
         dragHandle: _readOnly || widget.onReorderNodes == null
             ? null
             : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
@@ -598,6 +676,9 @@ class _NodeRow extends StatelessWidget {
     required this.onSelect,
     required this.onToggleSelection,
     required this.onTest,
+    required this.showEdit,
+    required this.onEdit,
+    required this.onDelete,
     required this.dragHandle,
     required this.controller,
   });
@@ -613,6 +694,9 @@ class _NodeRow extends StatelessWidget {
   final VoidCallback? onSelect;
   final VoidCallback? onToggleSelection;
   final VoidCallback? onTest;
+  final bool showEdit;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
   final Widget? dragHandle;
   final PreviewController controller;
 
@@ -712,15 +796,24 @@ class _NodeRow extends StatelessWidget {
           tooltip: '节点操作',
           enabled: canRequest,
           onSelected: (action) {
-            if (action == 'favorite') {
-              controller.toggleFavorite(node.id);
-            } else {
-              controller.copyNodeLink(node.id);
+            switch (action) {
+              case 'favorite':
+                controller.toggleFavorite(node.id);
+              case 'share':
+                controller.copyNodeLink(node.id);
+              case 'edit':
+                onEdit?.call();
+              case 'delete':
+                onDelete?.call();
             }
           },
           itemBuilder: (_) => [
+            if (showEdit)
+              PopupMenuItem(value: 'edit', enabled: onEdit != null, child: const Text('编辑节点')),
             PopupMenuItem(value: 'favorite', child: Text(node.favorite ? '取消收藏' : '收藏节点')),
             const PopupMenuItem(value: 'share', child: Text('复制分享链接')),
+            if (onDelete != null)
+              const PopupMenuItem(value: 'delete', child: Text('删除节点')),
           ],
         ),
         if (selected)

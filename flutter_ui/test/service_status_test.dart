@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:satelite_flutter/service_status.dart';
 import 'package:satelite_flutter/service_status_card.dart';
+import 'package:satelite_flutter/ui_motion.dart';
 
 const _titles = <String, String>{
   'google': 'Google',
@@ -248,6 +249,44 @@ void main() {
         unorderedEquals([..._ids(_defaults), ...extras.take(2)]),
       );
     } finally {
+      monitor.dispose();
+    }
+  });
+
+  testWidgets('pending services stay visible without motion and open details immediately', (tester) async {
+    final pending = Completer<Object?>();
+    final monitor = ServiceStatusMonitor(
+      check: (_) => pending.future,
+      saveSelection: (ids) async => _selection(ids),
+    );
+    var reduced = false;
+    Widget app() => MaterialApp(
+      locale: const Locale('zh'),
+      supportedLocales: const [Locale('zh')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      builder: (context, navigator) => PreviewMotionScope(
+        reduced: reduced, standard: !reduced, child: navigator!,
+      ),
+      home: Scaffold(body: ServiceStatusCard(monitor: monitor)),
+    );
+
+    try {
+      monitor.update(session: 'running', enabled: true);
+      await tester.pumpWidget(app());
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
+
+      reduced = true;
+      await tester.pumpWidget(app());
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('检测中…'), findsNWidgets(2));
+      await tester.tap(find.byKey(const ValueKey('service-status-card')));
+      await tester.pump();
+      final dialog = tester.element(find.byType(Dialog));
+      expect(ModalRoute.of(dialog)?.transitionDuration, Duration.zero);
+    } finally {
+      pending.complete(_batch(_ids(_defaults)));
+      await tester.pumpWidget(const SizedBox.shrink());
       monitor.dispose();
     }
   });

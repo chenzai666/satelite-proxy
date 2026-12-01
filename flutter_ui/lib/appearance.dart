@@ -2,6 +2,8 @@ import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 
+import 'ui_motion.dart';
+
 const mint = Color(0xFF72E6D0);
 
 const numeric = [FontFeature.tabularFigures()];
@@ -90,6 +92,23 @@ ThemeData previewTheme({
     ),
   );
 }
+
+/// Apply to the professional Navigator theme with the mode resolved at the root.
+ThemeData previewMotionTheme(ThemeData theme, {required bool reduced}) => theme.copyWith(
+  pageTransitionsTheme: PageTransitionsTheme(
+    builders: {
+      for (final platform in TargetPlatform.values)
+        platform: PreviewPageTransitionsBuilder(reduced: reduced),
+    },
+  ),
+  splashFactory: reduced ? NoSplash.splashFactory : theme.splashFactory,
+  filledButtonTheme: FilledButtonThemeData(style: theme.filledButtonTheme.style?.copyWith(
+    animationDuration: reduced ? Duration.zero : PreviewMotion.surface,
+  )),
+  outlinedButtonTheme: OutlinedButtonThemeData(style: theme.outlinedButtonTheme.style?.copyWith(
+    animationDuration: reduced ? Duration.zero : PreviewMotion.surface,
+  )),
+);
 
 Color _readableAccent(Color color, bool dark) {
   final target = dark ? Colors.white : Colors.black;
@@ -191,7 +210,9 @@ class Spinner extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SizedBox.square(
     dimension: 16,
-    child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: label),
+    child: PreviewMotion.reduced(context)
+        ? Icon(Icons.hourglass_top_rounded, size: 16, semanticLabel: label)
+        : CircularProgressIndicator(strokeWidth: 2, semanticsLabel: label),
   );
 }
 

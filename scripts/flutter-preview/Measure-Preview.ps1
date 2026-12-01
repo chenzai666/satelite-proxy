@@ -301,7 +301,49 @@ function Test-Backend {
         $cores = Invoke-BackendRpc $process 56 'core_list' @{}
         if (($cores.cores.kind -join ',') -cne 'singbox,xray,mihomo' -or
             -not $cores.cores[0].installed) { throw 'Flutter 内核列表未正确读取。' }
-        $null = Invoke-BackendRpc $process 57 'shutdown' -TimeoutSeconds 90
+        $prefs = Invoke-BackendRpc $process 57 'ui_preferences_update' @{
+            mode = 'simple'; simple_window = @{width = 450; height = 700}
+            simple_server_sort = 'latency'; pro_node_grid = $true
+        }
+        $prefsRead = Invoke-BackendRpc $process 58 'ui_preferences_get'
+        $prefsOnDisk = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/flutter_ui.json" -Raw | ConvertFrom-Json -AsHashtable
+        if ($prefs.mode -cne 'simple' -or $prefsRead.simple_window.width -ne 450 -or
+            $prefsRead.simple_server_sort -cne 'latency' -or -not $prefsOnDisk.pro_node_grid) {
+            throw 'Flutter 简洁模式和独立窗口尺寸未保存。'
+        }
+        $editor = Invoke-BackendRpc $process 59 'node_editor_get' @{id = $activeNodes[0].id}
+        if (-not $editor.ok -or $editor.value.protocol -cne 'socks5' -or $editor.value.port -ne 43103) {
+            throw '节点编辑未加载正式版草稿。'
+        }
+        $editor.value.name = 'CI-File-Edited'
+        $editor.value.username = 'fixture-user'
+        $fixtureCredential = ([guid]::NewGuid().ToString('N') + '+/=')
+        $editor.value.password = $fixtureCredential
+        $edited = Invoke-BackendRpc $process 60 'node_editor_update' @{
+            id = $activeNodes[0].id; draft = $editor.value
+        } -TimeoutSeconds 90
+        $editDeadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 250
+            $editState = Invoke-BackendRpc $process 61 'status'
+            if ($editState.config_apply_status -ceq 'error') { throw '节点编辑后重载失败。' }
+        } until ($editState.config_apply_status -ceq 'ready' -or [DateTime]::UtcNow -ge $editDeadline)
+        if ($editState.config_apply_status -cne 'ready' -or -not $editState.running) {
+            throw '节点编辑后未确认在线生效。'
+        }
+        $editedDraft = Invoke-BackendRpc $process 61 'node_editor_get' @{id = $activeNodes[0].id}
+        if (-not $edited.ok -or -not $editedDraft.ok -or $editedDraft.value.name -cne 'CI-File-Edited' -or
+            $editedDraft.value.username -cne 'fixture-user' -or $editedDraft.value.password -cne $fixtureCredential) {
+            throw '节点编辑后的草稿未读回。'
+        }
+        $null = Invoke-BackendRpc $process 62 'stop' -TimeoutSeconds 90
+        $added = Invoke-BackendRpc $process 62 'node_editor_add' @{
+            draft = @{protocol = 'socks5'; server = '127.0.0.1'; port = 43105; name = 'CI-Manual-Node'}
+        }
+        if (-not $added.ok -or -not $added.value.profile_id) { throw '手工添加节点失败。' }
+        $diagnostics = Invoke-BackendRpc $process 63 'diagnose_network' @{}
+        if (-not $diagnostics.Contains('issues')) { throw '端口页诊断没有接入正式版命令。' }
+        $null = Invoke-BackendRpc $process 64 'shutdown' -TimeoutSeconds 90
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -316,6 +358,7 @@ function Test-Backend {
             file_refresh = $true; live_profile_apply = $true
             dashboard_cards = $true; network_settings = $true
             dns_hosts_settings = $true; rules_chains_settings = $true; core_settings = $true
+            desktop_mode_persisted = $true; node_editor = $true; diagnostics_bridge = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }

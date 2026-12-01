@@ -9,14 +9,20 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'appearance.dart';
+import 'backend.dart';
 import 'dashboard.dart';
 import 'dashboard_appearance.dart';
+import 'desktop_quick_menu.dart';
+import 'legacy_migration.dart';
 import 'logs.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
 import 'profiles_page.dart';
 import 'settings_page.dart';
+import 'simple_shell.dart';
 import 'traffic_page.dart';
+import 'ui_motion.dart';
+import 'window_layout.dart';
 import 'windows_tray.dart';
 
 const windowTitle = 'Satelite · Flutter';
@@ -31,19 +37,41 @@ Future<void> main() async {
   runApp(const SateliteApp());
 }
 
-class SateliteApp extends StatelessWidget {
+class SateliteApp extends StatefulWidget {
   const SateliteApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: windowTitle,
-    debugShowCheckedModeBanner: false,
-    locale: const Locale('zh', 'CN'),
-    supportedLocales: const [Locale('zh', 'CN')],
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: previewTheme(dark: false),
-    home: const _Shell(),
-  );
+  State<SateliteApp> createState() => _SateliteAppState();
+}
+
+class _SateliteAppState extends State<SateliteApp> {
+  UiMotion _motion = UiMotion.standard;
+
+  void _setMotion(UiMotion motion) {
+    if (_motion != motion) setState(() => _motion = motion);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final system = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final reduced = _motion.reduce(system);
+    return MaterialApp(
+      title: windowTitle,
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: previewTheme(dark: false).copyWith(
+        pageTransitionsTheme: PageTransitionsTheme(builders: {
+          TargetPlatform.windows: PreviewPageTransitionsBuilder(reduced: reduced),
+        }),
+      ),
+      builder: (context, child) => PreviewMotionScope(
+        reduced: reduced, standard: _motion == UiMotion.standard, child: child!,
+      ),
+      home: _Shell(onMotion: _setMotion),
+    );
+  }
 }
 
 enum _Page {
@@ -63,7 +91,9 @@ enum _Page {
 }
 
 class _Shell extends StatefulWidget {
-  const _Shell();
+  const _Shell({required this.onMotion});
+
+  final ValueChanged<UiMotion> onMotion;
 
   @override
   State<_Shell> createState() => _ShellState();
@@ -75,6 +105,7 @@ class _ShellState extends State<_Shell> {
   final _storage = PageStorageBucket();
   late final PreviewController _preview;
   late final AppLifecycleListener _lifecycle;
+  late final WindowLayout _windowLayout;
   WindowsTray? _tray;
   bool _windowVisible = true;
   _Page _page = _Page.dashboard;
@@ -82,6 +113,8 @@ class _ShellState extends State<_Shell> {
   NodeSort _nodeSort = NodeSort.original;
   bool _nodeGrid = false;
   bool _sidebarCollapsed = false;
+  DesktopMode _mode = DesktopMode.pro;
+  bool _switchingMode = false;
   String? _settingsSection;
   String? _nativeTitle;
   DashboardAppearance? _renderedAppearance;
@@ -104,7 +137,9 @@ class _ShellState extends State<_Shell> {
   void initState() {
     super.initState();
     _preview = PreviewController(_showNotice);
+    _windowLayout = WindowLayout(_preview, () => _mode);
     _preview.addListener(_syncWindowTitle);
+    _preview.addListener(_syncMotion);
     _lifecycle = AppLifecycleListener(
       onStateChange: _updateVisibility,
       onExitRequested: _handleExitRequest,
@@ -114,17 +149,106 @@ class _ShellState extends State<_Shell> {
         ..start();
     }
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
-    unawaited(_launch());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_launch());
+    });
   }
 
   Future<void> _launch() async {
+    if (Platform.isWindows && Platform.environment['GITHUB_ACTIONS'] != 'true') {
+      await _offerMigration();
+    }
+    if (!mounted) return;
     await _preview.connect();
     if (!mounted || !_preview.ready) return;
+    await _restoreLayout();
+    if (!mounted) return;
     if (_preview.settings['silent_start'] == true) await _tray?.hideAtStartup();
     if (mounted && _preview.settings['auto_start_proxy'] == true) {
       await _preview.setProxyRunning(true);
     }
   }
+
+  Future<void> _offerMigration() async {
+    PreviewBackend? helper;
+    try {
+      final process = helper = await PreviewBackend.open(migration: true);
+      if (!mounted) return;
+      await LegacyMigrationDialog.show(context, request: process.request);
+    } on Object {
+      if (mounted) _showNotice('无法检查旧版迁移状态，将打开当前预览资料。');
+    } finally {
+      if (helper != null) {
+        await helper.close();
+        try {
+          await helper.waitForExit().timeout(const Duration(seconds: 4));
+        } on TimeoutException {
+          // The migration helper sees EOF and leaves its staging directory isolated.
+        }
+      }
+    }
+  }
+
+  Future<void> _restoreLayout() async {
+    final prefs = _preview.uiPreferences;
+    final mode = DesktopMode.read(prefs);
+    try {
+      await _windowLayout.apply(mode, startup: true);
+    } on Object {
+      if (mounted) _showNotice('无法恢复窗口尺寸');
+    }
+    if (!mounted) return;
+    setState(() {
+      _mode = mode;
+      _sidebarCollapsed = prefs['pro_sidebar_collapsed'] == true;
+      _favorites = prefs['pro_favorites_only'] == true;
+      _nodeGrid = prefs['pro_node_grid'] == true;
+      _nodeSort = switch (prefs['pro_node_sort']) {
+        'name' => NodeSort.name,
+        'latency' => NodeSort.latency,
+        _ => NodeSort.original,
+      };
+    });
+    _preview.setDashboardVisible(mode == DesktopMode.pro && _page == _Page.dashboard);
+    _syncWindowTitle();
+  }
+
+  Future<void> _saveView(Map<String, Object?> patch) async {
+    try {
+      await _preview.updateUiPreferences(patch);
+    } on Object {
+      if (mounted) _showNotice('无法保存界面偏好');
+    }
+  }
+
+  Future<void> _changeMode(DesktopMode mode) async {
+    if (mode == _mode || _switchingMode) return;
+    _switchingMode = true;
+    try {
+      await _preview.updateUiPreferences({'mode': mode.name});
+      try {
+        await _windowLayout.apply(mode);
+      } on Object {
+        if (mounted) _showNotice('无法调整窗口尺寸');
+      }
+      if (!mounted) return;
+      setState(() {
+        _mode = mode;
+        _page = _Page.dashboard;
+        _settingsSection = null;
+      });
+      _preview.setDashboardVisible(mode == DesktopMode.pro);
+      _syncWindowTitle();
+    } on Object {
+      if (mounted) _showNotice('无法切换界面模式');
+    } finally {
+      _switchingMode = false;
+    }
+  }
+
+  Widget _quickMenu() => DesktopQuickMenu(
+    controller: _preview, mode: _mode, onMode: (mode) => unawaited(_changeMode(mode)),
+  );
 
   void _updateVisibility(AppLifecycleState? state) {
     _preview.setVisible(
@@ -157,11 +281,18 @@ class _ShellState extends State<_Shell> {
     if (!Platform.isWindows) return;
     final count = _preview.nodes?.length;
     final title = _preview.ready && count != null
-        ? '$windowTitle · ${_page.label} · $count'
+        ? '$windowTitle · ${_mode == DesktopMode.simple ? '简洁模式' : _page.label} · $count'
         : windowTitle;
     if (_nativeTitle == title) return;
     _nativeTitle = title;
     unawaited(windowManager.setTitle(title));
+  }
+
+  void _syncMotion() {
+    final motion = _preview.appearance.motion;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _preview.appearance.motion == motion) widget.onMotion(motion);
+    });
   }
 
   void _showNotice(String message) {
@@ -191,9 +322,11 @@ class _ShellState extends State<_Shell> {
 
   @override
   void dispose() {
+    _windowLayout.dispose();
     _lifecycle.dispose();
     _tray?.dispose();
     _preview.removeListener(_syncWindowTitle);
+    _preview.removeListener(_syncMotion);
     _preview.dispose();
     _search.dispose();
     _searchFocus.dispose();
@@ -204,6 +337,7 @@ class _ShellState extends State<_Shell> {
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
+        if (_mode == DesktopMode.pro) ...{
         const SingleActivator(LogicalKeyboardKey.digit1, control: true):
             () => _navigate(_Page.dashboard),
         const SingleActivator(LogicalKeyboardKey.digit2, control: true):
@@ -217,6 +351,7 @@ class _ShellState extends State<_Shell> {
         const SingleActivator(LogicalKeyboardKey.comma, control: true):
             () => _navigate(_Page.settings),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+        },
         if (_tray case final tray?)
           const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
               () => unawaited(tray.exit()),
@@ -244,21 +379,30 @@ class _ShellState extends State<_Shell> {
   Widget _buildLayout(BuildContext context, BoxConstraints constraints) {
     final media = MediaQuery.of(context);
     final compact = constraints.maxWidth < 860 || media.textScaler.scale(1) > 1.25;
-    final reduced = _preview.appearance.motion.reduce(media.disableAnimations);
-    final motion = reduced ? Duration.zero : const Duration(milliseconds: 200);
-    final content = _buildContent(context, compact, motion);
-    final shell = constraints.maxWidth < 560
+    final reduced = PreviewMotion.reduced(context);
+    final motion = PreviewMotion.duration(context, PreviewMotion.selection);
+    final content = _mode == DesktopMode.pro ? _buildContent(context, compact, motion) : null;
+    final shell = _mode == DesktopMode.simple
+        ? SimpleShell(
+            controller: _preview, visible: _windowVisible, quickMenu: _quickMenu(),
+            onOpenPro: () => unawaited(_changeMode(DesktopMode.pro)),
+          )
+        : constraints.maxWidth < 560
         ? Column(children: [
-            Expanded(child: content),
+            Expanded(child: content!),
             _Navigation(page: _page, onSelect: _navigate, motion: motion, compact: true, horizontal: true),
           ])
         : Row(children: [
             _Sidebar(
               compact: compact || _sidebarCollapsed, page: _page, onSelect: _navigate, motion: motion,
               controller: _preview,
-              toggleCollapse: compact ? null : () => setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+              quickMenu: _quickMenu(),
+              toggleCollapse: compact ? null : () {
+                setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+                unawaited(_saveView({'pro_sidebar_collapsed': _sidebarCollapsed}));
+              },
             ),
-            Expanded(child: content),
+            Expanded(child: content!),
           ]);
     return TickerMode(
       enabled: _windowVisible,
@@ -291,13 +435,23 @@ class _ShellState extends State<_Shell> {
       _Page.nodes => NodesPage(
         controller: _preview,
         search: _search,
+        onNodeEditorRequest: (method, params) => _preview.requestPage(method.wireName, params),
         searchFocus: _searchFocus,
         favoritesOnly: _favorites,
-        onFavoritesChanged: (value) => setState(() => _favorites = value),
+        onFavoritesChanged: (value) {
+          setState(() => _favorites = value);
+          unawaited(_saveView({'pro_favorites_only': value}));
+        },
         sort: _nodeSort,
-        onSort: (value) => setState(() => _nodeSort = value),
+        onSort: (value) {
+          setState(() => _nodeSort = value);
+          unawaited(_saveView({'pro_node_sort': value == NodeSort.original ? 'default' : value.name}));
+        },
         grid: _nodeGrid,
-        onGrid: (value) => setState(() => _nodeGrid = value),
+        onGrid: (value) {
+          setState(() => _nodeGrid = value);
+          unawaited(_saveView({'pro_node_grid': value}));
+        },
         onTestNodes: _preview.testNodes,
         onCopyNodes: _preview.copyNodes,
         onDeleteNodes: _preview.deleteNodes,
@@ -399,15 +553,9 @@ class _ShellState extends State<_Shell> {
               Expanded(
                 child: PageStorage(
                   bucket: _storage,
-                  child: TweenAnimationBuilder<double>(
+                  child: PreviewPageTransition(
                     key: ValueKey(_page),
-                    tween: Tween(begin: motion == Duration.zero ? 1.0 : 0.0, end: 1.0),
-                    duration: motion,
-                    curve: Curves.easeOutCubic,
-                    builder: (context, progress, child) => Transform.translate(
-                      offset: Offset(0, (1 - progress) * 5),
-                      child: Opacity(opacity: progress, child: child),
-                    ),
+                    animate: motion != Duration.zero,
                     child: page,
                   ),
                 ),
@@ -427,6 +575,7 @@ class _Sidebar extends StatelessWidget {
     required this.onSelect,
     required this.motion,
     required this.controller,
+    required this.quickMenu,
     this.toggleCollapse,
   });
 
@@ -435,6 +584,7 @@ class _Sidebar extends StatelessWidget {
   final ValueChanged<_Page> onSelect;
   final Duration motion;
   final PreviewController controller;
+  final Widget quickMenu;
   final VoidCallback? toggleCollapse;
 
   @override
@@ -494,6 +644,7 @@ class _Sidebar extends StatelessWidget {
                     : Icons.keyboard_double_arrow_left_rounded),
               ),
             ),
+          Align(alignment: compact ? Alignment.center : Alignment.centerLeft, child: quickMenu),
           Divider(color: context.colors.outline),
           Padding(
             padding: EdgeInsets.fromLTRB(compact ? 0 : 8, 8, 0, 14),
