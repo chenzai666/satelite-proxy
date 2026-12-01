@@ -180,7 +180,7 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
 
   Future<(List<RouteJson>, List<RouteJson>)> _choices() async {
     final nodes = routeRows(await widget.request('nodes', {}));
-    if (!mounted) return (nodes, []);
+    if (!mounted) return (nodes, const <RouteJson>[]);
     final chains = responseObject(await widget.request('chain_list', {}));
     return (nodes, routeRows(chains['chains']));
   }
@@ -368,7 +368,7 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
           const Divider(height: 28),
           _detailHeader(selected),
           if (_detailsBusy) const LinearProgressIndicator(),
-          if (_geoSet(selected) case final (matcher, key))
+          if (_geoSet(selected) case (final matcher, final key))
             _geodataPanel(matcher, key)
           else if (selected['remote'] case final RouteJson remote)
             ..._remoteDetails(selected, remote)

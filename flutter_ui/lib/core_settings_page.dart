@@ -330,9 +330,8 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
           ),
           FilledButton(
             onPressed: _canWrite ? () => _download(kind) : null,
-            child: Text(installed
-                ? check?['update_available'] == true ? '更新稳定版' : '重新下载稳定版'
-                : '下载稳定版'),
+            child: Text(!installed ? '下载稳定版' :
+                (check?['update_available'] == true ? '更新稳定版' : '重新下载稳定版')),
           ),
           if (kind == 'xray' && preview != null)
             OutlinedButton(

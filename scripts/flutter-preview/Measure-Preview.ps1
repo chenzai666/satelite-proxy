@@ -761,8 +761,9 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
             if ($scenario -eq 'overview') {
                 Assert-PortsFree
                 if ($App -eq 'flutter') {
-                    # 概览已核对原生标题。960-DIP 客户区内的电源按钮位于连接卡右侧。
-                    $clicked = [PreviewWindow]::ClickClient($window, 855, 148)
+                    # 960 DIP 下用双列布局。按钮位于左侧状态卡的右上角。
+                    $fallbackX = if ([version]$build.preview_version -ge [version]'0.2.5') { 486 } else { 855 }
+                    $clicked = [PreviewWindow]::ClickClient($window, $fallbackX, 148)
                     $check.proxy_start = @{ method = 'native_click'; clicked = $clicked }
                     if (-not $clicked) { throw '无法点击 Flutter 概览的代理启动按钮。' }
                 } else {
