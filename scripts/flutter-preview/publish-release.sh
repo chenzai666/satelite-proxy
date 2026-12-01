@@ -70,6 +70,8 @@ sha256sum "$installer" "$portable" "$evidence" > SHA256SUMS.txt
 Windows x64 Flutter 预览版提供安装 EXE 和便携 ZIP。安装包使用当前用户范围，安装后可从开始菜单打开。解压便携包后运行 `satelite_flutter.exe`，请保留整套文件。两种形式均使用各自程序目录中的 `preview-data`。
 
 - 概览重新布局。出口 IP、节点名称、启停动效同卡呈现，实时流量与运行信息紧凑排布。
+- 恢复粒子、经典、笑脸三种首页动效，提供标准、跟随系统、减少三个档位。
+- 概览可切换规则、全局、直连。原生日志页支持应用与内核日志、级别、搜索和复制。
 - 窗口关闭后收进托盘。点击托盘图标恢复界面，从托盘菜单退出并恢复 Windows 接管设置。
 - 在概览选择关闭、系统代理或 TUN。TUN 需要 Windows 管理员授权。
 - 代理配置、选点、内核启动与停止继续由 Rust 处理。
@@ -78,6 +80,12 @@ Windows x64 Flutter 预览版提供安装 EXE 和便携 ZIP。安装包使用当
 Windows CI 已检查安装、卸载及数据保留，另检查关窗后继续转发、系统代理和 TUN 的切换与退出恢复。
 
 EOF
+  if [[ "$version" == 0.2.2 ]]; then
+    cat <<'EOF'
+本次扩展配置和流量页。配置可浏览、查看详情及在停核时选用，流量可过滤实时、历史和失败记录。侧栏扩展为六个页面。外观提供深浅主题、强调色和独立辉光色；节点支持列表／网格、排序、收藏和复制分享链接。正式版高级规则、订阅自动更新和服务分流诊断仍在迁移。
+
+EOF
+  fi
   cat report/comparison.md
   printf '\n构建提交 `%s`。验证任务 https://github.com/%s/actions/runs/%s 。\n' "$sha" "$GITHUB_REPOSITORY" "$RELEASE_RUN"
   if [[ "$sha" != "$test_sha" ]]; then
