@@ -70,7 +70,7 @@ function Install-Fixture([string]$Root) {
 }
 
 function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null, [switch]$ExpectError, [int]$TimeoutSeconds = 15) {
-    $request = @{ id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Compress
+    $request = @{ id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Depth 64 -Compress
     $Process.StandardInput.WriteLine($request)
     $Process.StandardInput.Flush()
     $line = $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds($TimeoutSeconds)).GetAwaiter().GetResult()
