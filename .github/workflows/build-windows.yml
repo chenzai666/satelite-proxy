@@ -19,6 +19,10 @@ on:
         description: 发布通过流量对照及接管测试的 Flutter 预览任务编号
         type: string
         default: ''
+      preview_release_prepare:
+        description: 仅生成已经过验证的 Flutter Release 文件
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -86,13 +90,24 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_RUN: ${{ inputs.preview_release_run }}
+      PREPARE_ONLY: ${{ inputs.preview_release_prepare }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: 发布 Windows Flutter 安装包、便携包和实测报告
+        id: preview_release
         shell: bash
         run: bash scripts/flutter-preview/publish-release.sh
+      - name: 保存 Flutter Release 文件
+        if: inputs.preview_release_prepare
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: satelite-flutter-release-${{ inputs.preview_release_run }}
+          path: ${{ steps.preview_release.outputs.release_files }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   build:
     if: github.ref_name != 'flutter-preview'

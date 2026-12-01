@@ -93,6 +93,14 @@ EOF
   fi
 } > release-notes.md
 
+if [[ "${PREPARE_ONLY:-false}" == true ]]; then
+  mkdir release-files
+  mv -- "$installer" "$portable" "$evidence" SHA256SUMS.txt release-notes.md release-files/
+  printf '%s\n%s\n' "$tag" "$test_sha" > release-files/release-target.txt
+  printf 'release_files=%s\n' "$stage/release-files" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
 if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
   gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$test_sha" --draft \
     --prerelease --latest=false --title "Satelite Flutter $version 预览版" --notes-file release-notes.md
