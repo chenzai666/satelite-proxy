@@ -115,10 +115,10 @@ class Panel extends StatelessWidget {
   final EdgeInsets padding;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: Theme.of(context).cardColor,
-      border: Border.all(color: context.colors.outline),
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).cardColor,
+    shape: RoundedRectangleBorder(
+      side: BorderSide(color: context.colors.outline),
       borderRadius: BorderRadius.circular(20),
     ),
     child: Padding(padding: padding, child: child),
