@@ -10,6 +10,8 @@ mod core_selection;
 mod domain;
 mod error;
 #[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_appearance;
+#[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_backend;
 mod log_listener;
 mod log_retention;

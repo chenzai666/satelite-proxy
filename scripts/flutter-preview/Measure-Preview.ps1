@@ -100,11 +100,34 @@ function Test-Backend {
         $selected = Invoke-BackendRpc $process 5 'select_node' @{ id = $imported[0].id }
         if ($selected.current_node_id -ne $imported[0].id -or $selected.running -ne $false -or
             $selected.capture_mode -ne 'off') { throw 'Rust IPC 选点校验失败。' }
+        $appearance = Invoke-BackendRpc $process 6 'get_dashboard_appearance'
+        if ($appearance.hero_style -cne 'particle' -or $appearance.ui_motion -cne 'standard') {
+            throw 'Flutter 动效默认设置错误。'
+        }
+        $null = Invoke-BackendRpc $process 7 'set_dashboard_appearance' @{ hero_style = 'smiley'; ui_motion = 'reduced' }
+        $saved = Invoke-BackendRpc $process 8 'get_dashboard_appearance'
+        $persisted = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json
+        if ($saved.hero_style -cne 'smiley' -or $saved.ui_motion -cne 'reduced' -or
+            $persisted.settings.hero_style -cne $saved.hero_style -or $persisted.settings.ui_motion -cne $saved.ui_motion) {
+            throw 'Flutter 动效设置未正确保留。'
+        }
+        $logReport = Invoke-BackendRpc $process 9 'logs_read' @{ source = 'app'; minLevel = 'info' }
+        $logBatch = $logReport.batch
+        if (-not $logBatch.Contains('entries') -or -not $logBatch.Contains('cursor') -or
+            -not $logBatch.Contains('session')) { throw 'Flutter 应用日志未按批次返回。' }
+        $coreLogs = Invoke-BackendRpc $process 10 'logs_read' @{ source = 'singbox' }
+        if (-not $coreLogs.Contains('lines') -or $coreLogs.revision -cnotmatch '^[0-9a-f]{16}$') {
+            throw 'Flutter 内核日志未按版本返回。'
+        }
+        $route = Invoke-BackendRpc $process 11 'set_outbound_mode' @{ mode = 'direct' }
+        if ($route.running -or $route.outbound_mode -cne 'direct' -or $route.capture_mode -cne 'off') {
+            throw 'Flutter 停核时设置路由模式返回了错误状态。'
+        }
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -OperationTimeoutSec 5)
         if ([PreviewWindow]::Find($process.Id) -ne [IntPtr]::Zero -or $children.Count -ne 0) {
             throw 'Rust IPC 后端出现了可见窗口或子进程。'
         }
-        $null = Invoke-BackendRpc $process 6 'shutdown'
+        $null = Invoke-BackendRpc $process 12 'shutdown'
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -112,6 +135,7 @@ function Test-Backend {
             status = $status; fixture_node_count = $rows.Count; imported = $import
             selected_node_id = $selected.current_node_id; visible_hwnd = $false; child_processes = 0
             exit_code = $process.ExitCode
+            appearance_persisted = $true; application_logs = $true; core_logs = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }
@@ -352,6 +376,29 @@ function Read-FlutterScenario([IntPtr]$Window, [string]$Scenario) {
     [pscustomobject]@{ confirmed = $false; method = 'native_title'; title = $title; expected = $expected }
 }
 
+function Confirm-FlutterAuxiliaryPages([IntPtr]$Window, [int]$Round) {
+    foreach ($page in @(
+        @{ name = 'logs'; title = '日志'; y = 216 },
+        @{ name = 'settings'; title = '设置'; y = 270 }
+    )) {
+        if (-not [PreviewWindow]::ClickClient($Window, 80, $page.y)) {
+            throw "无法点击 Flutter $($page.title) 导航。"
+        }
+        $expected = "Satelite · Flutter · $($page.title) · $($nodes.Count)"
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ([PreviewWindow]::Title($Window) -cne $expected) {
+            if ($clock.Elapsed.TotalSeconds -ge 10) {
+                throw "未确认 Flutter $($page.title) 页面。"
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        $file = "flutter-$Round-$($page.name).png"
+        if ((Save-Client $Window "$out/$file") -cne $file) {
+            throw "无法保存 Flutter $($page.title) 页面截图。"
+        }
+    }
+}
+
 function Save-Client([IntPtr]$Window, [string]$Path) {
     try {
         Add-Type -AssemblyName System.Drawing.Common
@@ -549,6 +596,9 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
                 }
             }
             Measure-Page $App $Round $scenario $window $job $coreExe $activeCore $targetWidth $targetHeight $dpi $check
+            if ($App -eq 'flutter' -and $scenario -eq 'overview') {
+                Confirm-FlutterAuxiliaryPages $window $Round
+            }
         }
         Assert-ProxyUnchanged
     } catch {

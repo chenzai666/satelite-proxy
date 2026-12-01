@@ -4,6 +4,35 @@ use crate::state::AppState;
 use serde::Serialize;
 use tauri::State;
 
+pub(crate) struct AppLogQuery<'a> {
+    pub min_level: LogLevel,
+    pub limit: usize,
+    pub query: Option<&'a str>,
+    pub after_id: Option<u64>,
+}
+
+pub(crate) fn read_application_logs(query: AppLogQuery<'_>) -> LogBatch {
+    app_log::list(
+        query.min_level,
+        query.limit.clamp(1, 2_000),
+        query.query,
+        query.after_id,
+    )
+}
+
+pub(crate) fn clear_application_logs() -> Result<(), String> {
+    app_log::clear()
+}
+
+pub(crate) fn log_core_kind(kind: &str) -> Option<CoreKind> {
+    match kind {
+        "singbox" => Some(CoreKind::SingBox),
+        "xray" => Some(CoreKind::Xray),
+        "mihomo" => Some(CoreKind::Mihomo),
+        _ => None,
+    }
+}
+
 #[tauri::command]
 pub async fn list_app_logs(
     min_level: Option<String>,
@@ -16,8 +45,12 @@ pub async fn list_app_logs(
             .as_deref()
             .and_then(LogLevel::parse)
             .unwrap_or(LogLevel::Info);
-        let limit = limit.unwrap_or(500).clamp(1, 2_000);
-        Ok(app_log::list(level, limit, query.as_deref(), after_id))
+        Ok(read_application_logs(AppLogQuery {
+            min_level: level,
+            limit: limit.unwrap_or(500),
+            query: query.as_deref(),
+            after_id,
+        }))
     })
     .await
     .map_err(|e| format!("list logs task: {e}"))?
@@ -25,7 +58,7 @@ pub async fn list_app_logs(
 
 #[tauri::command(async)]
 pub fn clear_app_logs() -> Result<(), String> {
-    app_log::clear()
+    clear_application_logs()
 }
 
 /// Frontend crash/error sink: render exceptions (ErrorBoundary catches),
@@ -64,17 +97,23 @@ pub fn get_core_log_tail(
     limit: Option<usize>,
     kind: Option<String>,
 ) -> Result<CoreLogTail, String> {
-    let limit = limit.unwrap_or(300).clamp(1, 1_000);
-    let runtime = state.lock_runtime();
-    let tail = match kind.as_deref() {
-        Some("singbox") => runtime.core_log_tail_for(CoreKind::SingBox, limit),
-        Some("xray") => runtime.core_log_tail_for(CoreKind::Xray, limit),
-        Some("mihomo") => runtime.core_log_tail_for(CoreKind::Mihomo, limit),
+    Ok(read_core_log(
+        &state,
         // Legacy / default: whatever the main manager last ran.
-        _ => runtime.core.core_log_tail(limit),
+        kind.as_deref().and_then(log_core_kind),
+        limit.unwrap_or(300),
+    ))
+}
+
+pub(crate) fn read_core_log(state: &AppState, kind: Option<CoreKind>, limit: usize) -> CoreLogTail {
+    let limit = limit.clamp(1, 1_000);
+    let runtime = state.lock_runtime();
+    let tail = match kind {
+        Some(kind) => runtime.core_log_tail_for(kind, limit),
+        None => runtime.core.core_log_tail(limit),
     };
     drop(runtime);
-    Ok(match tail {
+    match tail {
         Some((path, lines)) => CoreLogTail {
             path: Some(path.display().to_string()),
             lines,
@@ -83,7 +122,7 @@ pub fn get_core_log_tail(
             path: None,
             lines: Vec::new(),
         },
-    })
+    }
 }
 
 /// Truncate the current-hour log file of the given core (same manager
@@ -91,14 +130,13 @@ pub fn get_core_log_tail(
 /// writes is cleared — previous hours' rotated files stay for retention.
 #[tauri::command(async)]
 pub fn clear_core_log(state: State<'_, AppState>, kind: String) -> Result<(), String> {
-    let parsed = match kind.as_str() {
-        "singbox" => CoreKind::SingBox,
-        "xray" => CoreKind::Xray,
-        "mihomo" => CoreKind::Mihomo,
-        _ => return Err(format!("unknown core kind: {kind}")),
-    };
+    let kind = log_core_kind(&kind).ok_or_else(|| format!("unknown core kind: {kind}"))?;
+    clear_selected_core_log(&state, kind)
+}
+
+pub(crate) fn clear_selected_core_log(state: &AppState, kind: CoreKind) -> Result<(), String> {
     state
         .lock_runtime()
-        .core_log_clear_for(parsed)
+        .core_log_clear_for(kind)
         .map_err(|e| e.to_string())
 }

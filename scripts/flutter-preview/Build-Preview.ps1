@@ -141,6 +141,8 @@ try {
     $cargoArgs = @('build','--manifest-path',"$tauri/Cargo.toml",'--locked','--bin','satelite-proxy',
         '--features','flutter-preview,tauri/custom-protocol')
     Invoke-Checked cargo ($cargoArgs + '--release')
+    Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
+        '--features','flutter-preview,tauri/custom-protocol','flutter_backend::tests::')
     if ($DebugBackend) { Invoke-Checked cargo $cargoArgs }
 } finally {
     Pop-Location

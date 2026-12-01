@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'backend.dart';
+import 'dashboard_appearance.dart';
+import 'dashboard_visual.dart';
 
 final class PreviewController extends ChangeNotifier {
   PreviewController(this._notice);
@@ -14,11 +16,13 @@ final class PreviewController extends ChangeNotifier {
   PreviewBackend? _backend;
   Future<void>? _opening;
   Future<void>? _statusFlight;
+  Future<Object?>? _logsFlight;
   Future<void>? _operationFlight;
   Future<bool>? _shutdownFlight;
   Timer? _nextPoll;
   bool _visible = false;
   bool _closed = false;
+  int _backendGeneration = 0;
 
   String? operation;
   String? testingNode;
@@ -27,10 +31,12 @@ final class PreviewController extends ChangeNotifier {
   ExitInfo? exitInfo;
   List<ProxyNode>? nodes;
   List<({int up, int down})> traffic = const [];
+  DashboardAppearance appearance = const DashboardAppearance();
 
   bool get connecting => _opening != null;
   bool get exiting => _shutdownFlight != null;
   bool get connected => _backend?.connected == true && connectionError == null;
+  int get backendGeneration => _backendGeneration;
   bool get ready => connected && status.value != null;
   bool get canConnect =>
       !_closed && !exiting && !connecting && !connected && operation == null;
@@ -76,6 +82,7 @@ final class PreviewController extends ChangeNotifier {
 
       final backend = await PreviewBackend.open();
       _backend = backend;
+      _backendGeneration++;
       if (_closed) {
         unawaited(backend.close());
         return;
@@ -94,6 +101,11 @@ final class PreviewController extends ChangeNotifier {
       // focus. The first snapshot must work independently of the poll timer.
       await _readStatus(backend);
       if (!_closed && ready && identical(backend, _backend)) {
+        try {
+          appearance = DashboardAppearance.fromJson(await backend.request('get_dashboard_appearance'));
+        } on BackendFailure {
+          if (!_closed) _notice('无法读取首页动效设置。');
+        }
         try {
           await _loadNodes(backend);
         } on BackendFailure {
@@ -120,7 +132,7 @@ final class PreviewController extends ChangeNotifier {
   void _schedule({bool immediate = false}) {
     _nextPoll?.cancel();
     if (_closed || exiting || !_visible || !connected || connecting ||
-        operation != null || _statusFlight != null) {
+        operation != null || _statusFlight != null || _logsFlight != null) {
       return;
     }
     _nextPoll = Timer(
@@ -132,7 +144,7 @@ final class PreviewController extends ChangeNotifier {
   void _poll() {
     final backend = _backend;
     if (_closed || exiting || !_visible || !connected || backend == null ||
-        operation != null || _statusFlight != null) {
+        operation != null || _statusFlight != null || _logsFlight != null) {
       return;
     }
     final flight = _readStatus(backend);
@@ -213,6 +225,7 @@ final class PreviewController extends ChangeNotifier {
       // Let the current status read complete before sending user commands.
       // This bounds the queue and prevents old snapshots overwriting updates.
       await _statusFlight;
+      await _logsFlight?.then<void>((_) {}, onError: (Object _) {});
       if (_closed || exiting || !connected || !identical(backend, _backend)) {
         return false;
       }
@@ -249,6 +262,41 @@ final class PreviewController extends ChangeNotifier {
     });
   }
 
+  Future<void> setDashboardStyle(DashboardVisualStyle style) =>
+      _updateDashboardAppearance({'hero_style': style.name});
+
+  Future<void> setUiMotion(UiMotion motion) =>
+      _updateDashboardAppearance({'ui_motion': motion.name});
+
+  Future<void> _updateDashboardAppearance(Map<String, Object?> patch) async {
+    await _run('set_dashboard_appearance', '保存界面动效设置失败。', (backend) async {
+      appearance = DashboardAppearance.fromJson(
+        await backend.request('set_dashboard_appearance', params: patch),
+      );
+    });
+  }
+
+  Future<Object?> requestLogs(String method, Map<String, Object?> params) async {
+    final backend = _backend;
+    if (!canRequest || backend == null || _logsFlight != null) {
+      throw BackendFailure.unavailable;
+    }
+    final flight = () async {
+      await _statusFlight;
+      if (_closed || exiting || !identical(backend, _backend)) {
+        throw BackendFailure.disconnected;
+      }
+      return backend.request(method, params: params);
+    }();
+    _logsFlight = flight;
+    try {
+      return await flight;
+    } finally {
+      _logsFlight = null;
+      _schedule();
+    }
+  }
+
   Future<void> _loadNodes(PreviewBackend backend) async {
     final result = await backend.request('nodes');
     if (result is! List) throw BackendFailure.reply;
@@ -279,6 +327,14 @@ final class PreviewController extends ChangeNotifier {
         '切换接管模式未完成。请核对当前模式，确认 Windows 授权后重试。',
         params: {'mode': mode.name},
         shouldChange: (fresh) => fresh.captureMode != mode,
+      );
+
+  Future<bool> setOutboundMode(OutboundMode mode) =>
+      _changeStatus(
+        'set_outbound_mode',
+        '无法应用出站模式，请查看内核状态后重试。',
+        params: {'mode': mode.name},
+        shouldChange: (fresh) => fresh.outboundMode != mode.name,
       );
 
   Future<void> selectNode(String id) async {
@@ -382,6 +438,7 @@ final class PreviewController extends ChangeNotifier {
       await _opening;
       await _operationFlight;
       await _statusFlight;
+      await _logsFlight?.then<void>((_) {}, onError: (Object _) {});
       final backend = _backend;
       if (backend != null) {
         await backend.shutdown();

@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiMotion {
+    #[default]
+    Standard,
+    System,
+    Reduced,
+}
+
 /// Clash-style outbound routing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -333,6 +342,8 @@ pub struct AppSettings {
     /// Overview hero visual: `particle` | `classic` | `smiley`.
     #[serde(default = "default_hero_style")]
     pub hero_style: String,
+    #[serde(default)]
+    pub ui_motion: UiMotion,
     /// Frosted-glass look for the repeated glass controls (seg / buttons /
     /// switches). Default true — measured memory cost is ~0 (backdrop blur
     /// costs frame-compositing time, not resident memory; see
@@ -542,6 +553,7 @@ impl Default for AppSettings {
             accent: default_accent(),
             glow_color: default_glow_color(),
             hero_style: default_hero_style(),
+            ui_motion: UiMotion::default(),
             glass_frost: default_glass_frost(),
             tray_icon: TrayIconStyle::default(),
             unload_ui_on_tray: default_unload_ui_on_tray(),

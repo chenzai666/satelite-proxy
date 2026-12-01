@@ -9,6 +9,8 @@ import 'package:window_manager/window_manager.dart';
 
 import 'appearance.dart';
 import 'dashboard.dart';
+import 'dashboard_appearance.dart';
+import 'logs.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
 import 'windows_tray.dart';
@@ -42,7 +44,9 @@ class SateliteApp extends StatelessWidget {
 
 enum _Page {
   dashboard('概览', Icons.dashboard_outlined, Icons.dashboard_rounded, 'Ctrl+1'),
-  nodes('节点', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2');
+  nodes('节点', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2'),
+  logs('日志', Icons.article_outlined, Icons.article_rounded, 'Ctrl+5'),
+  settings('设置', Icons.settings_outlined, Icons.settings_rounded, 'Ctrl+,');
 
   const _Page(this.label, this.outline, this.filled, this.shortcut);
 
@@ -166,6 +170,10 @@ class _ShellState extends State<_Shell> {
             () => _navigate(_Page.dashboard),
         const SingleActivator(LogicalKeyboardKey.digit2, control: true):
             () => _navigate(_Page.nodes),
+        const SingleActivator(LogicalKeyboardKey.digit5, control: true):
+            () => _navigate(_Page.logs),
+        const SingleActivator(LogicalKeyboardKey.comma, control: true):
+            () => _navigate(_Page.settings),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
         if (_tray case final tray?)
           const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
@@ -180,12 +188,17 @@ class _ShellState extends State<_Shell> {
               final bottomNav = constraints.maxWidth < 560;
               final compact = constraints.maxWidth < 860 ||
                   MediaQuery.textScalerOf(context).scale(1) > 1.25;
-              final motion = MediaQuery.disableAnimationsOf(context)
+              final media = MediaQuery.of(context);
+              final reduced = _preview.appearance.motion.reduce(media.disableAnimations);
+              final motion = reduced
                   ? Duration.zero
-                  : const Duration(milliseconds: 160);
+                  : const Duration(milliseconds: 200);
               final content = TickerMode(
                 enabled: _windowVisible,
-                child: _buildContent(compact, motion),
+                child: MediaQuery(
+                  data: media.copyWith(disableAnimations: reduced),
+                  child: _buildContent(compact, motion),
+                ),
               );
               if (bottomNav) {
                 return Column(
@@ -231,6 +244,17 @@ class _ShellState extends State<_Shell> {
         searchFocus: _searchFocus,
         favoritesOnly: _favorites,
         onFavoritesChanged: (value) => setState(() => _favorites = value),
+      ),
+      _Page.settings => DashboardAppearancePage(
+        appearance: _preview.appearance,
+        enabled: _preview.canRequest,
+        onStyle: _preview.setDashboardStyle,
+        onMotion: _preview.setUiMotion,
+      ),
+      _Page.logs => LogsPage(
+        key: ValueKey(_preview.backendGeneration),
+        request: _preview.requestLogs,
+        visible: _windowVisible,
       ),
     };
     return Align(
@@ -455,14 +479,13 @@ class _Navigation extends StatelessWidget {
           onPressed: () => onSelect(item),
         ),
     ];
+    final position = 2 * page.index / (entries.length - 1) - 1;
     final slider = AnimatedAlign(
-      alignment: horizontal
-          ? (page == _Page.dashboard ? Alignment.centerLeft : Alignment.centerRight)
-          : (page == _Page.dashboard ? Alignment.topCenter : Alignment.bottomCenter),
+      alignment: horizontal ? Alignment(position, 0) : Alignment(0, position),
       duration: motion,
       curve: Curves.easeOutCubic,
       child: FractionallySizedBox(
-        widthFactor: horizontal ? 0.5 : 1,
+        widthFactor: horizontal ? 1 / entries.length : 1,
         child: Container(
           height: horizontal ? 49 : 48,
           decoration: BoxDecoration(
@@ -482,7 +505,12 @@ class _Navigation extends StatelessWidget {
           if (horizontal)
             Row(children: [for (final button in entries) Expanded(child: button)])
           else
-            Column(children: [entries[0], const SizedBox(height: 6), entries[1]]),
+            Column(children: [
+              for (final (index, entry) in entries.indexed) ...[
+                if (index != 0) const SizedBox(height: 6),
+                entry,
+              ],
+            ]),
         ],
       ),
     );

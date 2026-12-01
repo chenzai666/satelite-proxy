@@ -1,17 +1,30 @@
 //! Windows Flutter preview. Reuses Rust app state without creating a Tauri window.
 
-use crate::domain::CaptureMode;
+use crate::app_log::{LogBatch, LogLevel};
+use crate::commands::{
+    clear_application_logs, clear_selected_core_log, read_application_logs, read_core_log,
+    AppLogQuery,
+};
+use crate::core::CoreKind;
+use crate::domain::{CaptureMode, OutboundMode};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const APP_LOG_ROWS: usize = 800;
+const CORE_LOG_ROWS: usize = 400;
+const LOG_QUERY_BYTES: usize = 4096;
+const APP_LOG_TEXT_BYTES: usize = 512 * 1024;
+const CORE_LOG_TEXT_BYTES: usize = 512 * 1024;
+const LOG_LINE_BYTES: usize = 8 * 1024;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn active() -> bool {
@@ -24,6 +37,43 @@ struct Request {
     method: String,
     #[serde(default)]
     params: Value,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LogSource {
+    App,
+    Singbox,
+    Xray,
+    Mihomo,
+}
+
+impl LogSource {
+    fn core(self) -> Option<CoreKind> {
+        match self {
+            Self::App => None,
+            Self::Singbox => Some(CoreKind::SingBox),
+            Self::Xray => Some(CoreKind::Xray),
+            Self::Mihomo => Some(CoreKind::Mihomo),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LogReadParams {
+    source: LogSource,
+    min_level: Option<String>,
+    query: Option<String>,
+    after_id: Option<u64>,
+    session: Option<u64>,
+    revision: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogClearParams {
+    source: LogSource,
 }
 
 #[derive(Serialize)]
@@ -271,8 +321,27 @@ fn handle_request(
                 .ok_or("流量接管模式无效")?;
             serialize(change_capture(state, mode)?)
         }
+        "set_outbound_mode" => {
+            let mode =
+                OutboundMode::deserialize(&request.params["mode"]).map_err(|_| "出站模式无效")?;
+            serialize(
+                state
+                    .set_outbound_mode(mode, state.resource_dir.as_deref())
+                    .map_err(|error| error.to_string())?,
+            )
+        }
         "stop" => serialize(state.stop_proxy().map_err(|e| e.to_string())?),
         "import_text" => import_text(state, &request.params),
+        "get_dashboard_appearance" => {
+            serialize(crate::flutter_appearance::get(state).map_err(|e| e.to_string())?)
+        }
+        "set_dashboard_appearance" => {
+            let patch = crate::flutter_appearance::AppearancePatch::deserialize(&request.params)
+                .map_err(|_| "界面动效参数无效")?;
+            serialize(crate::flutter_appearance::update(state, patch).map_err(|e| e.to_string())?)
+        }
+        "logs_read" => read_logs(state, &request.params),
+        "logs_clear" => clear_logs(state, &request.params),
         "exit_ip" => {
             if !state.is_core_running() {
                 return Err("请先启动代理，再刷新出口 IP".into());
@@ -296,6 +365,123 @@ fn handle_request(
         }
         _ => Err("预览版不支持此操作".into()),
     }
+}
+
+fn read_logs(state: &AppState, params: &Value) -> Result<Value, String> {
+    let params = LogReadParams::deserialize(params).map_err(|_| "日志读取参数无效")?;
+    let status = state.proxy_status().map_err(|_| "无法读取内核运行状态")?;
+    let mut running_kinds = status.sidecar_kinds;
+    if status.running && !running_kinds.contains(&status.core_type) {
+        running_kinds.push(status.core_type);
+    }
+
+    if let Some(kind) = params.source.core() {
+        if params.min_level.is_some()
+            || params.query.is_some()
+            || params.after_id.is_some()
+            || params.session.is_some()
+            || params.revision.as_ref().is_some_and(|value| {
+                value.len() != 16 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return Err("内核日志读取参数无效".into());
+        }
+        let mut tail = read_core_log(state, Some(kind), CORE_LOG_ROWS);
+        let mut remaining = CORE_LOG_TEXT_BYTES;
+        let count = tail.lines.len();
+        for (index, line) in tail.lines.iter_mut().enumerate() {
+            truncate_log_text(line, LOG_LINE_BYTES.min(remaining / (count - index)));
+            remaining -= line.len();
+        }
+        let mut hasher = DefaultHasher::new();
+        tail.path.hash(&mut hasher);
+        tail.lines.hash(&mut hasher);
+        let revision = format!("{:016x}", hasher.finish());
+        let changed = params.revision.as_deref() != Some(revision.as_str());
+        let file = tail
+            .path
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(|name| name.to_str());
+        return Ok(json!({
+            "runningKinds": running_kinds,
+            "revision": revision,
+            "file": file,
+            "lines": changed.then_some(tail.lines),
+        }));
+    }
+
+    if params.revision.is_some()
+        || params.after_id.is_some() != params.session.is_some()
+        || params
+            .query
+            .as_ref()
+            .is_some_and(|query| query.len() > LOG_QUERY_BYTES)
+    {
+        return Err("应用日志读取参数无效".into());
+    }
+    let min_level = match params.min_level.as_deref() {
+        Some("trace") => LogLevel::Trace,
+        Some("debug") => LogLevel::Debug,
+        Some("info") | None => LogLevel::Info,
+        Some("warn") => LogLevel::Warn,
+        Some("error") => LogLevel::Error,
+        _ => return Err("日志级别无效".into()),
+    };
+    let read = |after_id| {
+        read_application_logs(AppLogQuery {
+            min_level,
+            limit: APP_LOG_ROWS,
+            query: params.query.as_deref(),
+            after_id,
+        })
+    };
+    let mut batch = read(params.after_id);
+    let replace = params.session != Some(batch.session);
+    if replace && params.after_id.is_some() {
+        batch = read(None);
+    }
+    bound_app_log_text(&mut batch);
+    Ok(json!({"runningKinds": running_kinds, "batch": batch, "replace": replace}))
+}
+
+fn bound_app_log_text(batch: &mut LogBatch) {
+    let mut remaining = APP_LOG_TEXT_BYTES;
+    let count = batch.entries.len();
+    for (index, entry) in batch.entries.iter_mut().enumerate() {
+        let share = remaining / (count - index);
+        truncate_log_text(&mut entry.target, 256.min(share));
+        truncate_log_text(
+            &mut entry.message,
+            LOG_LINE_BYTES.min(share - entry.target.len()),
+        );
+        remaining -= entry.target.len() + entry.message.len();
+    }
+}
+
+fn truncate_log_text(text: &mut String, limit: usize) {
+    if text.len() <= limit {
+        return;
+    }
+    const MARK: &str = "…";
+    let mut end = limit.saturating_sub(MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    if limit >= MARK.len() {
+        text.push_str(MARK);
+    }
+}
+
+fn clear_logs(state: &AppState, params: &Value) -> Result<Value, String> {
+    let params = LogClearParams::deserialize(params).map_err(|_| "日志清空参数无效")?;
+    match params.source.core() {
+        Some(kind) => clear_selected_core_log(state, kind),
+        None => clear_application_logs(),
+    }
+    .map_err(|_| "无法清空所选日志")?;
+    Ok(Value::Null)
 }
 
 fn start_preview(state: &AppState) -> Result<crate::runtime::ProxyStatus, String> {
@@ -426,6 +612,56 @@ fn import_text(state: &AppState, params: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_ipc_only_accepts_known_sources_and_parameters() {
+        let read = json!({"source": "xray", "revision": "0000000000000000"});
+        assert_eq!(
+            LogReadParams::deserialize(&read).unwrap().source.core(),
+            Some(CoreKind::Xray)
+        );
+        for invalid in [
+            json!({"source": "other"}),
+            json!({"source": "app", "path": "outside.log"}),
+            json!({"source": "singbox", "limit": 10_000}),
+        ] {
+            assert!(LogReadParams::deserialize(&invalid).is_err());
+        }
+        assert!(LogClearParams::deserialize(&json!({"source": "app"})).is_ok());
+        assert!(
+            LogClearParams::deserialize(&json!({"source": "app", "path": "outside.log"})).is_err()
+        );
+    }
+
+    #[test]
+    fn app_log_payload_is_bounded_without_dropping_cursor_rows() {
+        let mut batch = LogBatch {
+            entries: (1..=APP_LOG_ROWS as u64)
+                .map(|id| crate::app_log::LogEntry {
+                    id,
+                    ts_ms: 0,
+                    level: LogLevel::Info,
+                    target: "模块".repeat(200),
+                    message: "记录".repeat(2000),
+                })
+                .collect(),
+            cursor: APP_LOG_ROWS as u64,
+            session: 7,
+        };
+        bound_app_log_text(&mut batch);
+        assert_eq!(batch.entries.len(), APP_LOG_ROWS);
+        assert_eq!(batch.entries.last().unwrap().id, batch.cursor);
+        assert_eq!(batch.session, 7);
+        assert!(batch.entries.iter().all(|row| row.message.ends_with('…')));
+        assert!(
+            batch
+                .entries
+                .iter()
+                .map(|row| row.target.len() + row.message.len())
+                .sum::<usize>()
+                <= APP_LOG_TEXT_BYTES
+        );
+    }
 
     #[test]
     fn reads_buffered_frames_and_rejects_oversized_requests() {

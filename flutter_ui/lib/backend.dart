@@ -176,6 +176,13 @@ enum CaptureMode {
   };
 }
 
+enum OutboundMode {
+  rule('规则'), global('全局'), direct('直连');
+
+  const OutboundMode(this.label);
+  final String label;
+}
+
 final class ProxyStatus {
   ProxyStatus.fromJson(Map<String, Object?> json)
     : running = json['running'] == true,
@@ -190,6 +197,7 @@ final class ProxyStatus {
       currentNodeId = textField(json['current_node_id']),
       outboundMode = textField(json['outbound_mode']),
       captureMode = CaptureMode.fromJson(json['capture_mode']),
+      coreStartedAt = integerField(json['core_started_at']),
       memoryBytes = integerField(json['core_memory_bytes']),
       hasError = textField(json['error']) != null {
     if (json['running'] is! bool) throw BackendFailure.reply;
@@ -207,6 +215,7 @@ final class ProxyStatus {
   final String? currentNodeId;
   final String? outboundMode;
   final CaptureMode? captureMode;
+  final int? coreStartedAt;
   final int? memoryBytes;
   final bool hasError;
 

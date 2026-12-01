@@ -1,10 +1,9 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
 import 'backend.dart';
 import 'dashboard_metrics.dart';
+import 'dashboard_visual.dart';
 import 'preview_controller.dart';
 
 class DashboardPage extends StatelessWidget {
@@ -61,10 +60,14 @@ class _ConnectionCard extends StatelessWidget {
     final motion = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero : const Duration(milliseconds: 240);
     final node = controller.currentNode;
+    final started = running ? status?.coreStartedAt : null;
+    final elapsed = started == null ? null : DateTime.now().millisecondsSinceEpoch ~/ 1000 - started;
+    final uptime = elapsed == null || elapsed < 0 ? null : _clock(elapsed);
     final power = _PowerControl(
       running: running,
       busy: transitioning,
       tone: tone,
+      style: controller.appearance.heroStyle,
       onPressed: controller.canAct ? controller.toggleProxy : null,
     );
 
@@ -98,7 +101,7 @@ class _ConnectionCard extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _StateBadge(label: label, color: tone, icon: symbol),
+                    _StateBadge(label: label, color: tone, icon: symbol, uptime: uptime),
                     const SizedBox(height: 15),
                     exit,
                     Align(alignment: Alignment.center, child: power),
@@ -111,7 +114,7 @@ class _ConnectionCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _StateBadge(label: label, color: tone, icon: symbol),
+                          _StateBadge(label: label, color: tone, icon: symbol, uptime: uptime),
                           const SizedBox(height: 15),
                           exit,
                         ],
@@ -162,12 +165,17 @@ class _ConnectionCard extends StatelessWidget {
 
 const _detail = TextStyle(fontSize: 12, color: muted, fontFeatures: numeric);
 
+String _clock(int seconds) => [
+  seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60,
+].map((part) => part.toString().padLeft(2, '0')).join(':');
+
 class _StateBadge extends StatelessWidget {
-  const _StateBadge({required this.label, required this.color, required this.icon});
+  const _StateBadge({required this.label, required this.color, required this.icon, this.uptime});
 
   final String label;
   final Color color;
   final IconData icon;
+  final String? uptime;
 
   @override
   Widget build(BuildContext context) => Wrap(
@@ -177,6 +185,7 @@ class _StateBadge extends StatelessWidget {
     children: [
       const Text('代理状态', style: _detail),
       Tag(label, color: color, icon: icon),
+      if (uptime case final value?) Text(value, style: _detail, semanticsLabel: '运行时长 $value'),
     ],
   );
 }
@@ -251,12 +260,14 @@ class _PowerControl extends StatefulWidget {
     required this.running,
     required this.busy,
     required this.tone,
+    required this.style,
     required this.onPressed,
   });
 
   final bool running;
   final bool busy;
   final Color tone;
+  final DashboardVisualStyle style;
   final VoidCallback? onPressed;
 
   @override
@@ -269,7 +280,7 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
   );
 
   void _syncMotion() {
-    final animate = widget.running && !MediaQuery.disableAnimationsOf(context) &&
+    final animate = (widget.running || widget.busy) && !MediaQuery.disableAnimationsOf(context) &&
         TickerMode.of(context);
     if (animate && !_rotation.isAnimating) {
       _rotation.repeat();
@@ -287,7 +298,7 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
   @override
   void didUpdateWidget(covariant _PowerControl oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.running != widget.running) _syncMotion();
+    if (oldWidget.running != widget.running || oldWidget.busy != widget.busy) _syncMotion();
   }
 
   @override
@@ -302,37 +313,30 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox.square(
-          dimension: 110,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: RepaintBoundary(
-                    child: CustomPaint(painter: _OrbitPainter(_rotation, widget.tone)),
+        Semantics(
+          label: widget.busy ? '正在切换代理状态' : label,
+          button: true,
+          enabled: widget.onPressed != null,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: const ValueKey('proxy-power'),
+              customBorder: const CircleBorder(),
+              onTap: widget.onPressed,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  size: const Size.square(110),
+                  painter: DashboardVisualPainter(
+                    MediaQuery.disableAnimationsOf(context)
+                        ? const AlwaysStoppedAnimation(0.0) : _rotation,
+                    widget.tone,
+                    widget.style,
+                    running: widget.running,
+                    busy: widget.busy,
                   ),
                 ),
               ),
-              FilledButton(
-                key: const ValueKey('proxy-power'),
-                onPressed: widget.onPressed,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.square(60),
-                  padding: EdgeInsets.zero,
-                  shape: const CircleBorder(),
-                  backgroundColor: widget.running ? mint : raised,
-                  foregroundColor: widget.running ? const Color(0xFF082A25) : ink,
-                ),
-                child: widget.busy
-                    ? const Spinner(label: '正在切换代理状态')
-                    : Icon(
-                        widget.running ? Icons.stop_rounded : Icons.power_settings_new_rounded,
-                        size: 26,
-                        semanticLabel: label,
-                      ),
-              ),
-            ],
+            ),
           ),
         ),
         ExcludeSemantics(
@@ -343,35 +347,6 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
   }
 }
 
-class _OrbitPainter extends CustomPainter {
-  _OrbitPainter(this.rotation, this.tone) : super(repaint: rotation);
-
-  final Animation<double> rotation;
-  final Color tone;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final angle = rotation.value * math.pi * 2;
-    final stroke = Paint()..style = PaintingStyle.stroke;
-    canvas.drawCircle(center, 42, stroke..color = tone.withValues(alpha: 0.25));
-    canvas.drawCircle(center, 52, stroke..color = tone.withValues(alpha: 0.12));
-    for (final (radius, offset, sweep) in [(42.0, 0.0, 1.4), (52.0, 2.8, 0.7)]) {
-      final start = angle + offset;
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: radius),
-        start, sweep, false, stroke..color = tone.withValues(alpha: 0.68),
-      );
-      final point = center + Offset(math.cos(start + sweep), math.sin(start + sweep)) * radius;
-      canvas.drawCircle(point, 2, Paint()..color = tone);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_OrbitPainter oldDelegate) =>
-      oldDelegate.tone != tone || oldDelegate.rotation != rotation;
-}
-
 class _CaptureControl extends StatelessWidget {
   const _CaptureControl({required this.controller, required this.status});
 
@@ -380,53 +355,81 @@ class _CaptureControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final switching = controller.operation == 'set_capture_mode';
-    final outbound = switch (status?.outboundMode) {
-      'rule' => '规则',
-      'global' => '全局',
-      'direct' => '直连',
-      _ => '—',
-    };
+    final operation = controller.operation;
     return Wrap(
       alignment: WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 12,
       runSpacing: 8,
       children: [
-        const Text('流量接管', style: _detail),
-        Wrap(
-          spacing: 5,
-          runSpacing: 2,
-          children: [
-            for (final choice in CaptureMode.values)
-              MergeSemantics(
-                child: Semantics(
-                  identifier: 'capture-mode-${choice.name}',
-                  child: ChoiceChip(
-                    showCheckmark: false,
-                    side: BorderSide(color: status?.captureMode == choice ? mint.withValues(alpha: 0.3) : border),
-                    backgroundColor: canvas,
-                    selectedColor: const Color(0xFF244841),
-                    labelStyle: TextStyle(
-                      color: status?.captureMode == choice ? mint : muted, fontWeight: FontWeight.w600,
-                    ),
-                    label: Text(choice.label, semanticsLabel: '流量接管 ${choice.label}'),
-                    selected: status?.captureMode == choice,
-                    onSelected: controller.canAct
-                        ? (selected) {
-                            if (selected) controller.setCaptureMode(choice);
-                          }
-                        : null,
-                  ),
-                ),
-              ),
-          ],
+        _ModeControl(
+          title: '路由模式',
+          id: 'outbound-mode',
+          options: OutboundMode.values,
+          current: status?.outboundMode,
+          label: (mode) => mode.label,
+          onSelect: controller.canAct ? controller.setOutboundMode : null,
         ),
-        if (switching)
-          Semantics(liveRegion: true, child: const Text('正在切换接管模式', style: _detail))
-        else
-          Text('出站 · $outbound', style: _detail),
+        _ModeControl(
+          title: '流量接管',
+          id: 'capture-mode',
+          options: CaptureMode.values,
+          current: status?.captureMode?.name,
+          label: (mode) => mode.label,
+          onSelect: controller.canAct ? controller.setCaptureMode : null,
+        ),
+        if (operation == 'set_capture_mode' || operation == 'set_outbound_mode')
+          Semantics(liveRegion: true, child: const Text('正在应用模式', style: _detail)),
       ],
     );
   }
+}
+
+class _ModeControl<T extends Enum> extends StatelessWidget {
+  const _ModeControl({
+    required this.title,
+    required this.id,
+    required this.options,
+    required this.current,
+    required this.label,
+    required this.onSelect,
+  });
+
+  final String title;
+  final String id;
+  final List<T> options;
+  final String? current;
+  final String Function(T) label;
+  final ValueChanged<T>? onSelect;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 7,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text(title, style: _detail),
+      for (final option in options)
+        MergeSemantics(
+          child: Semantics(
+            identifier: '$id-${option.name}',
+            child: ChoiceChip(
+              showCheckmark: false,
+              side: BorderSide(color: current == option.name ? mint.withValues(alpha: 0.3) : border),
+              backgroundColor: canvas,
+              selectedColor: const Color(0xFF244841),
+              labelStyle: TextStyle(
+                color: current == option.name ? mint : muted,
+                fontWeight: FontWeight.w600,
+              ),
+              label: Text(label(option), semanticsLabel: '$title ${label(option)}'),
+              selected: current == option.name,
+              onSelected: onSelect == null ? null : (selected) {
+                if (selected) onSelect!(option);
+              },
+            ),
+          ),
+        ),
+    ],
+  );
 }
