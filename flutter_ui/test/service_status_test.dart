@@ -151,7 +151,7 @@ void main() {
     final monitor = fixture.monitor;
     try {
       monitor.update(session: 'running', enabled: true);
-      await tester.pump();
+      await tester.pump(Duration.zero);
       expect(fixture.requests, [_ids(_defaults)]);
       fixture.probes.single.finish();
       await tester.pump();
@@ -161,7 +161,7 @@ void main() {
       monitor.update(session: 'running', enabled: false);
       await tester.pump(const Duration(seconds: 15));
       monitor.update(session: 'running', enabled: true);
-      await tester.pump();
+      await tester.pump(Duration.zero);
 
       expect(fixture.requests, [_ids(_defaults)]);
       expect(monitor.results, beforeHide);
@@ -170,7 +170,7 @@ void main() {
       await tester.pump(const Duration(minutes: 6));
       expect(fixture.requests, [_ids(_defaults)]);
       monitor.update(session: 'running', enabled: true);
-      await tester.pump();
+      await tester.pump(Duration.zero);
       expect(fixture.requests, [_ids(_defaults), _ids(_defaults)]);
       fixture.probes.last.finish();
       await tester.pump();
@@ -189,13 +189,14 @@ void main() {
     try {
       monitor.restoreSelection(_selection(visible));
       monitor.update(session: 'old route', enabled: true);
-      await tester.pump();
+      await tester.pump(Duration.zero);
       expect(fixture.requests, [visible]);
 
       monitor.update(session: 'new route', enabled: true);
       await tester.pump();
       fixture.probes.first.finish(latencyMs: 919);
       await tester.pump();
+      await tester.pump(Duration.zero);
 
       expect(monitor.results, isEmpty);
       expect(fixture.requests, [visible, visible]);
@@ -221,7 +222,7 @@ void main() {
     final extras = _ids(['youtube', 'chatgpt', 'claude']);
     try {
       monitor.update(session: 'running', enabled: true);
-      await tester.pump();
+      await tester.pump(Duration.zero);
       expect(fixture.requests, [_ids(_defaults)]);
 
       await monitor.toggleVisible(extras[0]);
@@ -238,6 +239,7 @@ void main() {
 
       fixture.probes.first.finish();
       await tester.pump();
+      await tester.pump(Duration.zero);
       expect(fixture.requests, [_ids(_defaults), extras.take(2).toList()]);
       fixture.probes.last.finish();
       await tester.pump();
