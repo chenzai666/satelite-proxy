@@ -614,7 +614,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Row(
                 children: [
-                  const Spinner(),
+                  Icon(Icons.sync_rounded, size: 17, color: colors.primary),
                   const SizedBox(width: 10),
                   const Text('正在应用配置到内核…'),
                 ],
