@@ -273,7 +273,8 @@ void main() {
     try {
       monitor.update(session: 'running', enabled: true);
       await tester.pumpWidget(app());
-      await tester.pump();
+      await tester.pump(Duration.zero);
+      expect(monitor.pending, unorderedEquals(_ids(_defaults)));
       expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
 
       reduced = true;

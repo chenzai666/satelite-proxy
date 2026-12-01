@@ -51,8 +51,10 @@ void main() {
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     final openPro = find.byKey(const ValueKey('simple-open-pro'));
-    await tester.ensureVisible(openPro);
-    await tester.tap(openPro);
+    await tester.scrollUntilVisible(openPro, 160);
+    await tester.pumpAndSettle();
+    expect(openPro.hitTestable(), findsOneWidget);
+    await tester.tap(openPro.hitTestable());
     expect(openedPro, 1);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
