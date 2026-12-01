@@ -135,6 +135,18 @@ EOF
 
 EOF
   fi
+  if [[ "$version" == 0.3.0 ]]; then
+    cat <<'EOF'
+本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
+
+- 视觉升级：引入 `ColorScheme.fromSeed` Tonal 色阶与克制细描边卡片，新增深色纯黑（OLED）模式开关，重构紧凑侧栏、概览卡片、紧凑节点网格与双列配置卡，简洁模式同步升级。
+- 专业节点页：新增按订阅 / 协议 / 地区分组与折叠记忆、独立 TCP Ping 与真实延迟测速、Mihomo 策略组入口、节点二维码分享及 `Ctrl+V` 剪贴板追加节点。
+- 配置页：新增本地图片二维码扫描与 Windows 屏幕二维码扫描（离线解码并预填确认）、逐内核（sing-box / Mihomo / Xray）兼容报告。
+- 概览、流量、日志与设置：概览快捷菜单支持直接指定自写配置；流量页支持失败连接一键加规则（记忆上次规则集）、清空记录及跳转内核日志；日志页接入 Flutter 错误自动归档；设置页支持全局中英文切换与端口编辑失焦/离页自动保存。
+- Windows 桌面集成：托盘菜单补齐重启代理、流量接管切换、路由模式切换、复制环境变量与低内存模式开关；新增本地回环单实例唤醒与 `clash://` / `sing-box://` 深链交接，不抢占正式版协议关联。
+
+EOF
+  fi
   cat report/comparison.md
   printf '\n构建提交 `%s`。验证任务 https://github.com/%s/actions/runs/%s 。\n' "$sha" "$GITHUB_REPOSITORY" "$RELEASE_RUN"
   if [[ "$sha" != "$test_sha" ]]; then
