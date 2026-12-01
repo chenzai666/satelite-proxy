@@ -558,11 +558,15 @@ pub fn get_node_draft(state: State<'_, AppState>, id: String) -> Result<ManualNo
 /// included. Protocols without an interoperable share format return an error.
 #[tauri::command(async)]
 pub fn get_node_share_uri(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    share_node_uri(&state, &id)
+}
+
+pub(crate) fn share_node_uri(state: &AppState, id: &str) -> Result<String, String> {
     state
         .with_store(|store| {
             let node = store
-                .find_node(&id)
-                .ok_or_else(|| AppError::NotFound(id.clone()))?;
+                .find_node(id)
+                .ok_or_else(|| AppError::NotFound(id.to_owned()))?;
             serialize_share_uri(node).map_err(|reason| AppError::InvalidProxy {
                 name: node.name.clone(),
                 reason,

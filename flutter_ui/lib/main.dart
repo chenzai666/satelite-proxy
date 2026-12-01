@@ -13,6 +13,8 @@ import 'dashboard_appearance.dart';
 import 'logs.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
+import 'profiles_page.dart';
+import 'traffic_page.dart';
 import 'windows_tray.dart';
 
 const windowTitle = 'Satelite · Flutter';
@@ -37,7 +39,7 @@ class SateliteApp extends StatelessWidget {
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: previewTheme(),
+    theme: previewTheme(dark: false),
     home: const _Shell(),
   );
 }
@@ -45,6 +47,8 @@ class SateliteApp extends StatelessWidget {
 enum _Page {
   dashboard('概览', Icons.dashboard_outlined, Icons.dashboard_rounded, 'Ctrl+1'),
   nodes('节点', Icons.hub_outlined, Icons.hub_rounded, 'Ctrl+2'),
+  profiles('配置', Icons.folder_outlined, Icons.folder_rounded, 'Ctrl+3'),
+  traffic('流量', Icons.bar_chart_outlined, Icons.bar_chart_rounded, 'Ctrl+4'),
   logs('日志', Icons.article_outlined, Icons.article_rounded, 'Ctrl+5'),
   settings('设置', Icons.settings_outlined, Icons.settings_rounded, 'Ctrl+,');
 
@@ -73,7 +77,25 @@ class _ShellState extends State<_Shell> {
   bool _windowVisible = true;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
+  NodeSort _nodeSort = NodeSort.original;
+  bool _nodeGrid = false;
+  bool _sidebarCollapsed = false;
   String? _nativeTitle;
+  DashboardAppearance? _renderedAppearance;
+  late ThemeData _appearanceTheme;
+
+  ThemeData _themeFor(DashboardAppearance appearance) {
+    if (!identical(appearance, _renderedAppearance)) {
+      _appearanceTheme = previewTheme(
+        dark: appearance.dark,
+        accent: appearance.accent,
+        glow: appearance.glow,
+        frost: appearance.frost,
+      );
+      _renderedAppearance = appearance;
+    }
+    return _appearanceTheme;
+  }
 
   @override
   void initState() {
@@ -170,6 +192,10 @@ class _ShellState extends State<_Shell> {
             () => _navigate(_Page.dashboard),
         const SingleActivator(LogicalKeyboardKey.digit2, control: true):
             () => _navigate(_Page.nodes),
+        const SingleActivator(LogicalKeyboardKey.digit3, control: true):
+            () => _navigate(_Page.profiles),
+        const SingleActivator(LogicalKeyboardKey.digit4, control: true):
+            () => _navigate(_Page.traffic),
         const SingleActivator(LogicalKeyboardKey.digit5, control: true):
             () => _navigate(_Page.logs),
         const SingleActivator(LogicalKeyboardKey.comma, control: true):
@@ -181,58 +207,60 @@ class _ShellState extends State<_Shell> {
       },
       child: Focus(
         autofocus: true,
-        child: Scaffold(
-          body: ListenableBuilder(
-            listenable: _preview,
-            builder: (context, _) => LayoutBuilder(builder: (context, constraints) {
-              final bottomNav = constraints.maxWidth < 560;
-              final compact = constraints.maxWidth < 860 ||
-                  MediaQuery.textScalerOf(context).scale(1) > 1.25;
-              final media = MediaQuery.of(context);
-              final reduced = _preview.appearance.motion.reduce(media.disableAnimations);
-              final motion = reduced
-                  ? Duration.zero
-                  : const Duration(milliseconds: 200);
-              final content = TickerMode(
-                enabled: _windowVisible,
-                child: MediaQuery(
-                  data: media.copyWith(disableAnimations: reduced),
-                  child: _buildContent(compact, motion),
-                ),
-              );
-              if (bottomNav) {
-                return Column(
-                  children: [
-                    Expanded(child: content),
-                    _Navigation(
-                      page: _page,
-                      onSelect: _navigate,
-                      motion: motion,
-                      horizontal: true,
-                    ),
-                  ],
-                );
-              }
-              return Row(
-                children: [
-                  _Sidebar(
-                    compact: compact,
-                    page: _page,
-                    onSelect: _navigate,
-                    motion: motion,
-                    controller: _preview,
-                  ),
-                  Expanded(child: content),
-                ],
-              );
-            }),
-          ),
+        child: ListenableBuilder(
+          listenable: _preview,
+          builder: (context, _) {
+            final appearance = _preview.appearance;
+            return Theme(
+              data: _themeFor(appearance),
+              child: Scaffold(
+                body: LayoutBuilder(builder: _buildLayout),
+              ),
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildContent(bool compact, Duration motion) {
+  Widget _buildLayout(BuildContext context, BoxConstraints constraints) {
+    final media = MediaQuery.of(context);
+    final compact = constraints.maxWidth < 860 || media.textScaler.scale(1) > 1.25;
+    final reduced = _preview.appearance.motion.reduce(media.disableAnimations);
+    final motion = reduced ? Duration.zero : const Duration(milliseconds: 200);
+    final content = _buildContent(context, compact, motion);
+    final shell = constraints.maxWidth < 560
+        ? Column(children: [
+            Expanded(child: content),
+            _Navigation(page: _page, onSelect: _navigate, motion: motion, compact: true, horizontal: true),
+          ])
+        : Row(children: [
+            _Sidebar(
+              compact: compact || _sidebarCollapsed, page: _page, onSelect: _navigate, motion: motion,
+              controller: _preview,
+              toggleCollapse: compact ? null : () => setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+            ),
+            Expanded(child: content),
+          ]);
+    return TickerMode(
+      enabled: _windowVisible,
+      child: MediaQuery(
+        data: media.copyWith(disableAnimations: reduced),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(0.73, -1.1),
+              radius: 1.4,
+              colors: [context.colors.surfaceTint.withValues(alpha: 0.13), Colors.transparent],
+            ),
+          ),
+          child: shell,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContent(BuildContext themedContext, bool compact, Duration motion) {
     final page = switch (_page) {
       _Page.dashboard => DashboardPage(
         controller: _preview,
@@ -244,16 +272,33 @@ class _ShellState extends State<_Shell> {
         searchFocus: _searchFocus,
         favoritesOnly: _favorites,
         onFavoritesChanged: (value) => setState(() => _favorites = value),
+        sort: _nodeSort,
+        onSort: (value) => setState(() => _nodeSort = value),
+        grid: _nodeGrid,
+        onGrid: (value) => setState(() => _nodeGrid = value),
       ),
       _Page.settings => DashboardAppearancePage(
         appearance: _preview.appearance,
         enabled: _preview.canRequest,
         onStyle: _preview.setDashboardStyle,
         onMotion: _preview.setUiMotion,
+        onAppearance: _preview.updateAppearance,
       ),
       _Page.logs => LogsPage(
         key: ValueKey(_preview.backendGeneration),
-        request: _preview.requestLogs,
+        request: _preview.requestPage,
+        visible: _windowVisible,
+      ),
+      _Page.profiles => ProfilesPage(
+        key: ValueKey(_preview.backendGeneration),
+        request: (method, params) => _preview.requestPage(method.wireName, params),
+        available: _preview.ready,
+        allowChanges: _preview.canImport,
+        onImportText: _preview.importText,
+      ),
+      _Page.traffic => TrafficPage(
+        key: ValueKey(_preview.backendGeneration),
+        request: _preview.requestPage,
         visible: _windowVisible,
       ),
     };
@@ -308,7 +353,7 @@ class _ShellState extends State<_Shell> {
                     padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
                     child: Row(
                       children: [
-                        const Icon(Icons.error_outline, color: rose, size: 20),
+                        Icon(Icons.error_outline, color: themedContext.colors.error, size: 20),
                         const SizedBox(width: 8),
                         Expanded(child: Text(message)),
                         TextButton(
@@ -358,6 +403,7 @@ class _Sidebar extends StatelessWidget {
     required this.onSelect,
     required this.motion,
     required this.controller,
+    this.toggleCollapse,
   });
 
   final bool compact;
@@ -365,6 +411,7 @@ class _Sidebar extends StatelessWidget {
   final ValueChanged<_Page> onSelect;
   final Duration motion;
   final PreviewController controller;
+  final VoidCallback? toggleCollapse;
 
   @override
   Widget build(BuildContext context) {
@@ -372,11 +419,13 @@ class _Sidebar extends StatelessWidget {
     final label = connected
         ? '后端已连接'
         : controller.connectionError != null ? '后端未连接' : '正在连接后端';
-    return Container(
+    return AnimatedContainer(
+      duration: motion,
+      curve: Curves.easeOutCubic,
       width: compact ? 72 : 213,
-      decoration: const BoxDecoration(
-        color: sidebar,
-        border: Border(right: BorderSide(color: border)),
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainerLow,
+        border: Border(right: BorderSide(color: context.colors.outline)),
       ),
       padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 14),
       child: Column(
@@ -402,9 +451,26 @@ class _Sidebar extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 25),
-          _Navigation(page: page, onSelect: onSelect, motion: motion, compact: compact),
-          const Spacer(),
-          const Divider(color: border),
+          Expanded(
+            child: ListView(
+              primary: false,
+              padding: EdgeInsets.zero,
+              children: [
+                _Navigation(page: page, onSelect: onSelect, motion: motion, compact: compact),
+              ],
+            ),
+          ),
+          if (toggleCollapse != null)
+            Align(
+              alignment: compact ? Alignment.center : Alignment.centerLeft,
+              child: IconButton(
+                onPressed: toggleCollapse,
+                tooltip: compact ? '展开侧栏' : '折叠侧栏',
+                icon: Icon(compact ? Icons.keyboard_double_arrow_right_rounded
+                    : Icons.keyboard_double_arrow_left_rounded),
+              ),
+            ),
+          Divider(color: context.colors.outline),
           Padding(
             padding: EdgeInsets.fromLTRB(compact ? 0 : 8, 8, 0, 14),
             child: Tooltip(
@@ -415,12 +481,12 @@ class _Sidebar extends StatelessWidget {
                   Icon(
                     connected ? Icons.link_rounded : Icons.link_off_rounded,
                     size: 18,
-                    color: connected ? mint : muted,
+                    color: connected ? context.colors.tertiary : context.colors.onSurfaceVariant,
                     semanticLabel: compact ? label : null,
                   ),
                   if (!compact) ...[
                     const SizedBox(width: 9),
-                    Flexible(child: Text(label, style: const TextStyle(color: muted))),
+                    Flexible(child: Text(label, style: TextStyle(color: context.colors.onSurfaceVariant))),
                   ],
                 ],
               ),
@@ -489,15 +555,17 @@ class _Navigation extends StatelessWidget {
         child: Container(
           height: horizontal ? 49 : 48,
           decoration: BoxDecoration(
-            color: const Color(0xFF243640),
-            border: Border.all(color: const Color(0xFF35564F)),
+            color: Color.alphaBlend(
+              context.colors.primary.withValues(alpha: 0.14), context.colors.surfaceContainerLow,
+            ),
+            border: Border.all(color: context.colors.primary.withValues(alpha: 0.34)),
             borderRadius: BorderRadius.circular(12),
           ),
         ),
       ),
     );
     return Container(
-      color: horizontal ? sidebar : null,
+      color: horizontal ? context.colors.surfaceContainerLow : null,
       padding: horizontal ? const EdgeInsets.all(6) : EdgeInsets.zero,
       child: Stack(
         children: [
@@ -534,7 +602,7 @@ class _NavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? mint : muted;
+    final color = selected ? context.colors.primary : context.colors.onSurfaceVariant;
     return Semantics(
       button: true,
       selected: selected,
@@ -549,8 +617,8 @@ class _NavButton extends StatelessWidget {
             onTap: onPressed,
             excludeFromSemantics: true,
             borderRadius: BorderRadius.circular(12),
-            focusColor: mint.withValues(alpha: 0.18),
-            hoverColor: ink.withValues(alpha: 0.055),
+            focusColor: context.colors.primary.withValues(alpha: 0.18),
+            hoverColor: context.colors.onSurface.withValues(alpha: 0.055),
             child: SizedBox(
               height: centered ? 49 : 48,
               child: Padding(

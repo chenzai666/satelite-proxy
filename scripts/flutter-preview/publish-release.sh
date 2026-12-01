@@ -3,8 +3,6 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF_NAME:-}" == flutter-preview ]]
 [[ "${RELEASE_RUN:-}" =~ ^[0-9]+$ ]]
 
-version=0.2.1
-tag="flutter-preview-v$version"
 stage="$(mktemp -d "$RUNNER_TEMP/satelite-preview-publish.XXXXXX")"
 run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN")"
 jq -e --arg repo "$GITHUB_REPOSITORY" '
@@ -28,6 +26,8 @@ gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
 
 cd "$stage"
 cmp package/build.json report/build.json
+version="$(jq -er '.preview_version | select(test("^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$"))' package/build.json)"
+tag="flutter-preview-v$version"
 sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))

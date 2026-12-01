@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: flutter-preview-${{ github.ref }}
+  group: flutter-preview-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

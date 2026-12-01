@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'backend.dart';
 import 'dashboard_appearance.dart';
@@ -16,7 +17,7 @@ final class PreviewController extends ChangeNotifier {
   PreviewBackend? _backend;
   Future<void>? _opening;
   Future<void>? _statusFlight;
-  Future<Object?>? _logsFlight;
+  Future<Object?>? _pageFlight;
   Future<void>? _operationFlight;
   Future<bool>? _shutdownFlight;
   Timer? _nextPoll;
@@ -132,7 +133,7 @@ final class PreviewController extends ChangeNotifier {
   void _schedule({bool immediate = false}) {
     _nextPoll?.cancel();
     if (_closed || exiting || !_visible || !connected || connecting ||
-        operation != null || _statusFlight != null || _logsFlight != null) {
+        operation != null || _statusFlight != null || _pageFlight != null) {
       return;
     }
     _nextPoll = Timer(
@@ -144,7 +145,7 @@ final class PreviewController extends ChangeNotifier {
   void _poll() {
     final backend = _backend;
     if (_closed || exiting || !_visible || !connected || backend == null ||
-        operation != null || _statusFlight != null || _logsFlight != null) {
+        operation != null || _statusFlight != null || _pageFlight != null) {
       return;
     }
     final flight = _readStatus(backend);
@@ -225,7 +226,7 @@ final class PreviewController extends ChangeNotifier {
       // Let the current status read complete before sending user commands.
       // This bounds the queue and prevents old snapshots overwriting updates.
       await _statusFlight;
-      await _logsFlight?.then<void>((_) {}, onError: (Object _) {});
+      await _pageFlight?.then<void>((_) {}, onError: (Object _) {});
       if (_closed || exiting || !connected || !identical(backend, _backend)) {
         return false;
       }
@@ -263,22 +264,22 @@ final class PreviewController extends ChangeNotifier {
   }
 
   Future<void> setDashboardStyle(DashboardVisualStyle style) =>
-      _updateDashboardAppearance({'hero_style': style.name});
+      updateAppearance({'hero_style': style.name});
 
   Future<void> setUiMotion(UiMotion motion) =>
-      _updateDashboardAppearance({'ui_motion': motion.name});
+      updateAppearance({'ui_motion': motion.name});
 
-  Future<void> _updateDashboardAppearance(Map<String, Object?> patch) async {
-    await _run('set_dashboard_appearance', '保存界面动效设置失败。', (backend) async {
+  Future<void> updateAppearance(Map<String, Object?> patch) async {
+    await _run('set_dashboard_appearance', '保存界面外观失败。', (backend) async {
       appearance = DashboardAppearance.fromJson(
         await backend.request('set_dashboard_appearance', params: patch),
       );
     });
   }
 
-  Future<Object?> requestLogs(String method, Map<String, Object?> params) async {
+  Future<Object?> requestPage(String method, Map<String, Object?> params) async {
     final backend = _backend;
-    if (!canRequest || backend == null || _logsFlight != null) {
+    if (!canRequest || backend == null || _pageFlight != null) {
       throw BackendFailure.unavailable;
     }
     final flight = () async {
@@ -286,13 +287,22 @@ final class PreviewController extends ChangeNotifier {
       if (_closed || exiting || !identical(backend, _backend)) {
         throw BackendFailure.disconnected;
       }
-      return backend.request(method, params: params);
+      final result = await backend.request(method, params: params);
+      if (!_closed && identical(backend, _backend) && method == 'profiles_activate') {
+        try {
+          await _loadNodes(backend);
+        } on BackendFailure {
+          if (!_closed) nodesError = '配置已保存，节点列表刷新失败。';
+        }
+        _notify();
+      }
+      return result;
     }();
-    _logsFlight = flight;
+    _pageFlight = flight;
     try {
       return await flight;
     } finally {
-      _logsFlight = null;
+      _pageFlight = null;
       _schedule();
     }
   }
@@ -376,6 +386,27 @@ final class PreviewController extends ChangeNotifier {
     }, nodeId: id);
   }
 
+  Future<void> toggleFavorite(String id) async {
+    await _run('favorite_node', '无法更新节点收藏。', (backend) async {
+      await backend.request('favorite_node', params: {'id': id});
+      await _loadNodes(backend);
+    });
+  }
+
+  Future<void> copyNodeLink(String id) async {
+    await _run('share_node', '无法复制节点分享链接。', (backend) async {
+      final result = await backend.request('share_node', params: {'id': id});
+      if (result is! String || result.isEmpty) throw BackendFailure.reply;
+      if (_closed) return;
+      try {
+        await Clipboard.setData(ClipboardData(text: result));
+      } on PlatformException {
+        throw BackendFailure.reply;
+      }
+      if (!_closed) _notice('已复制分享链接。');
+    });
+  }
+
   Future<void> refreshExit() async {
     if (!canAct || status.value?.running != true) return;
     await _run('exit_ip', '无法获取出口 IP，请检查当前代理。', (backend) async {
@@ -438,7 +469,7 @@ final class PreviewController extends ChangeNotifier {
       await _opening;
       await _operationFlight;
       await _statusFlight;
-      await _logsFlight?.then<void>((_) {}, onError: (Object _) {});
+      await _pageFlight?.then<void>((_) {}, onError: (Object _) {});
       final backend = _backend;
       if (backend != null) {
         await backend.shutdown();

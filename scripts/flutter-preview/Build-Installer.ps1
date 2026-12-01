@@ -8,7 +8,11 @@ $preview = Join-Path $package 'Satelite-Flutter-Preview'
 $out = Join-Path $work 'measurements'
 $scratch = Join-Path $work 'installer-smoke'
 $install = Join-Path $scratch 'Satelite Flutter Preview'
-$version = '0.2.1'
+$build = Get-Content -LiteralPath "$package/build.json" -Raw | ConvertFrom-Json -AsHashtable
+$version = $build['preview_version']
+if ($version -cnotmatch '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$') {
+    throw '安装打包缺少有效的 Flutter 版本。'
+}
 $asset = "Satelite_Flutter_${version}_Windows_x64_setup.exe"
 $setup = Join-Path $package $asset
 $uninstaller = Join-Path $install 'Uninstall.exe'
@@ -224,10 +228,6 @@ try {
             throw "安装包目标不是普通文件：$setup"
         }
         Remove-Item -LiteralPath $setup
-    }
-    $build = Get-Content -LiteralPath "$package/build.json" -Raw | ConvertFrom-Json -AsHashtable
-    if ($build['preview_version'] -cne $version) {
-        throw "安装打包需要 build.json 的 preview_version 为 $version，实际为 $($build['preview_version'])。"
     }
     if ($build.flutter_exe -cne 'satelite_flutter.exe' -or
         $build.source_commit -cnotmatch '^[0-9a-f]{40}$') {

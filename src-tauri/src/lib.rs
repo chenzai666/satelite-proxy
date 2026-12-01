@@ -13,6 +13,10 @@ mod error;
 mod flutter_appearance;
 #[cfg(all(windows, feature = "flutter-preview"))]
 mod flutter_backend;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_profiles;
+#[cfg(all(windows, feature = "flutter-preview"))]
+mod flutter_traffic;
 mod log_listener;
 mod log_retention;
 mod portable;

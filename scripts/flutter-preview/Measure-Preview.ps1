@@ -104,12 +104,21 @@ function Test-Backend {
         if ($appearance.hero_style -cne 'particle' -or $appearance.ui_motion -cne 'standard') {
             throw 'Flutter 动效默认设置错误。'
         }
-        $null = Invoke-BackendRpc $process 7 'set_dashboard_appearance' @{ hero_style = 'smiley'; ui_motion = 'reduced' }
+        $null = Invoke-BackendRpc $process 7 'set_dashboard_appearance' @{
+            hero_style = 'smiley'; ui_motion = 'reduced'; theme = 'aerospace'
+            accent = '#8bb6fb'; glow_color = 'pink'; glass_frost = $false
+        }
         $saved = Invoke-BackendRpc $process 8 'get_dashboard_appearance'
         $persisted = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json
         if ($saved.hero_style -cne 'smiley' -or $saved.ui_motion -cne 'reduced' -or
-            $persisted.settings.hero_style -cne $saved.hero_style -or $persisted.settings.ui_motion -cne $saved.ui_motion) {
-            throw 'Flutter 动效设置未正确保留。'
+            $saved.theme -cne 'aerospace' -or $saved.accent -cne '#8bb6fb' -or
+            $saved.glow_color -cne 'pink' -or $saved.glass_frost -ne $false) {
+            throw 'Flutter 外观设置返回错误。'
+        }
+        foreach ($field in @('hero_style','ui_motion','theme','accent','glow_color','glass_frost')) {
+            if ($persisted.settings.$field -cne $saved.$field) {
+                throw "Flutter 外观设置 $field 未保留。"
+            }
         }
         $logReport = Invoke-BackendRpc $process 9 'logs_read' @{ source = 'app'; minLevel = 'info' }
         $logBatch = $logReport.batch
@@ -123,11 +132,30 @@ function Test-Backend {
         if ($route.running -or $route.outbound_mode -cne 'direct' -or $route.capture_mode -cne 'off') {
             throw 'Flutter 停核时设置路由模式返回了错误状态。'
         }
+        $profiles = Invoke-BackendRpc $process 12 'profiles_list' @{}
+        $fixtureProfile = @($profiles.profiles | Where-Object id -CEQ 'ci-fixture')
+        if ($fixtureProfile.Count -ne 1 -or -not $fixtureProfile[0].active -or
+            ($profiles.profiles | Where-Object { $_.Contains('source') -or $_.Contains('content') })) {
+            throw 'Flutter 配置列表没有返回预期的数据。'
+        }
+        $profile = Invoke-BackendRpc $process 13 'profiles_get' @{ id = 'ci-fixture' }
+        if ($profile.node_count -ne $nodes.Count -or $profile.id -cne 'ci-fixture') {
+            throw 'Flutter 配置详情没有返回预期的数据。'
+        }
+        $history = Invoke-BackendRpc $process 14 'traffic_read' @{ tab = 'closed' }
+        if (-not $history.data.batch.Contains('cursor') -or $history.data.can_close_all -ne $false) {
+            throw 'Flutter 已关闭连接的游标或权限不正确。'
+        }
+        $favorite = Invoke-BackendRpc $process 15 'favorite_node' @{ id = $rows[0].id }
+        $share = Invoke-BackendRpc $process 16 'share_node' @{ id = $rows[0].id }
+        if ($favorite -ne $true -or $share -notmatch '(?i)^socks(?:5)?://') {
+            throw 'Flutter 收藏或分享夹具节点失败。'
+        }
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -OperationTimeoutSec 5)
         if ([PreviewWindow]::Find($process.Id) -ne [IntPtr]::Zero -or $children.Count -ne 0) {
             throw 'Rust IPC 后端出现了可见窗口或子进程。'
         }
-        $null = Invoke-BackendRpc $process 12 'shutdown'
+        $null = Invoke-BackendRpc $process 17 'shutdown'
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -136,6 +164,7 @@ function Test-Backend {
             selected_node_id = $selected.current_node_id; visible_hwnd = $false; child_processes = 0
             exit_code = $process.ExitCode
             appearance_persisted = $true; application_logs = $true; core_logs = $true
+            profiles = $true; request_history = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }
@@ -378,8 +407,10 @@ function Read-FlutterScenario([IntPtr]$Window, [string]$Scenario) {
 
 function Confirm-FlutterAuxiliaryPages([IntPtr]$Window, [int]$Round) {
     foreach ($page in @(
-        @{ name = 'logs'; title = '日志'; y = 216 },
-        @{ name = 'settings'; title = '设置'; y = 270 }
+        @{ name = 'profiles'; title = '配置'; y = 216 },
+        @{ name = 'traffic'; title = '流量'; y = 270 },
+        @{ name = 'logs'; title = '日志'; y = 324 },
+        @{ name = 'settings'; title = '设置'; y = 378 }
     )) {
         if (-not [PreviewWindow]::ClickClient($Window, 80, $page.y)) {
             throw "无法点击 Flutter $($page.title) 导航。"

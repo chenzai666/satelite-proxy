@@ -302,6 +302,15 @@ fn handle_request(
             serialize(state.proxy_status().map_err(|e| e.to_string())?)
         }
         "nodes" => list_nodes(state),
+        "favorite_node" => {
+            let id = node_id()?;
+            serialize(
+                state
+                    .with_store_mut(|store| store.toggle_favorite_node(id))
+                    .map_err(|_| "更新节点收藏失败")?,
+            )
+        }
+        "share_node" => serialize(crate::commands::share_node_uri(state, node_id()?)?),
         "select_node" => {
             let (_, restart, _) = state
                 .select_current_node_serialized(node_id()?, true, true)
@@ -342,6 +351,12 @@ fn handle_request(
         }
         "logs_read" => read_logs(state, &request.params),
         "logs_clear" => clear_logs(state, &request.params),
+        "profiles_list" => crate::flutter_profiles::list(state, &request.params),
+        "profiles_get" => crate::flutter_profiles::get(state, &request.params),
+        "profiles_activate" => crate::flutter_profiles::activate(state, &request.params),
+        "traffic_read" | "traffic_close_all" => {
+            crate::flutter_traffic::dispatch(state, &request.method, &request.params)
+        }
         "exit_ip" => {
             if !state.is_core_running() {
                 return Err("请先启动代理，再刷新出口 IP".into());

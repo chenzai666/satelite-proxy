@@ -61,14 +61,14 @@ class _TrafficCard extends StatelessWidget {
             final download = _TrafficDirection(
               label: '下载',
               icon: Icons.south_rounded,
-              color: mint,
+              color: context.colors.tertiary,
               rate: status?.downloadSpeed,
               total: status?.downloadTotal,
             );
             final upload = _TrafficDirection(
               label: '上传',
               icon: Icons.north_rounded,
-              color: violet,
+              color: context.uploadColor,
               rate: status?.uploadSpeed,
               total: status?.uploadTotal,
             );
@@ -94,15 +94,17 @@ class _TrafficCard extends StatelessWidget {
         const SizedBox(height: 10),
         DecoratedBox(
           decoration: BoxDecoration(
-            color: canvas,
-            border: Border.all(color: border),
+            color: context.backdrop,
+            border: Border.all(color: context.colors.outline),
             borderRadius: BorderRadius.circular(10),
           ),
           child: samples.length >= 2
               ? RepaintBoundary(
                   child: CustomPaint(
                     size: const Size.fromHeight(58),
-                    painter: _TrafficGraph(samples),
+                    painter: _TrafficGraph(
+                      samples, context.colors.outline, context.colors.tertiary, context.uploadColor,
+                    ),
                   ),
                 )
               : ConstrainedBox(
@@ -113,7 +115,7 @@ class _TrafficCard extends StatelessWidget {
                       child: Text(
                         status?.running == true ? '正在采集流量' : '暂无流量样本',
                         textAlign: TextAlign.center,
-                        style: const TextStyle(color: muted, fontSize: 12),
+                        style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 12),
                       ),
                     ),
                   ),
@@ -142,7 +144,7 @@ class _TrafficDirection extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: raised,
+      color: context.colors.surfaceContainer,
       borderRadius: BorderRadius.circular(10),
     ),
     child: Padding(
@@ -157,7 +159,7 @@ class _TrafficDirection extends StatelessWidget {
               Flexible(
                 child: Text(
                   label,
-                  style: const TextStyle(color: muted, fontSize: 12),
+                  style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 12),
                 ),
               ),
             ],
@@ -175,8 +177,8 @@ class _TrafficDirection extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             '累计 ${byteSize(total)}',
-            style: const TextStyle(
-              color: muted,
+            style: TextStyle(
+              color: context.colors.onSurfaceVariant,
               fontSize: 12,
               fontFeatures: numeric,
             ),
@@ -215,7 +217,7 @@ class _RuntimeCard extends StatelessWidget {
           const PanelLabel('运行信息', Icons.memory_outlined),
           const SizedBox(height: 8),
           for (var index = 0; index < fields.length; index++) ...[
-            if (index > 0) const Divider(height: 1, color: border),
+            if (index > 0) Divider(height: 1, color: context.colors.outline),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 9),
               child: Row(
@@ -224,7 +226,7 @@ class _RuntimeCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       fields[index].$1,
-                      style: const TextStyle(color: muted, fontSize: 13),
+                      style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 13),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -250,9 +252,12 @@ class _RuntimeCard extends StatelessWidget {
 }
 
 class _TrafficGraph extends CustomPainter {
-  const _TrafficGraph(this.samples);
+  const _TrafficGraph(this.samples, this.gridColor, this.downloadColor, this.uploadColor);
 
   final List<({int up, int down})> samples;
+  final Color gridColor;
+  final Color downloadColor;
+  final Color uploadColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -264,7 +269,7 @@ class _TrafficGraph extends CustomPainter {
       size.width - inset,
       size.height - inset,
     );
-    final grid = Paint()..color = border;
+    final grid = Paint()..color = gridColor;
     for (var row = 0; row <= 2; row++) {
       final y = plot.top + plot.height * row / 2;
       canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), grid);
@@ -295,12 +300,12 @@ class _TrafficGraph extends CustomPainter {
           ..lineTo(plot.right, plot.bottom)
           ..lineTo(plot.left, plot.bottom)
           ..close();
-        canvas.drawPath(fill, Paint()..color = mint.withValues(alpha: 0.10));
+        canvas.drawPath(fill, Paint()..color = downloadColor.withValues(alpha: 0.10));
       }
       canvas.drawPath(
         trace,
         Paint()
-          ..color = download ? mint : violet
+          ..color = download ? downloadColor : uploadColor
           ..style = PaintingStyle.stroke
           ..strokeWidth = download ? 2 : 1.5
           ..strokeJoin = StrokeJoin.round
@@ -311,5 +316,6 @@ class _TrafficGraph extends CustomPainter {
 
   @override
   bool shouldRepaint(_TrafficGraph oldDelegate) =>
-      !listEquals(oldDelegate.samples, samples);
+      oldDelegate.gridColor != gridColor || oldDelegate.downloadColor != downloadColor ||
+      oldDelegate.uploadColor != uploadColor || !listEquals(oldDelegate.samples, samples);
 }

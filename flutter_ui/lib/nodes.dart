@@ -4,6 +4,13 @@ import 'appearance.dart';
 import 'backend.dart';
 import 'preview_controller.dart';
 
+enum NodeSort {
+  original('默认顺序'), name('节点名称'), latency('延迟');
+
+  const NodeSort(this.label);
+  final String label;
+}
+
 class NodesPage extends StatelessWidget {
   const NodesPage({
     super.key,
@@ -12,6 +19,10 @@ class NodesPage extends StatelessWidget {
     required this.searchFocus,
     required this.favoritesOnly,
     required this.onFavoritesChanged,
+    required this.sort,
+    required this.onSort,
+    required this.grid,
+    required this.onGrid,
   });
 
   final PreviewController controller;
@@ -19,6 +30,10 @@ class NodesPage extends StatelessWidget {
   final FocusNode searchFocus;
   final bool favoritesOnly;
   final ValueChanged<bool> onFavoritesChanged;
+  final NodeSort sort;
+  final ValueChanged<NodeSort> onSort;
+  final bool grid;
+  final ValueChanged<bool> onGrid;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +49,22 @@ class NodesPage extends StatelessWidget {
                   node.protocol?.toLowerCase().contains(query) == true ||
                   node.subscription?.toLowerCase().contains(query) == true);
         }).toList(growable: false);
+        if (visible != null && sort != NodeSort.original) {
+          visible.sort((a, b) {
+            if (sort == NodeSort.latency) {
+              final first = controller.readingFor(a.id)?.milliseconds ?? a.latency;
+              final second = controller.readingFor(b.id)?.milliseconds ?? b.latency;
+              final order = first == null
+                  ? (second == null ? 0 : 1)
+                  : (second == null ? -1 : first.compareTo(second));
+              if (order != 0) return order;
+            }
+            final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+            return byName == 0 ? a.id.compareTo(b.id) : byName;
+          });
+        }
+        final useGrid = grid && MediaQuery.sizeOf(context).width >= 680 &&
+            MediaQuery.textScalerOf(context).scale(1) <= 1.2;
         return CustomScrollView(
           key: const PageStorageKey('nodes'),
           slivers: [
@@ -72,14 +103,31 @@ class NodesPage extends StatelessWidget {
                       ),
                       showCheckmark: false,
                       selected: favoritesOnly,
-                      selectedColor: raised,
+                      selectedColor: context.colors.surfaceContainer,
                       onSelected: onFavoritesChanged,
                     ),
                     if (visible != null)
                       Text(
                         '${visible.length} / ${nodes!.length} 个节点',
-                        style: const TextStyle(color: muted, fontFeatures: numeric),
+                        style: TextStyle(color: context.colors.onSurfaceVariant, fontFeatures: numeric),
                       ),
+                    PopupMenuButton<NodeSort>(
+                      tooltip: '节点排序',
+                      onSelected: onSort,
+                      itemBuilder: (_) => [
+                        for (final mode in NodeSort.values)
+                          CheckedPopupMenuItem(value: mode, checked: sort == mode, child: Text(mode.label)),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        child: Text(sort.label),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: useGrid ? '切换为列表' : '切换为网格',
+                      onPressed: MediaQuery.sizeOf(context).width >= 680 ? () => onGrid(!grid) : null,
+                      icon: Icon(useGrid ? Icons.view_list_rounded : Icons.grid_view_rounded),
+                    ),
                     IconButton(
                       tooltip: '刷新节点列表',
                       onPressed: controller.canRequest
@@ -95,7 +143,7 @@ class NodesPage extends StatelessWidget {
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(message, style: const TextStyle(color: rose)),
+                  child: Text(message, style: TextStyle(color: context.colors.error)),
                 ),
               ),
             if (visible == null || visible.isEmpty)
@@ -103,7 +151,7 @@ class NodesPage extends StatelessWidget {
                 child: Panel(
                   child: Column(
                     children: [
-                      const Icon(Icons.hub_outlined, size: 29, color: muted),
+                      Icon(Icons.hub_outlined, size: 29, color: context.colors.onSurfaceVariant),
                       const SizedBox(height: 10),
                       Text(
                         _emptyLabel(nodes, query),
@@ -112,15 +160,26 @@ class NodesPage extends StatelessWidget {
                       ),
                       if (nodes?.isEmpty == true) ...[
                         const SizedBox(height: 5),
-                        const Text(
+                        Text(
                           '停止代理后可通过文本导入节点。',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: muted),
+                          style: TextStyle(color: context.colors.onSurfaceVariant),
                         ),
                       ],
                     ],
                   ),
                 ),
+              )
+            else if (useGrid)
+              SliverGrid.builder(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 360,
+                  mainAxisExtent: 198,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                ),
+                itemCount: visible.length,
+                itemBuilder: (context, index) => _nodeCard(visible[index]),
               )
             else
               SliverList.builder(
@@ -130,11 +189,7 @@ class NodesPage extends StatelessWidget {
                   return Padding(
                     key: ValueKey(node.id),
                     padding: const EdgeInsets.only(bottom: 9),
-                    child: _NodeRow(
-                      node: node,
-                      selected: controller.status.value?.currentNodeId == node.id,
-                      controller: controller,
-                    ),
+                    child: _nodeCard(node),
                   );
                 },
               ),
@@ -144,6 +199,13 @@ class NodesPage extends StatelessWidget {
       },
     );
   }
+
+  Widget _nodeCard(ProxyNode node) => _NodeRow(
+    key: ValueKey(node.id),
+    node: node,
+    selected: controller.status.value?.currentNodeId == node.id,
+    controller: controller,
+  );
 
   String _emptyLabel(List<ProxyNode>? nodes, String query) {
     if (nodes == null) {
@@ -159,6 +221,7 @@ class NodesPage extends StatelessWidget {
 
 class _NodeRow extends StatelessWidget {
   const _NodeRow({
+    super.key,
     required this.node,
     required this.selected,
     required this.controller,
@@ -184,9 +247,9 @@ class _NodeRow extends StatelessWidget {
       _ => '未检测',
     };
     final latencyTone = switch (milliseconds) {
-      final int value when value < 150 => mint,
-      final int value when value >= 300 => amber,
-      _ => muted,
+      final int value when value < 150 => context.colors.tertiary,
+      final int value when value >= 300 => context.warning,
+      _ => context.colors.onSurfaceVariant,
     };
 
     final identity = Row(
@@ -195,12 +258,12 @@ class _NodeRow extends StatelessWidget {
           height: 40,
           width: 40,
           decoration: BoxDecoration(
-            color: selected ? mint.withValues(alpha: 0.13) : raised,
+            color: selected ? context.colors.primary.withValues(alpha: 0.13) : context.colors.surfaceContainer,
             borderRadius: BorderRadius.circular(11),
           ),
           child: Icon(
             selected ? Icons.hub_rounded : Icons.hub_outlined,
-            color: selected ? mint : muted,
+            color: selected ? context.colors.primary : context.colors.onSurfaceVariant,
             size: 21,
           ),
         ),
@@ -221,18 +284,18 @@ class _NodeRow extends StatelessWidget {
                   node.subscription ?? '手动节点'].join('  ·  '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: muted, fontSize: 12),
+                style: TextStyle(color: context.colors.onSurfaceVariant, fontSize: 12),
               ),
             ],
           ),
         ),
         if (node.favorite)
-          const Padding(
-            padding: EdgeInsets.only(left: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
             child: Icon(
               Icons.star_rounded,
               size: 17,
-              color: amber,
+              color: context.warning,
               semanticLabel: '已收藏',
             ),
           ),
@@ -250,8 +313,23 @@ class _NodeRow extends StatelessWidget {
           onPressed: controller.canAct ? () => controller.testNode(node.id) : null,
           icon: testing ? const Spinner(label: '正在检测') : const Icon(Icons.speed_rounded),
         ),
+        PopupMenuButton<String>(
+          tooltip: '节点操作',
+          enabled: controller.canRequest,
+          onSelected: (action) {
+            if (action == 'favorite') {
+              controller.toggleFavorite(node.id);
+            } else {
+              controller.copyNodeLink(node.id);
+            }
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(value: 'favorite', child: Text(node.favorite ? '取消收藏' : '收藏节点')),
+            const PopupMenuItem(value: 'share', child: Text('复制分享链接')),
+          ],
+        ),
         if (selected)
-          const Tag('当前节点', color: mint, icon: Icons.check_rounded)
+          Tag('当前节点', color: context.colors.primary, icon: Icons.check_rounded)
         else
           OutlinedButton(
             onPressed: controller.canAct ? () => controller.selectNode(node.id) : null,
@@ -266,8 +344,11 @@ class _NodeRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF1C2D34) : surface,
-          border: Border.all(color: selected ? const Color(0xFF46786F) : border),
+          color: selected
+              ? Color.alphaBlend(context.colors.primary.withValues(alpha: 0.10), context.colors.surface)
+              : context.colors.surface,
+          border: Border.all(color: selected
+              ? context.colors.primary.withValues(alpha: 0.55) : context.colors.outline),
           borderRadius: BorderRadius.circular(15),
         ),
         child: LayoutBuilder(builder: (context, constraints) {

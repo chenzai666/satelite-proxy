@@ -142,7 +142,7 @@ try {
         '--features','flutter-preview,tauri/custom-protocol')
     Invoke-Checked cargo ($cargoArgs + '--release')
     Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
-        '--features','flutter-preview,tauri/custom-protocol','flutter_backend::tests::')
+        '--features','flutter-preview,tauri/custom-protocol','flutter_')
     if ($DebugBackend) { Invoke-Checked cargo $cargoArgs }
 } finally {
     Pop-Location

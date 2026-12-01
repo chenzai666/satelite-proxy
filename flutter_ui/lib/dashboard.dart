@@ -44,18 +44,19 @@ class _ConnectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final running = status?.running == true;
     final transitioning = status?.transitioning == true ||
         controller.operation == 'start' || controller.operation == 'stop';
     final (label, tone, symbol) = switch ((controller.operation, status?.coreState)) {
-      ('start', _) || (_, 'starting') => ('正在启动', amber, Icons.hourglass_top_rounded),
-      ('stop', _) || (_, 'stopping') => ('正在停止', amber, Icons.hourglass_bottom_rounded),
+      ('start', _) || (_, 'starting') => ('正在启动', context.warning, Icons.hourglass_top_rounded),
+      ('stop', _) || (_, 'stopping') => ('正在停止', context.warning, Icons.hourglass_bottom_rounded),
       _ when status?.hasError == true || status?.coreState == 'error' =>
-        ('代理异常', rose, Icons.error_outline_rounded),
-      _ when running => ('运行中', mint, Icons.circle),
-      _ when status != null => ('已停止', muted, Icons.circle_outlined),
-      _ when controller.connectionError != null => ('后端未连接', rose, Icons.error_outline_rounded),
-      _ => ('正在连接后端', muted, Icons.more_horiz_rounded),
+        ('代理异常', colors.error, Icons.error_outline_rounded),
+      _ when running => ('运行中', colors.tertiary, Icons.circle),
+      _ when status != null => ('已停止', colors.onSurfaceVariant, Icons.circle_outlined),
+      _ when controller.connectionError != null => ('后端未连接', colors.error, Icons.error_outline_rounded),
+      _ => ('正在连接后端', colors.onSurfaceVariant, Icons.more_horiz_rounded),
     };
     final motion = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero : const Duration(milliseconds: 240);
@@ -66,7 +67,7 @@ class _ConnectionCard extends StatelessWidget {
     final power = _PowerControl(
       running: running,
       busy: transitioning,
-      tone: tone,
+      tone: running ? colors.primary : tone,
       style: controller.appearance.heroStyle,
       onPressed: controller.canAct ? controller.toggleProxy : null,
     );
@@ -78,14 +79,14 @@ class _ConnectionCard extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: Color.lerp(border, tone, running ? 0.21 : 0.1)!),
+          border: Border.all(color: Color.lerp(colors.outline, tone, running ? 0.21 : 0.1)!),
           gradient: RadialGradient(
             center: const Alignment(0.83, -0.85),
             radius: 1.3,
             colors: [
-              Color.alphaBlend(tone.withValues(alpha: 0.13), const Color(0xFF202A39)),
-              const Color(0xFF181F2C),
-              const Color(0xFF161C28),
+              Color.alphaBlend(colors.surfaceTint.withValues(alpha: 0.16), colors.surfaceContainer),
+              colors.surface,
+              colors.surfaceContainerLow,
             ],
           ),
         ),
@@ -125,9 +126,9 @@ class _ConnectionCard extends StatelessWidget {
                   ],
                 ),
               const SizedBox(height: 14),
-              const Divider(color: border, height: 1),
+              Divider(color: colors.outline, height: 1),
               const SizedBox(height: 13),
-              const Text('当前节点', style: _detail),
+              Text('当前节点', style: _detail(context)),
               const SizedBox(height: 4),
               SelectableText(
                 node?.name ?? (status?.currentNodeId == null ? '未选择节点' : '正在读取节点'),
@@ -139,11 +140,11 @@ class _ConnectionCard extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (node?.protocol case final protocol?)
-                    Text(protocol.toUpperCase(), style: _detail),
+                    Text(protocol.toUpperCase(), style: _detail(context)),
                   if (node?.latency case final latency?)
-                    Text('$latency ms', style: _detail),
+                    Text('$latency ms', style: _detail(context)),
                   if (node?.subscription case final subscription?)
-                    Text(subscription, style: _detail),
+                    Text(subscription, style: _detail(context)),
                   TextButton.icon(
                     onPressed: openNodes,
                     icon: const Icon(Icons.swap_horiz_rounded, size: 18),
@@ -152,7 +153,7 @@ class _ConnectionCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 4),
-              const Divider(color: border, height: 1),
+              Divider(color: colors.outline, height: 1),
               const SizedBox(height: 12),
               _CaptureControl(controller: controller, status: status),
             ],
@@ -163,7 +164,8 @@ class _ConnectionCard extends StatelessWidget {
   }
 }
 
-const _detail = TextStyle(fontSize: 12, color: muted, fontFeatures: numeric);
+TextStyle _detail(BuildContext context) =>
+    TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant, fontFeatures: numeric);
 
 String _clock(int seconds) => [
   seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60,
@@ -183,9 +185,9 @@ class _StateBadge extends StatelessWidget {
     runSpacing: 6,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      const Text('代理状态', style: _detail),
+      Text('代理状态', style: _detail(context)),
       Tag(label, color: color, icon: icon),
-      if (uptime case final value?) Text(value, style: _detail, semanticsLabel: '运行时长 $value'),
+      if (uptime case final value?) Text(value, style: _detail(context), semanticsLabel: '运行时长 $value'),
     ],
   );
 }
@@ -209,7 +211,7 @@ class _ExitSummary extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('出口 IP', style: _detail),
+        Text('出口 IP', style: _detail(context)),
         const SizedBox(height: 5),
         Row(
           children: [
@@ -219,7 +221,7 @@ class _ExitSummary extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.all(7),
                   minimumSize: const Size(44, 44),
-                  backgroundColor: mint.withValues(alpha: 0.06),
+                  backgroundColor: context.colors.primary.withValues(alpha: 0.06),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
                 onPressed: running && controller.canAct ? controller.refreshExit : null,
@@ -248,7 +250,7 @@ class _ExitSummary extends StatelessWidget {
         ),
         if (source != null) ...[
           const SizedBox(height: 5),
-          Text(host?.isNotEmpty == true ? host! : source, style: _detail),
+          Text(host?.isNotEmpty == true ? host! : source, style: _detail(context)),
         ],
       ],
     );
@@ -340,7 +342,7 @@ class _PowerControlState extends State<_PowerControl> with SingleTickerProviderS
           ),
         ),
         ExcludeSemantics(
-          child: Text(label, style: const TextStyle(color: ink, fontWeight: FontWeight.w600)),
+          child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
       ],
     );
@@ -379,7 +381,7 @@ class _CaptureControl extends StatelessWidget {
           onSelect: controller.canAct ? controller.setCaptureMode : null,
         ),
         if (operation == 'set_capture_mode' || operation == 'set_outbound_mode')
-          Semantics(liveRegion: true, child: const Text('正在应用模式', style: _detail)),
+          Semantics(liveRegion: true, child: Text('正在应用模式', style: _detail(context))),
       ],
     );
   }
@@ -408,18 +410,21 @@ class _ModeControl<T extends Enum> extends StatelessWidget {
     runSpacing: 4,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      Text(title, style: _detail),
+      Text(title, style: _detail(context)),
       for (final option in options)
         MergeSemantics(
           child: Semantics(
             identifier: '$id-${option.name}',
             child: ChoiceChip(
               showCheckmark: false,
-              side: BorderSide(color: current == option.name ? mint.withValues(alpha: 0.3) : border),
-              backgroundColor: canvas,
-              selectedColor: const Color(0xFF244841),
+              side: BorderSide(color: current == option.name
+                  ? context.colors.primary.withValues(alpha: 0.35) : context.colors.outline),
+              backgroundColor: context.backdrop,
+              selectedColor: Color.alphaBlend(
+                context.colors.primary.withValues(alpha: 0.17), context.colors.surface,
+              ),
               labelStyle: TextStyle(
-                color: current == option.name ? mint : muted,
+                color: current == option.name ? context.colors.primary : context.colors.onSurfaceVariant,
                 fontWeight: FontWeight.w600,
               ),
               label: Text(label(option), semanticsLabel: '$title ${label(option)}'),

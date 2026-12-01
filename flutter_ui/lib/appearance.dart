@@ -2,45 +2,76 @@ import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 
-const canvas = Color(0xFF10151E);
-const sidebar = Color(0xFF151B26);
-const surface = Color(0xFF191F2C);
-const raised = Color(0xFF232C3C);
-const border = Color(0xFF303A4B);
-const ink = Color(0xFFF0F4FB);
-const muted = Color(0xFFACB8CD);
 const mint = Color(0xFF72E6D0);
-const violet = Color(0xFFBEAEFF);
-const amber = Color(0xFFFFCD8F);
-const rose = Color(0xFFFFADB8);
 
 const numeric = [FontFeature.tabularFigures()];
 
-ThemeData previewTheme() {
-  const scheme = ColorScheme.dark(
-    primary: mint,
-    onPrimary: Color(0xFF082A25),
-    secondary: violet,
-    surface: surface,
-    onSurface: ink,
-    onSurfaceVariant: muted,
-    outline: border,
-    error: rose,
+const colorPresets = <String, (String, int, int)>{
+  'green': ('薄荷', 0xFF55C89A, 0xFF1F9A72),
+  'blue': ('天蓝', 0xFF6BB6E8, 0xFF2E86C8),
+  'purple': ('香芋', 0xFFB19CD9, 0xFF8E5BB8),
+  'pink': ('蜜桃', 0xFFF4A6B8, 0xFFD65A7E),
+  'orange': ('奶橙', 0xFFF5B97A, 0xFFD88A3D),
+  'cyan': ('湖蓝', 0xFF7AD7D7, 0xFF2FA9A9),
+};
+
+Color appearanceColor(String id, bool dark) {
+  if (RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(id)) {
+    return Color(0xFF000000 | int.parse(id.substring(1), radix: 16));
+  }
+  final preset = colorPresets[id] ?? colorPresets['green']!;
+  return Color(dark ? preset.$2 : preset.$3);
+}
+
+extension PreviewColors on BuildContext {
+  ColorScheme get colors => Theme.of(this).colorScheme;
+  Color get backdrop => Theme.of(this).scaffoldBackgroundColor;
+  Color get warning => colors.brightness == Brightness.dark
+      ? const Color(0xFFC6A25F) : const Color(0xFF876114);
+  Color get uploadColor => colors.brightness == Brightness.dark
+      ? const Color(0xFFD68B58) : const Color(0xFF9C4627);
+}
+
+ThemeData previewTheme({
+  bool dark = true,
+  String accent = 'green',
+  String glow = 'accent',
+  bool frost = true,
+}) {
+  final rawAccent = appearanceColor(accent, dark);
+  final primary = _readableAccent(rawAccent, dark);
+  final tint = appearanceColor(glow == 'accent' ? accent : glow, dark);
+  final scheme = (dark ? const ColorScheme.dark() : const ColorScheme.light()).copyWith(
+    primary: primary,
+    onPrimary: primary.computeLuminance() > 0.37 ? const Color(0xFF10141C) : Colors.white,
+    secondary: dark ? const Color(0xFF6BB6E8) : const Color(0xFF346B9C),
+    tertiary: dark ? const Color(0xFF55C89A) : const Color(0xFF187854),
+    onTertiary: dark ? const Color(0xFF102219) : Colors.white,
+    surface: dark ? const Color(0xFF1A1F2A) : const Color(0xFFF8F9FB),
+    surfaceContainer: dark ? const Color(0xFF222834) : const Color(0xFFE9ECF2),
+    surfaceContainerLow: dark ? const Color(0xFF141822) : const Color(0xFFF5F6F9),
+    surfaceTint: tint,
+    onSurface: dark ? const Color(0xFFECEDF2) : const Color(0xFF1D232E),
+    onSurfaceVariant: dark ? const Color(0xFFACB8C7) : const Color(0xFF535D6D),
+    outline: dark ? const Color(0xFF343C4B) : const Color(0xFFCCD3DD),
+    error: dark ? const Color(0xFFF2A09B) : const Color(0xFF9A352E),
   );
+  final background = dark ? const Color(0xFF11141C) : const Color(0xFFEEF0F4);
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor: canvas,
+    scaffoldBackgroundColor: background,
+    cardColor: frost ? Color.alphaBlend(tint.withValues(alpha: 0.045), scheme.surface) : scheme.surface,
     fontFamilyFallback: const ['Segoe UI', 'Microsoft YaHei UI'],
     tooltipTheme: const TooltipThemeData(waitDuration: Duration(milliseconds: 450)),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: canvas,
-      hintStyle: const TextStyle(color: muted),
+      fillColor: background,
+      hintStyle: TextStyle(color: scheme.onSurfaceVariant),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(13)),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(13),
-        borderSide: const BorderSide(color: border),
+        borderSide: BorderSide(color: scheme.outline),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
@@ -53,11 +84,24 @@ ThemeData previewTheme() {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(44, 44),
-        side: const BorderSide(color: border),
+        side: BorderSide(color: scheme.outline),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
   );
+}
+
+Color _readableAccent(Color color, bool dark) {
+  final target = dark ? Colors.white : Colors.black;
+  final minimum = dark ? 0.38 : 0.0;
+  final maximum = dark ? 1.0 : 0.25;
+  var result = color;
+  for (var step = 0; step < 12; step++) {
+    final luma = result.computeLuminance();
+    if (luma >= minimum && luma <= maximum) break;
+    result = Color.lerp(result, target, 0.10)!;
+  }
+  return result;
 }
 
 class Panel extends StatelessWidget {
@@ -73,8 +117,8 @@ class Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: surface,
-      border: Border.all(color: border),
+      color: Theme.of(context).cardColor,
+      border: Border.all(color: context.colors.outline),
       borderRadius: BorderRadius.circular(20),
     ),
     child: Padding(padding: padding, child: child),
@@ -90,7 +134,7 @@ class PanelLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      Icon(icon, size: 19, color: mint),
+      Icon(icon, size: 19, color: context.colors.primary),
       const SizedBox(width: 10),
       Flexible(
         child: Text(
@@ -103,24 +147,26 @@ class PanelLabel extends StatelessWidget {
 }
 
 class Tag extends StatelessWidget {
-  const Tag(this.label, {super.key, this.color = muted, this.icon});
+  const Tag(this.label, {super.key, this.color, this.icon});
 
   final String label;
-  final Color color;
+  final Color? color;
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) {
+    final tone = color ?? context.colors.onSurfaceVariant;
+    return Container(
     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.09),
+      color: tone.withValues(alpha: 0.09),
       borderRadius: BorderRadius.circular(8),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (icon != null) ...[
-          Icon(icon, size: 13, color: color),
+          Icon(icon, size: 13, color: tone),
           const SizedBox(width: 5),
         ],
         Flexible(
@@ -128,12 +174,13 @@ class Tag extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+            style: TextStyle(color: tone, fontSize: 12, fontWeight: FontWeight.w600),
           ),
         ),
       ],
     ),
-  );
+    );
+  }
 }
 
 class Spinner extends StatelessWidget {
