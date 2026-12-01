@@ -15,6 +15,9 @@ foreach ($relative in @('pubspec.yaml', 'lib/main.dart')) {
         throw "缺少 Flutter 源文件：flutter_ui/$relative"
     }
 }
+$versionLine = Select-String -LiteralPath "$source/pubspec.yaml" -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+\s*$'
+if (-not $versionLine) { throw '无法解析 Flutter 预览版版本。' }
+$previewVersion = $versionLine.Matches[0].Groups[1].Value
 $null = New-Item -ItemType Directory -Path $work
 $package = Join-Path $work 'package'
 $measurements = Join-Path $work 'measurements'
@@ -65,6 +68,7 @@ if ($ReuseRunId) {
         '--name',"satelite-flutter-windows-x64-$($run.head_sha)",'--dir',$package)
     $build = Get-Content -LiteralPath "$package/build.json" -Raw | ConvertFrom-Json
     if ($build.source_commit -cne $run.head_sha -or
+        $build.preview_version -cne $previewVersion -or
         $build.baseline.archive_sha256 -cne $baseline.archive_sha256 -or
         $build.flutter.sha256 -cne $sdk.sha256 -or $build.flutter_exe -cne 'satelite_flutter.exe') {
         throw '预览包来源或固定基线与本次测试不符。'
@@ -161,6 +165,7 @@ if ($DebugBackend) {
 $build = [ordered]@{
     baseline = $baseline
     flutter = $sdk
+    preview_version = $previewVersion
     source_commit = $env:GITHUB_SHA
     runner_image = $env:ImageOS
     runner_image_version = $env:ImageVersion

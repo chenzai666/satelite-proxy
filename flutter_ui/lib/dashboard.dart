@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
 import 'backend.dart';
+import 'dashboard_metrics.dart';
 import 'preview_controller.dart';
 
 class DashboardPage extends StatelessWidget {
@@ -15,211 +18,22 @@ class DashboardPage extends StatelessWidget {
   final VoidCallback openNodes;
 
   @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<ProxyStatus?>(
-      valueListenable: controller.status,
-      builder: (context, status, _) {
-        return LayoutBuilder(builder: (context, constraints) {
-          final power = _PowerPanel(controller: controller, status: status);
-          final exit = _ExitPanel(
-            controller: controller,
-            status: status,
-            openNodes: openNodes,
-          );
-          final traffic = _TrafficPanel(status: status, samples: controller.traffic);
-          final runtime = _RuntimePanel(status: status);
-          const gap = SizedBox(height: 16);
-          final wide = constraints.maxWidth >= 680 &&
-              MediaQuery.textScalerOf(context).scale(1) <= 1.25;
-          return ListView(
-            key: const PageStorageKey('dashboard'),
-            padding: const EdgeInsets.only(bottom: 16),
-            children: wide
-                ? [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(flex: 5, child: Column(children: [power, gap, traffic])),
-                        const SizedBox(width: 16),
-                        Expanded(flex: 4, child: Column(children: [exit, gap, runtime])),
-                      ],
-                    ),
-                  ]
-                : [power, gap, exit, gap, traffic, gap, runtime],
-          );
-        });
-      },
-    );
-  }
-}
-
-class _PowerPanel extends StatelessWidget {
-  const _PowerPanel({required this.controller, required this.status});
-
-  final PreviewController controller;
-  final ProxyStatus? status;
-
-  @override
-  Widget build(BuildContext context) {
-    final running = status?.running == true;
-    final transition = status?.transitioning == true ||
-        controller.operation == 'start' || controller.operation == 'stop';
-    final hasError = status?.hasError == true || status?.coreState == 'error';
-    final (label, tone, symbol) = switch ((
-      controller.operation,
-      status?.coreState,
-    )) {
-      ('start', _) || (_, 'starting') => ('正在启动', amber, Icons.hourglass_top),
-      ('stop', _) || (_, 'stopping') => ('正在停止', amber, Icons.hourglass_bottom),
-      _ when hasError => ('代理异常', rose, Icons.error_outline),
-      _ when running => ('代理运行中', mint, Icons.check_circle_outline),
-      _ when status != null => ('代理已停止', muted, Icons.pause_circle_outline),
-      _ when controller.connectionError != null => (
-        '后端未连接', rose, Icons.error_outline,
-      ),
-      _ => ('正在连接后端', muted, Icons.more_horiz),
-    };
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(21),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(21),
-          border: Border.all(color: const Color(0xFF38505C)),
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFF213641), Color(0xFF19212E), Color(0xFF22273B)],
-          ),
-        ),
-        child: LayoutBuilder(builder: (context, constraints) {
-          final showOrbit = constraints.maxWidth >= 380 &&
-              MediaQuery.textScalerOf(context).scale(1) <= 1.2;
-          return Stack(
-            children: [
-              if (showOrbit)
-                const Positioned(
-                  right: 0,
-                  top: 1,
-                  child: IgnorePointer(
-                    child: CustomPaint(size: Size(190, 170), painter: _OrbitPainter()),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const PanelLabel('代理状态', Icons.shield_outlined),
-                    const SizedBox(height: 21),
-                    Wrap(
-                      spacing: 9,
-                      runSpacing: 5,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Icon(symbol, color: tone, size: 24),
-                        Text(
-                          label,
-                          style: TextStyle(
-                            color: tone,
-                            fontSize: 28,
-                            height: 1.15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text('关闭接管时可使用本地混合端口', style: TextStyle(color: muted)),
-                    const SizedBox(height: 19),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: FilledButton.icon(
-                        key: const ValueKey('proxy-power'),
-                        onPressed: controller.canAct ? controller.toggleProxy : null,
-                        icon: transition
-                            ? const Spinner()
-                            : Icon(running ? Icons.stop_rounded : Icons.power_settings_new),
-                        label: Text(running ? '停止代理' : '启动代理'),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    const Divider(height: 1, color: Color(0xFF3B4C5C)),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 7,
-                      children: [
-                        Tag('出站 · ${_outbound(status?.outboundMode)}'),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    _CaptureControl(controller: controller, mode: status?.captureMode),
-                  ],
-                ),
-              ),
-            ],
-          );
-        }),
-      ),
-    );
-  }
-}
-
-String _outbound(String? mode) => switch (mode) {
-  'rule' => '规则',
-  'global' => '全局',
-  'direct' => '直连',
-  _ => '—',
-};
-
-class _CaptureControl extends StatelessWidget {
-  const _CaptureControl({required this.controller, required this.mode});
-
-  final PreviewController controller;
-  final CaptureMode? mode;
-
-  @override
-  Widget build(BuildContext context) {
-    final switching = controller.operation == 'set_capture_mode';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => ValueListenableBuilder<ProxyStatus?>(
+    valueListenable: controller.status,
+    builder: (context, status, _) => ListView(
+      key: const PageStorageKey('dashboard'),
+      padding: const EdgeInsets.only(bottom: 16),
       children: [
-        const Text('流量接管', style: TextStyle(color: muted)),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (final choice in CaptureMode.values)
-              MergeSemantics(
-                child: Semantics(
-                  identifier: 'capture-mode-${choice.name}',
-                  child: ChoiceChip(
-                    label: Text(choice.label, semanticsLabel: '流量接管 ${choice.label}'),
-                    selected: mode == choice,
-                    onSelected: controller.canAct
-                        ? (selected) {
-                            if (selected) controller.setCaptureMode(choice);
-                          }
-                        : null,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        if (switching)
-          Semantics(
-            liveRegion: true,
-            child: const Text('正在切换接管模式', style: TextStyle(color: muted)),
-          ),
+        _ConnectionCard(controller: controller, status: status, openNodes: openNodes),
+        const SizedBox(height: 14),
+        DashboardMetrics(status: status, samples: controller.traffic),
       ],
-    );
-  }
+    ),
+  );
 }
 
-class _ExitPanel extends StatelessWidget {
-  const _ExitPanel({
+class _ConnectionCard extends StatelessWidget {
+  const _ConnectionCard({
     required this.controller,
     required this.status,
     required this.openNodes,
@@ -231,326 +45,388 @@ class _ExitPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final exit = controller.exitInfo;
-    final country = exit?.country?.toUpperCase();
-    final node = controller.currentNode;
     final running = status?.running == true;
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PanelLabel('当前出口', Icons.public),
-          const SizedBox(height: 17),
-          const Text('出口 IP', style: TextStyle(color: muted)),
-          const SizedBox(height: 6),
-          if (exit != null)
-            SelectableText(
-              exit.ip,
-              style: const TextStyle(
-                fontSize: 24,
-                height: 1.15,
-                fontWeight: FontWeight.w700,
-                fontFeatures: numeric,
+    final transitioning = status?.transitioning == true ||
+        controller.operation == 'start' || controller.operation == 'stop';
+    final (label, tone, symbol) = switch ((controller.operation, status?.coreState)) {
+      ('start', _) || (_, 'starting') => ('正在启动', amber, Icons.hourglass_top_rounded),
+      ('stop', _) || (_, 'stopping') => ('正在停止', amber, Icons.hourglass_bottom_rounded),
+      _ when status?.hasError == true || status?.coreState == 'error' =>
+        ('代理异常', rose, Icons.error_outline_rounded),
+      _ when running => ('运行中', mint, Icons.circle),
+      _ when status != null => ('已停止', muted, Icons.circle_outlined),
+      _ when controller.connectionError != null => ('后端未连接', rose, Icons.error_outline_rounded),
+      _ => ('正在连接后端', muted, Icons.more_horiz_rounded),
+    };
+    final motion = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero : const Duration(milliseconds: 240);
+    final node = controller.currentNode;
+    final power = _PowerControl(
+      running: running,
+      busy: transitioning,
+      tone: tone,
+      onPressed: controller.canAct ? controller.toggleProxy : null,
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: AnimatedContainer(
+        duration: motion,
+        padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: Color.lerp(border, tone, running ? 0.21 : 0.1)!),
+          gradient: RadialGradient(
+            center: const Alignment(0.83, -0.85),
+            radius: 1.3,
+            colors: [
+              Color.alphaBlend(tone.withValues(alpha: 0.13), const Color(0xFF202A39)),
+              const Color(0xFF181F2C),
+              const Color(0xFF161C28),
+            ],
+          ),
+        ),
+        child: LayoutBuilder(builder: (context, constraints) {
+          final compact = constraints.maxWidth < 345 ||
+              MediaQuery.textScalerOf(context).scale(1) > 1.22;
+          final exit = _ExitSummary(controller: controller, running: running);
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (compact)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _StateBadge(label: label, color: tone, icon: symbol),
+                    const SizedBox(height: 15),
+                    exit,
+                    Align(alignment: Alignment.center, child: power),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _StateBadge(label: label, color: tone, icon: symbol),
+                          const SizedBox(height: 15),
+                          exit,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 18),
+                    power,
+                  ],
+                ),
+              const SizedBox(height: 14),
+              const Divider(color: border, height: 1),
+              const SizedBox(height: 13),
+              const Text('当前节点', style: _detail),
+              const SizedBox(height: 4),
+              SelectableText(
+                node?.name ?? (status?.currentNodeId == null ? '未选择节点' : '正在读取节点'),
+                style: const TextStyle(fontSize: 18, height: 1.3, fontWeight: FontWeight.w700),
               ),
-            )
-          else
-            Text(
-              running ? '等待检测' : '启动代理后可检测',
-              style: const TextStyle(fontSize: 17, color: muted),
-            ),
-          if (exit != null) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (country != null && RegExp(r'^[A-Z]{2}$').hasMatch(country))
-                  Tag(country, color: mint),
-                if (exit.source != null)
-                  Tag(
-                    Uri.tryParse(exit.source!)?.host.isNotEmpty == true
-                        ? Uri.parse(exit.source!).host
-                        : exit.source!,
+              Wrap(
+                spacing: 12,
+                runSpacing: 3,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (node?.protocol case final protocol?)
+                    Text(protocol.toUpperCase(), style: _detail),
+                  if (node?.latency case final latency?)
+                    Text('$latency ms', style: _detail),
+                  if (node?.subscription case final subscription?)
+                    Text(subscription, style: _detail),
+                  TextButton.icon(
+                    onPressed: openNodes,
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                    label: const Text('切换节点'),
                   ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 11),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              onPressed: running && controller.canAct ? controller.refreshExit : null,
-              icon: controller.operation == 'exit_ip'
-                  ? const Spinner()
-                  : const Icon(Icons.refresh, size: 18),
-              label: const Text('检测出口 IP'),
-            ),
-          ),
-          const SizedBox(height: 13),
-          const Divider(height: 1, color: border),
-          const SizedBox(height: 15),
-          const Text('当前节点', style: TextStyle(color: muted)),
-          const SizedBox(height: 5),
-          Text(
-            node?.name ?? (status?.currentNodeId == null
-                ? '未选择节点'
-                : controller.nodes == null ? '正在读取节点' : '已选择节点'),
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: openNodes,
-              icon: const Icon(Icons.swap_horiz_rounded, size: 20),
-              label: const Text('切换节点'),
-            ),
-          ),
-        ],
+                ],
+              ),
+              const SizedBox(height: 4),
+              const Divider(color: border, height: 1),
+              const SizedBox(height: 12),
+              _CaptureControl(controller: controller, status: status),
+            ],
+          );
+        }),
       ),
     );
   }
 }
 
-class _TrafficPanel extends StatelessWidget {
-  const _TrafficPanel({required this.status, required this.samples});
+const _detail = TextStyle(fontSize: 12, color: muted, fontFeatures: numeric);
 
-  final ProxyStatus? status;
-  final List<({int up, int down})> samples;
-
-  @override
-  Widget build(BuildContext context) {
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PanelLabel('实时流量', Icons.monitor_heart_outlined),
-          const SizedBox(height: 17),
-          Wrap(
-            spacing: 28,
-            runSpacing: 14,
-            children: [
-              _Rate(
-                label: '下载',
-                speed: status?.downloadSpeed,
-                icon: Icons.south_rounded,
-                color: mint,
-              ),
-              _Rate(
-                label: '上传',
-                speed: status?.uploadSpeed,
-                icon: Icons.north_rounded,
-                color: violet,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (samples.length >= 2)
-            RepaintBoundary(
-              child: CustomPaint(
-                size: const Size.fromHeight(72),
-                painter: _TrafficPainter(samples),
-              ),
-            )
-          else
-            Container(
-              decoration: BoxDecoration(
-                color: canvas.withValues(alpha: 0.52),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              constraints: const BoxConstraints(minHeight: 72),
-              padding: const EdgeInsets.all(12),
-              alignment: Alignment.center,
-              child: Text(
-                status?.running == true ? '正在采集流量' : '暂无运行流量',
-                style: const TextStyle(color: muted),
-              ),
-            ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 16,
-            runSpacing: 6,
-            children: [
-              Text('累计下载  ${byteSize(status?.downloadTotal)}',
-                style: const TextStyle(color: muted, fontFeatures: numeric)),
-              Text('累计上传  ${byteSize(status?.uploadTotal)}',
-                style: const TextStyle(color: muted, fontFeatures: numeric)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Rate extends StatelessWidget {
-  const _Rate({
-    required this.label,
-    required this.speed,
-    required this.color,
-    required this.icon,
-  });
+class _StateBadge extends StatelessWidget {
+  const _StateBadge({required this.label, required this.color, required this.icon});
 
   final String label;
-  final int? speed;
   final Color color;
   final IconData icon;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisSize: MainAxisSize.min,
+  Widget build(BuildContext context) => Wrap(
+    spacing: 9,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 15),
-          const SizedBox(width: 4),
-          Text(label, style: const TextStyle(color: muted)),
-        ],
-      ),
-      const SizedBox(height: 4),
-      Text(
-        byteRate(speed),
-        style: TextStyle(
-          color: color,
-          fontSize: 22,
-          fontWeight: FontWeight.w600,
-          fontFeatures: numeric,
-        ),
-      ),
+      const Text('代理状态', style: _detail),
+      Tag(label, color: color, icon: icon),
     ],
   );
 }
 
-class _RuntimePanel extends StatelessWidget {
-  const _RuntimePanel({required this.status});
+class _ExitSummary extends StatelessWidget {
+  const _ExitSummary({required this.controller, required this.running});
 
-  final ProxyStatus? status;
-
-  @override
-  Widget build(BuildContext context) => Panel(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const PanelLabel('运行信息', Icons.memory_outlined),
-        const SizedBox(height: 13),
-        _RuntimeRow('代理内核', switch (status?.coreType) {
-          'singbox' || 'sing-box' => 'sing-box',
-          'xray' => 'Xray',
-          'mihomo' => 'Mihomo',
-          final value => value ?? '—',
-        }),
-        _RuntimeRow('混合端口', status?.mixedPort?.toString() ?? '—'),
-        _RuntimeRow('活跃连接', status?.connections?.toString() ?? '—'),
-        _RuntimeRow('内核内存', byteSize(status?.memoryBytes)),
-      ],
-    ),
-  );
-}
-
-class _RuntimeRow extends StatelessWidget {
-  const _RuntimeRow(this.label, this.value);
-
-  final String label;
-  final String value;
+  final PreviewController controller;
+  final bool running;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: Row(
+  Widget build(BuildContext context) {
+    final info = controller.exitInfo;
+    final country = info?.country?.toUpperCase();
+    final countryCode = country != null && RegExp(r'^[A-Z]{2}$').hasMatch(country)
+        ? country : null;
+    final checking = controller.operation == 'exit_ip';
+    final source = info?.source;
+    final host = source == null ? null : Uri.tryParse(source)?.host;
+
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(child: Text(label, style: const TextStyle(color: muted))),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.end,
-            style: const TextStyle(fontFeatures: numeric),
-          ),
+        const Text('出口 IP', style: _detail),
+        const SizedBox(height: 5),
+        Row(
+          children: [
+            Tooltip(
+              message: '刷新出口 IP',
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.all(7),
+                  minimumSize: const Size(44, 44),
+                  backgroundColor: mint.withValues(alpha: 0.06),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: running && controller.canAct ? controller.refreshExit : null,
+                child: checking
+                    ? const Spinner(label: '正在检测出口 IP')
+                    : countryCode != null
+                        ? Text(countryCode, style: const TextStyle(fontWeight: FontWeight.w700))
+                        : const Icon(Icons.public_rounded, size: 20),
+              ),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: info == null
+                  ? Text(
+                      checking ? '正在检测…' : running ? '等待检测' : '代理尚未启动',
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                    )
+                  : SelectableText(
+                      info.ip,
+                      style: const TextStyle(
+                        fontSize: 28, height: 1.13, fontWeight: FontWeight.w800, fontFeatures: numeric,
+                      ),
+                    ),
+            ),
+          ],
         ),
+        if (source != null) ...[
+          const SizedBox(height: 5),
+          Text(host?.isNotEmpty == true ? host! : source, style: _detail),
+        ],
       ],
-    ),
-  );
+    );
+  }
 }
 
-class _TrafficPainter extends CustomPainter {
-  const _TrafficPainter(this.samples);
-  final List<({int up, int down})> samples;
+class _PowerControl extends StatefulWidget {
+  const _PowerControl({
+    required this.running,
+    required this.busy,
+    required this.tone,
+    required this.onPressed,
+  });
+
+  final bool running;
+  final bool busy;
+  final Color tone;
+  final VoidCallback? onPressed;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final frame = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(10));
-    canvas.save();
-    canvas.clipRRect(frame);
-    canvas.drawRRect(frame, Paint()..color = const Color(0xFF141A25));
-    final grid = Paint()..color = border;
-    for (var row = 1; row < 4; row++) {
-      final y = size.height * row / 4;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+  State<_PowerControl> createState() => _PowerControlState();
+}
+
+class _PowerControlState extends State<_PowerControl> with SingleTickerProviderStateMixin {
+  late final _rotation = AnimationController(
+    vsync: this, duration: const Duration(seconds: 9),
+  );
+
+  void _syncMotion() {
+    final animate = widget.running && !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.of(context);
+    if (animate && !_rotation.isAnimating) {
+      _rotation.repeat();
+    } else if (!animate && _rotation.isAnimating) {
+      _rotation.stop();
     }
-    var peak = 1;
-    for (final sample in samples) {
-      if (sample.up > peak) peak = sample.up;
-      if (sample.down > peak) peak = sample.down;
-    }
-    for (final download in [false, true]) {
-      final trace = Path();
-      for (var i = 0; i < samples.length; i++) {
-        final sample = samples[i];
-        final x = 5 + (size.width - 10) * i / (samples.length - 1);
-        final value = download ? sample.down : sample.up;
-        final y = size.height - 7 - (size.height - 14) * value / peak;
-        if (i == 0) {
-          trace.moveTo(x, y);
-        } else {
-          trace.lineTo(x, y);
-        }
-      }
-      canvas.drawPath(
-        trace,
-        Paint()
-          ..color = download ? mint : violet
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeJoin = StrokeJoin.round
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_TrafficPainter oldDelegate) => oldDelegate.samples != samples;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncMotion();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PowerControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.running != widget.running) _syncMotion();
+  }
+
+  @override
+  void dispose() {
+    _rotation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.running ? '停止代理' : '启动代理';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox.square(
+          dimension: 110,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(painter: _OrbitPainter(_rotation, widget.tone)),
+                  ),
+                ),
+              ),
+              FilledButton(
+                key: const ValueKey('proxy-power'),
+                onPressed: widget.onPressed,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.square(60),
+                  padding: EdgeInsets.zero,
+                  shape: const CircleBorder(),
+                  backgroundColor: widget.running ? mint : raised,
+                  foregroundColor: widget.running ? const Color(0xFF082A25) : ink,
+                ),
+                child: widget.busy
+                    ? const Spinner(label: '正在切换代理状态')
+                    : Icon(
+                        widget.running ? Icons.stop_rounded : Icons.power_settings_new_rounded,
+                        size: 26,
+                        semanticLabel: label,
+                      ),
+              ),
+            ],
+          ),
+        ),
+        ExcludeSemantics(
+          child: Text(label, style: const TextStyle(color: ink, fontWeight: FontWeight.w600)),
+        ),
+      ],
+    );
+  }
 }
 
 class _OrbitPainter extends CustomPainter {
-  const _OrbitPainter();
+  _OrbitPainter(this.rotation, this.tone) : super(repaint: rotation);
+
+  final Animation<double> rotation;
+  final Color tone;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width * 0.66, size.height * 0.45);
-    final trace = Paint()
-      ..color = const Color(0xFF71919D).withValues(alpha: 0.25)
-      ..style = PaintingStyle.stroke;
-    for (final radius in [22.0, 40.0, 58.0, 76.0]) {
-      canvas.drawCircle(center, radius, trace);
-    }
-    canvas.drawLine(center.translate(-82, 0), center.translate(71, 0), trace);
-    canvas.drawLine(center.translate(0, -70), center.translate(0, 82), trace);
-    final points = [
-      center,
-      center.translate(-46, 35),
-      center.translate(32, -24),
-      center.translate(38, 66),
-    ];
-    final accent = Paint()..color = mint.withValues(alpha: 0.58);
-    for (final point in points) {
-      canvas.drawCircle(point, 3, accent);
+    final center = size.center(Offset.zero);
+    final angle = rotation.value * math.pi * 2;
+    final stroke = Paint()..style = PaintingStyle.stroke;
+    canvas.drawCircle(center, 42, stroke..color = tone.withValues(alpha: 0.25));
+    canvas.drawCircle(center, 52, stroke..color = tone.withValues(alpha: 0.12));
+    for (final (radius, offset, sweep) in [(42.0, 0.0, 1.4), (52.0, 2.8, 0.7)]) {
+      final start = angle + offset;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        start, sweep, false, stroke..color = tone.withValues(alpha: 0.68),
+      );
+      final point = center + Offset(math.cos(start + sweep), math.sin(start + sweep)) * radius;
+      canvas.drawCircle(point, 2, Paint()..color = tone);
     }
   }
 
   @override
-  bool shouldRepaint(_OrbitPainter oldDelegate) => false;
+  bool shouldRepaint(_OrbitPainter oldDelegate) =>
+      oldDelegate.tone != tone || oldDelegate.rotation != rotation;
+}
+
+class _CaptureControl extends StatelessWidget {
+  const _CaptureControl({required this.controller, required this.status});
+
+  final PreviewController controller;
+  final ProxyStatus? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final switching = controller.operation == 'set_capture_mode';
+    final outbound = switch (status?.outboundMode) {
+      'rule' => '规则',
+      'global' => '全局',
+      'direct' => '直连',
+      _ => '—',
+    };
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
+      children: [
+        const Text('流量接管', style: _detail),
+        Wrap(
+          spacing: 5,
+          runSpacing: 2,
+          children: [
+            for (final choice in CaptureMode.values)
+              MergeSemantics(
+                child: Semantics(
+                  identifier: 'capture-mode-${choice.name}',
+                  child: ChoiceChip(
+                    showCheckmark: false,
+                    side: BorderSide(color: status?.captureMode == choice ? mint.withValues(alpha: 0.3) : border),
+                    backgroundColor: canvas,
+                    selectedColor: const Color(0xFF244841),
+                    labelStyle: TextStyle(
+                      color: status?.captureMode == choice ? mint : muted, fontWeight: FontWeight.w600,
+                    ),
+                    label: Text(choice.label, semanticsLabel: '流量接管 ${choice.label}'),
+                    selected: status?.captureMode == choice,
+                    onSelected: controller.canAct
+                        ? (selected) {
+                            if (selected) controller.setCaptureMode(choice);
+                          }
+                        : null,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (switching)
+          Semantics(liveRegion: true, child: const Text('正在切换接管模式', style: _detail))
+        else
+          Text('出站 · $outbound', style: _detail),
+      ],
+    );
+  }
 }

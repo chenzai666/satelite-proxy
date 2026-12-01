@@ -534,8 +534,8 @@ function Measure-App([string]$App, [int]$Round, [string]$Exe) {
             if ($scenario -eq 'overview') {
                 Assert-PortsFree
                 if ($App -eq 'flutter') {
-                    # 概览已核对原生标题。960-DIP 客户区内的代理按钮位于状态卡左侧。
-                    $clicked = [PreviewWindow]::ClickClient($window, 315, 241)
+                    # 概览已核对原生标题。960-DIP 客户区内的电源按钮位于连接卡右侧。
+                    $clicked = [PreviewWindow]::ClickClient($window, 855, 148)
                     $check.proxy_start = @{ method = 'native_click'; clicked = $clicked }
                     if (-not $clicked) { throw '无法点击 Flutter 概览的代理启动按钮。' }
                 } else {

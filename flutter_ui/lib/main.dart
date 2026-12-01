@@ -99,8 +99,8 @@ class _ShellState extends State<_Shell> {
   }
 
   void _onWindowVisibility(bool visible) {
-    if (!mounted) return;
-    _windowVisible = visible;
+    if (!mounted || _windowVisible == visible) return;
+    setState(() => _windowVisible = visible);
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
   }
 
@@ -183,7 +183,10 @@ class _ShellState extends State<_Shell> {
               final motion = MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : const Duration(milliseconds: 160);
-              final content = _buildContent(compact, motion);
+              final content = TickerMode(
+                enabled: _windowVisible,
+                child: _buildContent(compact, motion),
+              );
               if (bottomNav) {
                 return Column(
                   children: [
