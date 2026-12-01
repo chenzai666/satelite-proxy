@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'backend.dart';
 import 'dashboard_appearance.dart';
 import 'dashboard_visual.dart';
+import 'exit_lookup.dart';
 import 'service_status.dart';
 
 final class PreviewController extends ChangeNotifier {
@@ -17,6 +18,12 @@ final class PreviewController extends ChangeNotifier {
   late final serviceStatus = ServiceStatusMonitor(
     check: _checkServices,
     saveSelection: _saveServiceSelection,
+  );
+  late final exitLookup = ExitLookup(
+    readExit: () async => ExitInfo.fromJson(responseObject(await _readIp('exit_ip'))),
+    readMetadata: (ip) async => IpMetadata.fromJson(
+      responseObject(await _readIp('ip_metadata', {'ip': ip})),
+    ),
   );
 
   PreviewBackend? _backend;
@@ -36,7 +43,7 @@ final class PreviewController extends ChangeNotifier {
   String? testingNode;
   String? connectionError;
   String? nodesError;
-  ExitInfo? exitInfo;
+  String? configApplyStatus;
   List<ProxyNode>? nodes;
   List<({int up, int down})> traffic = const [];
   DashboardAppearance appearance = const DashboardAppearance();
@@ -138,6 +145,7 @@ final class PreviewController extends ChangeNotifier {
     if (_visible == visible || _closed) return;
     _visible = visible;
     _syncServiceStatus();
+    _syncExitLookup();
     if (visible) {
       _schedule(immediate: true);
     } else {
@@ -149,6 +157,25 @@ final class PreviewController extends ChangeNotifier {
     if (_dashboardVisible == visible || _closed) return;
     _dashboardVisible = visible;
     _syncServiceStatus();
+    _syncExitLookup();
+    if (visible) exitLookup.revisitDashboard();
+  }
+
+  void _syncExitLookup() {
+    final current = status.value;
+    exitLookup.update(
+      route: current == null || !connected ? null : (_backendGeneration, current.routeKey),
+      enabled: _visible && _dashboardVisible && canAct,
+    );
+  }
+
+  Future<Object?> _readIp(String method, [Map<String, Object?>? params]) async {
+    final backend = _backend;
+    if (!canAct || backend == null) throw BackendFailure.unavailable;
+    return backend.request(
+      method, params: params, timeout: const Duration(seconds: 40),
+      disconnectOnTimeout: false,
+    );
   }
 
   void _syncServiceStatus() {
@@ -215,8 +242,15 @@ final class PreviewController extends ChangeNotifier {
         timeout: const Duration(seconds: 6),
       );
       if (!_closed && connected && identical(backend, _backend)) {
-        final snapshot = ProxyStatus.fromJson(responseObject(result));
+        final payload = responseObject(result);
+        final snapshot = ProxyStatus.fromJson(payload);
         _setStatus(snapshot, sample: _visible);
+        final phase = textField(payload['config_apply_status']);
+        if (phase != configApplyStatus) {
+          configApplyStatus = phase;
+          if (phase == 'error') _notice('配置已保存，但应用到内核失败。请查看内核日志。');
+          _notify();
+        }
       }
     } on BackendFailure catch (failure) {
       if (_closed || !identical(backend, _backend)) return;
@@ -232,7 +266,6 @@ final class PreviewController extends ChangeNotifier {
     final changedServiceEpoch = epoch != null && epoch != _serviceRouteEpoch;
     _serviceRouteEpoch = epoch ?? _serviceRouteEpoch;
     if (changedRoute) {
-      exitInfo = null;
       traffic = const [];
     }
     final up = next.uploadSpeed;
@@ -256,7 +289,7 @@ final class PreviewController extends ChangeNotifier {
       _ => '预览后端已断开，请检查隔离预览目录及标记后重试。',
     };
     _nextPoll?.cancel();
-    exitInfo = null;
+    configApplyStatus = null;
     traffic = const [];
     status.value = null;
     _notify();
@@ -293,7 +326,7 @@ final class PreviewController extends ChangeNotifier {
           await _readStatus(backend);
         }
         _notice(failure == BackendFailure.requestTooLarge
-            ? '导入请求超过 1 MiB，请分批导入。'
+            ? '请求内容过大，请分批导入。'
             : failureMessage);
       }
       return false;
@@ -342,13 +375,23 @@ final class PreviewController extends ChangeNotifier {
       if (_closed || exiting || !identical(backend, _backend)) {
         throw BackendFailure.disconnected;
       }
-      final result = await backend.request(method, params: params);
-      if (!_closed && identical(backend, _backend) && method == 'profiles_activate') {
+      final mutatesProfiles = const {
+        'profiles_activate', 'profiles_set_mix', 'profiles_remove',
+        'profiles_import_url', 'profiles_import_file', 'profiles_import_text',
+        'profiles_import_custom', 'profiles_refresh', 'profiles_refresh_all', 'profiles_update',
+      }.contains(method);
+      final result = await backend.request(
+        method, params: params,
+        // Refresh-all uses the production per-subscription network deadlines.
+        timeout: mutatesProfiles ? null : const Duration(seconds: 15),
+      );
+      if (!_closed && identical(backend, _backend) && mutatesProfiles) {
         try {
           await _loadNodes(backend);
         } on BackendFailure {
           if (!_closed) nodesError = '配置已保存，节点列表刷新失败。';
         }
+        await _readStatus(backend);
         _notify();
       }
       return result;
@@ -451,28 +494,60 @@ final class PreviewController extends ChangeNotifier {
   Future<void> copyNodeLink(String id) async {
     await _run('share_node', '无法复制节点分享链接。', (backend) async {
       final result = await backend.request('share_node', params: {'id': id});
-      if (result is! String || result.isEmpty) throw BackendFailure.reply;
-      if (_closed) return;
-      try {
-        await Clipboard.setData(ClipboardData(text: result));
-      } on PlatformException {
-        throw BackendFailure.reply;
-      }
-      if (!_closed) _notice('已复制分享链接。');
+      await _writeNodeLinks(result);
     });
   }
 
-  Future<void> refreshExit() async {
-    if (!canAct || status.value?.running != true) return;
-    await _run('exit_ip', '无法获取出口 IP，请检查当前代理。', (backend) async {
-      if (status.value?.running != true || status.value?.transitioning == true) return;
-      final result = await backend.request(
-        'exit_ip',
-        timeout: const Duration(seconds: 15),
-      );
-      if (!_closed) exitInfo = ExitInfo.fromJson(responseObject(result));
+  Future<Map<String, LatencyReading>> testNodes(List<String> ids) async {
+    if (!canAct || ids.isEmpty) return const {};
+    final readings = <String, LatencyReading>{};
+    await _run('test_nodes', '批量检测失败，请稍后重试。', (backend) async {
+      final result = responseObject(await backend.request(
+        'test_nodes', params: {'ids': ids}, timeout: null,
+      ));
+      final rows = result['readings'];
+      if (rows is! List) throw BackendFailure.reply;
+      for (final row in rows) {
+        final json = responseObject(row);
+        final id = textField(json['id']);
+        if (id != null) readings[id] = LatencyReading.fromJson(json);
+      }
+      if (!_closed) _readings.addAll(readings);
     });
+    return readings;
   }
+
+  Future<void> _writeNodeLinks(Object? result) async {
+    if (result is! String || result.isEmpty) throw BackendFailure.reply;
+    if (_closed) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: result));
+    } on PlatformException {
+      throw BackendFailure.reply;
+    }
+    if (!_closed) _notice('已复制分享链接。');
+  }
+
+  Future<bool> copyNodes(List<String> ids) => _run(
+    'copy_nodes', '无法复制节点分享链接。', (backend) async {
+      await _writeNodeLinks(await backend.request('copy_nodes', params: {'ids': ids}));
+    },
+  );
+
+  Future<bool> deleteNodes(List<String> ids) => _changeNodeList(
+    'delete_nodes', ids, '无法删除所选节点。',
+  );
+
+  Future<bool> reorderNodes(List<String> ids) => _changeNodeList(
+    'reorder_nodes', ids, '无法保存节点顺序。',
+  );
+
+  Future<bool> _changeNodeList(String method, List<String> ids, String message) =>
+      _run(method, message, (backend) async {
+        await backend.request(method, params: {'ids': ids}, timeout: null);
+        await _loadNodes(backend);
+        await _readStatus(backend);
+      }, refreshAfterFailure: true);
 
   Future<bool> importText(String text, {String? name}) async {
     if (!canImport || text.trim().isEmpty) return false;
@@ -507,6 +582,7 @@ final class PreviewController extends ChangeNotifier {
   void _notify() {
     if (_closed) return;
     _syncServiceStatus();
+    _syncExitLookup();
     notifyListeners();
   }
 
@@ -550,6 +626,7 @@ final class PreviewController extends ChangeNotifier {
     _closed = true;
     _nextPoll?.cancel();
     _syncServiceStatus();
+    _syncExitLookup();
     try {
       await _opening?.timeout(const Duration(seconds: 3));
     } on TimeoutException {
@@ -569,6 +646,7 @@ final class PreviewController extends ChangeNotifier {
   void dispose() {
     unawaited(close());
     serviceStatus.dispose();
+    exitLookup.dispose();
     status.dispose();
     super.dispose();
   }

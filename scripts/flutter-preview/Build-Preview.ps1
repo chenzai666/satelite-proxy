@@ -144,7 +144,7 @@ try {
         '--features','flutter-preview,tauri/custom-protocol')
     Invoke-Checked cargo ($cargoArgs + '--release')
     Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
-        '--features','flutter-preview,tauri/custom-protocol','flutter_')
+        '--features','flutter-preview,tauri/custom-protocol')
     Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
         '--features','flutter-preview,tauri/custom-protocol','services::service_route::live_tests::',
         '--','--ignored')

@@ -1,8 +1,10 @@
+use crate::commands::subscription::{self, ImportResult, RequestRebuild};
 use crate::domain::{RuntimeSource, Subscription, SubscriptionSource, SubscriptionView};
 use crate::error::AppError;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PAGE_SIZE: usize = 64;
 
@@ -23,7 +25,66 @@ struct GetParams {
 #[serde(deny_unknown_fields)]
 struct ActivateParams {
     id: String,
-    active: bool,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UrlParams {
+    name: Option<String>,
+    url: String,
+    via_proxy: Option<bool>,
+    auto_update: Option<bool>,
+    auto_update_interval_min: Option<u32>,
+    user_agent: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileParams {
+    name: Option<String>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadFileParams {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextParams {
+    name: Option<String>,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshParams {
+    id: String,
+    via_proxy: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateParams {
+    id: String,
+    kind: String,
+    name: Option<String>,
+    url: Option<String>,
+    content: Option<String>,
+    via_proxy: Option<bool>,
+    auto_update: Option<bool>,
+    auto_update_interval_min: Option<u32>,
+    user_agent: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MixParams {
+    mix: bool,
     #[serde(default)]
     offset: usize,
 }
@@ -51,6 +112,7 @@ struct ProfilesSnapshot {
     previous_offset: Option<usize>,
     next_offset: Option<usize>,
     total: usize,
+    remote_count: usize,
     active_count: usize,
     mix_mode: bool,
     runtime_source: &'static str,
@@ -148,6 +210,11 @@ fn snapshot(state: &AppState, offset: usize) -> Result<Value, String> {
                 previous_offset: page.checked_sub(PAGE_SIZE),
                 next_offset: (next < total).then_some(next),
                 total,
+                remote_count: store
+                    .subscriptions
+                    .iter()
+                    .filter(|profile| profile.source.is_remote())
+                    .count(),
                 active_count: store
                     .subscriptions
                     .iter()
@@ -200,65 +267,232 @@ pub(crate) fn get(state: &AppState, params: &Value) -> Result<Value, String> {
     encode(reply)
 }
 
-/// Live generated-pool changes need the shared rebuild scheduler.
-pub(crate) fn activate(state: &AppState, params: &Value) -> Result<Value, String> {
+pub(crate) fn edit_get(state: &AppState, params: &Value) -> Result<Value, String> {
+    let params = GetParams::deserialize(params).map_err(|_| "编辑配置参数无效")?;
+    let detail = subscription::get_subscription_for_state(state, checked_id(&params.id)?)?;
+    if detail.source_kind == "node" {
+        return Err("此入口用于编辑订阅和配置正文".into());
+    }
+    encode(detail)
+}
+
+/// Uses the same activation transaction as the WebView configuration cards.
+pub(crate) fn activate(
+    state: &AppState,
+    params: &Value,
+    rebuild: RequestRebuild<'_>,
+) -> Result<Value, String> {
     let params = ActivateParams::deserialize(params).map_err(|_| "配置选择参数无效")?;
     let id = checked_id(&params.id)?;
-    // Follow AppState's runtime → store-persistence lock order. Holding the
-    // runtime through the write makes a concurrent start see the new pool.
-    let mut runtime = state
-        .runtime
-        .try_lock()
-        .map_err(|_| "代理正忙，请稍后重试")?;
-    if state.is_core_transitioning() {
-        return Err("代理正忙，请稍后重试".into());
+    let before = subscription::enabled_flags(state);
+    let (_, source_changed) = state
+        .activate_subscription(id, state.resource_dir.as_deref())
+        .map_err(|error| error.to_string())?;
+    if !source_changed {
+        subscription::queue_rebuild_if_enabled_set_changed(state, rebuild, &before, id);
     }
-    runtime.core.poll();
-    if runtime.core.is_running() {
-        return Err("请先停止代理，再更改启用配置".into());
+    snapshot(state, params.offset)
+}
+
+pub(crate) fn set_mix(
+    state: &AppState,
+    params: &Value,
+    rebuild: RequestRebuild<'_>,
+) -> Result<Value, String> {
+    let params = MixParams::deserialize(params).map_err(|_| "混合模式参数无效")?;
+    subscription::set_mix_mode_for_state(state, rebuild, params.mix)?;
+    snapshot(state, params.offset)
+}
+
+pub(crate) fn remove(
+    state: &AppState,
+    params: &Value,
+    rebuild: RequestRebuild<'_>,
+) -> Result<Value, String> {
+    let params = GetParams::deserialize(params).map_err(|_| "删除配置参数无效")?;
+    subscription::remove_subscription_for_state(state, rebuild, checked_id(&params.id)?)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn raw_config(state: &AppState, params: &Value) -> Result<Value, String> {
+    let params = GetParams::deserialize(params).map_err(|_| "原始配置参数无效")?;
+    encode(subscription::raw_config_for_state(
+        state,
+        checked_id(&params.id)?,
+    )?)
+}
+
+pub(crate) fn read_import_file(params: &Value) -> Result<Value, String> {
+    let params = ReadFileParams::deserialize(params).map_err(|_| "读取配置文件参数无效")?;
+    encode(subscription::read_import_file_for_path(&params.path)?)
+}
+
+#[derive(Serialize)]
+struct ImportReport {
+    id: String,
+    name: String,
+    node_count: u32,
+    skipped_count: u32,
+    skipped: Vec<crate::domain::SkippedProxy>,
+}
+
+impl From<ImportResult> for ImportReport {
+    fn from(result: ImportResult) -> Self {
+        // The formal subscription view can contain pieces of the source.
+        Self {
+            id: result.subscription.id,
+            name: display_text(&result.subscription.name, 200),
+            node_count: result.node_count,
+            skipped_count: result.skipped_count,
+            skipped: result.skipped,
+        }
     }
-    let result = state.with_store_mut(|store| {
-        let profile = store
-            .get_subscription(id)
-            .ok_or_else(|| AppError::NotFound("配置不存在".into()))?;
-        if !profile.source.contributes_nodes() {
-            return Err(AppError::Config("自写配置当前仅支持查看".into()));
+}
+
+#[derive(Serialize)]
+struct RefreshOutcome {
+    name: String,
+    report: Option<ImportReport>,
+}
+
+async fn refresh_all(state: &AppState, rebuild: RequestRebuild<'_>) -> Result<Value, String> {
+    let remotes = state
+        .with_store(|store| {
+            Ok(store
+                .subscriptions
+                .iter()
+                .filter(|profile| profile.source.is_remote())
+                .map(|profile| (profile.id.clone(), display_text(&profile.name, 200)))
+                .collect::<Vec<_>>())
+        })
+        .map_err(|_| "无法读取订阅列表")?;
+    let next = AtomicUsize::new(0);
+    let worker = || async {
+        let mut outcomes = Vec::new();
+        while let Some((index, (id, name))) = {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            remotes.get(index).map(|remote| (index, remote))
+        } {
+            let report =
+                subscription::refresh_subscription_for_state(state, rebuild, id.clone(), None)
+                    .await
+                    .ok()
+                    .map(ImportReport::from);
+            outcomes.push((
+                index,
+                RefreshOutcome {
+                    name: name.clone(),
+                    report,
+                },
+            ));
         }
-        let source = store.settings.runtime_source();
-        if is_active(profile, &source) == params.active {
-            return Ok(());
+        outcomes
+    };
+    // The formal configuration page also keeps four refreshes in flight.
+    let (a, b, c, d) = tokio::join!(worker(), worker(), worker(), worker());
+    let mut results: Vec<_> = [a, b, c, d].into_iter().flatten().collect();
+    results.sort_unstable_by_key(|(index, _)| *index);
+    encode(
+        results
+            .into_iter()
+            .map(|(_, outcome)| outcome)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Execute on the preview's Tokio runtime. The caller owns the same rebuild
+/// scheduler that emits the formal configuration apply status events.
+pub(crate) async fn import_or_refresh(
+    state: &AppState,
+    method: &str,
+    params: &Value,
+    rebuild: RequestRebuild<'_>,
+) -> Result<Value, String> {
+    if method == "profiles_refresh_all" {
+        if !params.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err("刷新全部参数无效".into());
         }
-        if params.active && profile.node_count == 0 {
-            return Err(AppError::Config("该配置没有节点".into()));
-        }
-        if !params.active
-            && (!store.settings.mix_mode
-                || !store
-                    .subscriptions
-                    .iter()
-                    .any(|other| other.id != id && is_active(other, &source)))
-        {
-            return Err(AppError::Config("请保留至少一项启用配置".into()));
-        }
-        store
-            .activate_subscription(id)
-            .map_err(|_| AppError::Config("无法选用该配置".into()))?;
-        // The shared selection policy can also enforce a template's node pool.
-        let source = store.settings.runtime_source();
-        let active = store
-            .get_subscription(id)
-            .is_some_and(|profile| is_active(profile, &source));
-        if active != params.active || store.settings.current_node_id.is_none() {
-            return Err(AppError::Config("该操作不符合当前配置的节点池设置".into()));
-        }
-        Ok(())
-    });
-    drop(runtime);
-    match result {
-        Ok(()) => snapshot(state, params.offset),
-        Err(AppError::Config(message) | AppError::NotFound(message)) => Err(message),
-        Err(_) => Err("保存配置选择失败".into()),
+        return refresh_all(state, rebuild).await;
     }
+    let result = match method {
+        "profiles_import_url" => {
+            let params = UrlParams::deserialize(params).map_err(|_| "订阅链接参数无效")?;
+            subscription::add_subscription_url_for_state(
+                state,
+                rebuild,
+                params.name,
+                params.url,
+                params.via_proxy,
+                params.auto_update,
+                params.auto_update_interval_min,
+                params.user_agent,
+            )
+            .await
+        }
+        "profiles_import_file" => {
+            let params = FileParams::deserialize(params).map_err(|_| "导入文件参数无效")?;
+            subscription::add_subscription_file_for_state(state, rebuild, params.name, params.path)
+                .await
+        }
+        "profiles_import_text" | "profiles_import_custom" => {
+            let params = TextParams::deserialize(params).map_err(|_| "导入内容参数无效")?;
+            if method == "profiles_import_text" {
+                subscription::add_subscription_text_for_state(
+                    state,
+                    rebuild,
+                    params.name,
+                    params.content,
+                )
+                .await
+            } else {
+                subscription::add_subscription_custom_for_state(
+                    state,
+                    rebuild,
+                    params.name,
+                    Some(params.content),
+                    None,
+                )
+                .await
+            }
+        }
+        "profiles_refresh" => {
+            let params = RefreshParams::deserialize(params).map_err(|_| "订阅刷新参数无效")?;
+            checked_id(&params.id)?;
+            subscription::refresh_subscription_for_state(
+                state,
+                rebuild,
+                params.id,
+                params.via_proxy,
+            )
+            .await
+        }
+        "profiles_update" => {
+            let params = UpdateParams::deserialize(params).map_err(|_| "编辑配置参数无效")?;
+            checked_id(&params.id)?;
+            if !matches!(params.kind.as_str(), "url" | "text" | "custom") {
+                return Err("编辑配置类型无效".into());
+            }
+            subscription::update_subscription_for_state(
+                state,
+                rebuild,
+                params.id,
+                params.name,
+                params.kind,
+                params.url,
+                None,
+                params.content,
+                None,
+                None,
+                params.via_proxy,
+                params.auto_update,
+                params.auto_update_interval_min,
+                params.user_agent,
+            )
+            .await
+        }
+        _ => return Err("未知配置导入操作".into()),
+    };
+    encode(ImportReport::from(result?))
 }
 
 #[cfg(test)]
@@ -318,10 +552,10 @@ mod tests {
     }
 
     #[test]
-    fn selection_requires_explicit_state_and_disallows_extra_inputs() {
-        assert!(ActivateParams::deserialize(&json!({"id": "installed"})).is_err());
+    fn selection_uses_card_click_semantics_and_disallows_extra_inputs() {
+        assert!(ActivateParams::deserialize(&json!({"id": "installed"})).is_ok());
         assert!(GetParams::deserialize(&json!({"id": "installed", "path": "unrelated"})).is_err());
-        assert!(ActivateParams::deserialize(&json!({"id": "installed", "active": true})).is_ok());
+        assert!(ActivateParams::deserialize(&json!({"id": "installed", "active": true})).is_err());
         assert!(checked_id(" ").is_err());
     }
 }

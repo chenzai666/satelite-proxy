@@ -3,6 +3,7 @@
 use crate::commands::subscription::refresh_subscription_by_id;
 use crate::state::AppState;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -32,19 +33,40 @@ static RETRIES: LazyLock<Mutex<HashMap<String, RetryState>>> =
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // First check after a short delay so app finishes setup.
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        loop {
-            run_due_updates(&app).await;
-            tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
-        }
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        run_auto_updates(&state, |id: String| {
+            let app = app.clone();
+            async move {
+                let state = app.try_state::<AppState>().ok_or("app state unavailable")?;
+                refresh_subscription_by_id(&app, &state, &id).await
+            }
+        })
+        .await;
     });
 }
 
-async fn run_due_updates(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
+type RefreshResult = Result<crate::commands::subscription::ImportResult, String>;
+
+pub(crate) async fn run_auto_updates<F, Fut>(state: &AppState, refresh: F)
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = RefreshResult> + Send + 'static,
+{
+    // First check after a short delay so app finishes setup.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    loop {
+        run_due_updates(state, &refresh).await;
+        tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
+    }
+}
+
+async fn run_due_updates<F, Fut>(state: &AppState, refresh: &F)
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = RefreshResult> + Send + 'static,
+{
     let now = now_secs();
 
     let (mut due, active_ids): (Vec<(String, i64)>, HashSet<String>) = state
@@ -78,7 +100,7 @@ async fn run_due_updates(app: &AppHandle) {
     let mut updates = tokio::task::JoinSet::new();
     for _ in 0..AUTO_UPDATE_CONCURRENCY {
         if let Some((id, last_update)) = pending.next() {
-            spawn_auto_update(&mut updates, app.clone(), id, last_update);
+            spawn_auto_update(&mut updates, refresh(id.clone()), id, last_update);
         }
     }
     while let Some(joined) = updates.join_next().await {
@@ -113,7 +135,7 @@ async fn run_due_updates(app: &AppHandle) {
             }
         }
         if let Some((id, last_update)) = pending.next() {
-            spawn_auto_update(&mut updates, app.clone(), id, last_update);
+            spawn_auto_update(&mut updates, refresh(id.clone()), id, last_update);
         }
     }
 }
@@ -135,22 +157,12 @@ fn now_secs() -> i64 {
 }
 
 fn spawn_auto_update(
-    updates: &mut tokio::task::JoinSet<(
-        String,
-        i64,
-        Result<crate::commands::subscription::ImportResult, String>,
-    )>,
-    app: AppHandle,
+    updates: &mut tokio::task::JoinSet<(String, i64, RefreshResult)>,
+    refresh: impl Future<Output = RefreshResult> + Send + 'static,
     id: String,
     last_update: i64,
 ) {
-    updates.spawn(async move {
-        let result = match app.try_state::<AppState>() {
-            Some(state) => refresh_subscription_by_id(&app, &state, &id).await,
-            None => Err("app state unavailable".into()),
-        };
-        (id, last_update, result)
-    });
+    updates.spawn(async move { (id, last_update, refresh.await) });
 }
 
 #[cfg(test)]

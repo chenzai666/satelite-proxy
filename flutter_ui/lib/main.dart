@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -277,6 +278,10 @@ class _ShellState extends State<_Shell> {
         onSort: (value) => setState(() => _nodeSort = value),
         grid: _nodeGrid,
         onGrid: (value) => setState(() => _nodeGrid = value),
+        onTestNodes: _preview.testNodes,
+        onCopyNodes: _preview.copyNodes,
+        onDeleteNodes: _preview.deleteNodes,
+        onReorderNodes: _preview.reorderNodes,
       ),
       _Page.settings => DashboardAppearancePage(
         appearance: _preview.appearance,
@@ -294,8 +299,12 @@ class _ShellState extends State<_Shell> {
         key: ValueKey(_preview.backendGeneration),
         request: (method, params) => _preview.requestPage(method.wireName, params),
         available: _preview.ready,
-        allowChanges: _preview.canImport,
-        onImportText: _preview.importText,
+        allowChanges: _preview.canAct,
+        configApplyStatus: _preview.configApplyStatus,
+        onPickFile: () async => (await openFile(acceptedTypeGroups: const [
+          XTypeGroup(label: '配置文件', extensions: ['yaml', 'yml', 'json', 'txt']),
+          XTypeGroup(label: '所有文件'),
+        ]))?.path,
       ),
       _Page.traffic => TrafficPage(
         key: ValueKey(_preview.backendGeneration),

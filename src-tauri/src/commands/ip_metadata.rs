@@ -26,7 +26,11 @@ pub async fn check_ip_metadata(
     state: State<'_, AppState>,
     ip: String,
 ) -> Result<IpMetadata, String> {
-    let ip = ip_metadata::validate_ip(&ip)?;
+    get_ip_metadata(&state, &ip).await
+}
+
+pub(crate) async fn get_ip_metadata(state: &AppState, ip: &str) -> Result<IpMetadata, String> {
+    let ip = ip_metadata::validate_ip(ip)?;
     let key = ip.to_string();
     if state.is_core_transitioning() {
         return Err("内核正在切换，请稍后检测".into());

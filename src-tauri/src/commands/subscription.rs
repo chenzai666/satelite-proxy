@@ -14,6 +14,8 @@ use std::sync::{Mutex, OnceLock};
 use tauri::State;
 use tokio::sync::watch;
 
+pub(crate) type RequestRebuild<'a> = &'a (dyn Fn() + Sync);
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportResult {
     pub subscription: SubscriptionView,
@@ -175,12 +177,19 @@ pub fn get_subscription(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<SubscriptionDetail, String> {
+    get_subscription_for_state(&state, &id)
+}
+
+pub(crate) fn get_subscription_for_state(
+    state: &AppState,
+    id: &str,
+) -> Result<SubscriptionDetail, String> {
     state
         .with_store(|store| {
             let mut detail = store
-                .get_subscription(&id)
+                .get_subscription(id)
                 .map(|s| s.to_detail())
-                .ok_or_else(|| crate::error::AppError::NotFound(id.clone()))?;
+                .ok_or_else(|| crate::error::AppError::NotFound(id.to_owned()))?;
             if detail.source_kind == "node" {
                 detail.node = store
                     .nodes
@@ -197,6 +206,29 @@ pub fn get_subscription(
 pub async fn add_subscription_url(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    name: Option<String>,
+    url: String,
+    via_proxy: Option<bool>,
+    auto_update: Option<bool>,
+    auto_update_interval_min: Option<u32>,
+    user_agent: Option<String>,
+) -> Result<ImportResult, String> {
+    add_subscription_url_for_state(
+        &state,
+        &|| request_rebuild(&app),
+        name,
+        url,
+        via_proxy,
+        auto_update,
+        auto_update_interval_min,
+        user_agent,
+    )
+    .await
+}
+
+pub(crate) async fn add_subscription_url_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
     name: Option<String>,
     url: String,
     via_proxy: Option<bool>,
@@ -222,7 +254,7 @@ pub async fn add_subscription_url(
                 }))
         })
         .map_err(|e| e.to_string())?;
-    let subscription_proxy = active_subscription_proxy(&state)?;
+    let subscription_proxy = active_subscription_proxy(state)?;
     let mut outcome =
         import_from_url_with_id(name, url, existing_id, via, subscription_proxy, user_agent)
             .await
@@ -232,7 +264,7 @@ pub async fn add_subscription_url(
         auto_update.unwrap_or(false),
         auto_update_interval_min.unwrap_or(1440),
     );
-    persist_import(&app, &state, outcome)
+    persist_import(state, rebuild, outcome)
 }
 
 #[tauri::command]
@@ -245,8 +277,17 @@ pub async fn add_subscription_file(
     auto_update_interval_min: Option<u32>,
 ) -> Result<ImportResult, String> {
     let _ = (auto_update, auto_update_interval_min);
+    add_subscription_file_for_state(&state, &|| request_rebuild(&app), name, path).await
+}
+
+pub(crate) async fn add_subscription_file_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    name: Option<String>,
+    path: String,
+) -> Result<ImportResult, String> {
     let outcome = import_file_blocking(name, PathBuf::from(path), None).await?;
-    persist_import(&app, &state, outcome)
+    persist_import(state, rebuild, outcome)
 }
 
 #[tauri::command]
@@ -256,8 +297,17 @@ pub async fn add_subscription_text(
     name: Option<String>,
     content: String,
 ) -> Result<ImportResult, String> {
+    add_subscription_text_for_state(&state, &|| request_rebuild(&app), name, content).await
+}
+
+pub(crate) async fn add_subscription_text_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    name: Option<String>,
+    content: String,
+) -> Result<ImportResult, String> {
     let outcome = import_text_blocking(name, content, None).await?;
-    persist_import(&app, &state, outcome)
+    persist_import(state, rebuild, outcome)
 }
 
 /// Clipboard imports append to an existing profile; never create/activate one.
@@ -328,7 +378,7 @@ pub async fn add_subscription_node(
         }
         None => None,
     };
-    persist_import_replacing(&app, &state, outcome, None, preference)
+    persist_import_replacing(&state, &|| request_rebuild(&app), outcome, None, preference)
 }
 
 /// Add a complete custom config ("自定义配置"). The kernel type (sing-box /
@@ -341,13 +391,27 @@ pub async fn add_subscription_custom(
     content: Option<String>,
     path: Option<String>,
 ) -> Result<ImportResult, String> {
+    add_subscription_custom_for_state(&state, &|| request_rebuild(&app), name, content, path).await
+}
+
+pub(crate) async fn add_subscription_custom_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    name: Option<String>,
+    content: Option<String>,
+    path: Option<String>,
+) -> Result<ImportResult, String> {
     let body = load_inline_body(content, path).await?;
     let outcome = import_custom_blocking(name, body, None).await?;
-    persist_import(&app, &state, outcome)
+    persist_import(state, rebuild, outcome)
 }
 
 #[tauri::command(async)]
 pub fn read_import_file(path: String) -> Result<String, String> {
+    read_import_file_for_path(&path)
+}
+
+pub(crate) fn read_import_file_for_path(path: &str) -> Result<String, String> {
     let path = PathBuf::from(path.trim());
     if !path.exists() {
         return Err(format!("file not found: {}", path.display()));
@@ -377,6 +441,41 @@ pub async fn update_subscription(
     auto_update_interval_min: Option<u32>,
     user_agent: Option<String>,
 ) -> Result<ImportResult, String> {
+    update_subscription_for_state(
+        &state,
+        &|| request_rebuild(&app),
+        id,
+        name,
+        kind,
+        url,
+        path,
+        content,
+        uri,
+        node,
+        via_proxy,
+        auto_update,
+        auto_update_interval_min,
+        user_agent,
+    )
+    .await
+}
+
+pub(crate) async fn update_subscription_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    id: String,
+    name: Option<String>,
+    kind: String,
+    url: Option<String>,
+    path: Option<String>,
+    content: Option<String>,
+    uri: Option<String>,
+    node: Option<ManualNodeDraft>,
+    via_proxy: Option<bool>,
+    auto_update: Option<bool>,
+    auto_update_interval_min: Option<u32>,
+    user_agent: Option<String>,
+) -> Result<ImportResult, String> {
     let existing = state
         .with_store(|store| {
             store
@@ -392,7 +491,7 @@ pub async fn update_subscription(
         .unwrap_or_else(|| existing.name.clone());
 
     let via = via_proxy.unwrap_or(existing.via_proxy);
-    let subscription_proxy = active_subscription_proxy(&state)?;
+    let subscription_proxy = active_subscription_proxy(state)?;
 
     let kind = kind.to_ascii_lowercase();
     let preference = if kind == "node" {
@@ -531,7 +630,7 @@ pub async fn update_subscription(
         }
         None => None,
     };
-    persist_import_replacing(&app, &state, outcome, replaced_id.as_deref(), preference)
+    persist_import_replacing(state, rebuild, outcome, replaced_id.as_deref(), preference)
 }
 
 #[tauri::command]
@@ -541,7 +640,7 @@ pub async fn refresh_subscription(
     id: String,
     via_proxy: Option<bool>,
 ) -> Result<ImportResult, String> {
-    refresh_subscription_inner(&app, &state, id, via_proxy).await
+    refresh_subscription_for_state(&state, &|| request_rebuild(&app), id, via_proxy).await
 }
 
 fn apply_auto_update_prefs(
@@ -559,27 +658,27 @@ pub async fn refresh_subscription_by_id(
     state: &AppState,
     id: &str,
 ) -> Result<ImportResult, String> {
-    refresh_subscription_inner(app, state, id.to_string(), None).await
+    refresh_subscription_for_state(state, &|| request_rebuild(app), id.to_string(), None).await
 }
 
-async fn refresh_subscription_inner(
-    app: &tauri::AppHandle,
+pub(crate) async fn refresh_subscription_for_state(
     state: &AppState,
+    rebuild: RequestRebuild<'_>,
     id: String,
     via_proxy: Option<bool>,
 ) -> Result<ImportResult, String> {
     match begin_refresh_flight(&id)? {
         RefreshFlight::Follower(receiver) => wait_for_refresh(receiver).await,
         RefreshFlight::Leader(leader) => {
-            let result = refresh_subscription_once(app, state, id, via_proxy).await;
+            let result = refresh_subscription_once(state, rebuild, id, via_proxy).await;
             leader.finish(result)
         }
     }
 }
 
 async fn refresh_subscription_once(
-    app: &tauri::AppHandle,
     state: &AppState,
+    rebuild: RequestRebuild<'_>,
     id: String,
     via_proxy: Option<bool>,
 ) -> Result<ImportResult, String> {
@@ -674,7 +773,7 @@ async fn refresh_subscription_once(
         latest.auto_update,
         latest.auto_update_interval_min,
     );
-    persist_import(app, state, outcome)
+    persist_import(state, rebuild, outcome)
 }
 
 async fn import_file_blocking(
@@ -755,13 +854,21 @@ pub fn remove_subscription(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let before = enabled_flags(&state);
+    remove_subscription_for_state(&state, &|| request_rebuild(&app), &id)
+}
+
+pub(crate) fn remove_subscription_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    id: &str,
+) -> Result<(), String> {
+    let before = enabled_flags(state);
     state
-        .with_store_mut(|store| store.remove_subscription(&id))
+        .with_store_mut(|store| store.remove_subscription(id))
         .map_err(|e| e.to_string())?;
-    crate::config::remove_custom_config(&state.app_data_dir, &id);
-    crate::config::remove_raw_subscription(&state.app_data_dir, &id);
-    queue_rebuild_if_enabled_set_changed(&app, &state, &before, "remove");
+    crate::config::remove_custom_config(&state.app_data_dir, id);
+    crate::config::remove_raw_subscription(&state.app_data_dir, id);
+    queue_rebuild_if_enabled_set_changed(state, rebuild, &before, "remove");
     Ok(())
 }
 
@@ -798,8 +905,12 @@ pub fn get_subscription_raw_config(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<String>, String> {
+    raw_config_for_state(&state, &id)
+}
+
+pub(crate) fn raw_config_for_state(state: &AppState, id: &str) -> Result<Option<String>, String> {
     state
-        .with_store(|store| Ok(stored_raw_body(&state, store, &id)))
+        .with_store(|store| Ok(stored_raw_body(state, store, id)))
         .map_err(|e| e.to_string())
 }
 
@@ -851,16 +962,16 @@ pub fn list_subscription_nodes(
 }
 
 fn persist_import(
-    app: &tauri::AppHandle,
     state: &AppState,
+    rebuild: RequestRebuild<'_>,
     outcome: crate::services::import::ImportOutcome,
 ) -> Result<ImportResult, String> {
-    persist_import_replacing(app, state, outcome, None, None)
+    persist_import_replacing(state, rebuild, outcome, None, None)
 }
 
 fn persist_import_replacing(
-    app: &tauri::AppHandle,
     state: &AppState,
+    rebuild: RequestRebuild<'_>,
     outcome: crate::services::import::ImportOutcome,
     remove_id: Option<&str>,
     node_preference: Option<Option<String>>,
@@ -996,7 +1107,7 @@ fn persist_import_replacing(
                 "{sub_id}: subscription data changed (nodes={node_set_changed}, policy={policy_changed}); queued core rebuild"
             ),
         );
-        crate::rule_apply::request_restart(app.clone(), Vec::new());
+        rebuild();
     }
     let node_count = view.node_count;
     let skipped_count = view.skipped_count;
@@ -1048,14 +1159,18 @@ pub async fn set_runtime_source(
         .map_err(|e| e.to_string())
 }
 
+fn request_rebuild(app: &tauri::AppHandle) {
+    crate::rule_apply::request_restart(app.clone(), Vec::new());
+}
+
 /// Queue a debounced core rebuild when a mutation changed the enabled
 /// subscription set and the core is running. Without this, switching
 /// subscriptions keeps the OLD node set live in the kernel while the UI
 /// shows the new one — and through-kernel latency probes then fail
 /// instantly for every node missing from the stale config.
-fn queue_rebuild_if_enabled_set_changed(
-    app: &tauri::AppHandle,
+pub(crate) fn queue_rebuild_if_enabled_set_changed(
     state: &AppState,
+    rebuild: RequestRebuild<'_>,
     before: &[bool],
     reason: &str,
 ) {
@@ -1074,11 +1189,11 @@ fn queue_rebuild_if_enabled_set_changed(
             "subscription",
             format!("{reason}: enabled node set changed; queued core rebuild"),
         );
-        crate::rule_apply::request_restart(app.clone(), Vec::new());
+        rebuild();
     }
 }
 
-fn enabled_flags(state: &AppState) -> Vec<bool> {
+pub(crate) fn enabled_flags(state: &AppState) -> Vec<bool> {
     state
         .with_store(|store| Ok(store.subscriptions.iter().map(|s| s.enabled).collect()))
         .unwrap_or_default()
@@ -1110,7 +1225,7 @@ pub async fn activate_subscription(
     .await
     .map_err(|e| format!("activate config task: {e}"))??;
     if !source_changed {
-        queue_rebuild_if_enabled_set_changed(&app, &state, &before, &id);
+        queue_rebuild_if_enabled_set_changed(&state, &|| request_rebuild(&app), &before, &id);
     }
     Ok(views)
 }
@@ -1122,14 +1237,22 @@ pub fn set_mix_mode(
     state: State<'_, AppState>,
     mix: bool,
 ) -> Result<crate::domain::AppSettings, String> {
-    let before = enabled_flags(&state);
+    set_mix_mode_for_state(&state, &|| request_rebuild(&app), mix)
+}
+
+pub(crate) fn set_mix_mode_for_state(
+    state: &AppState,
+    rebuild: RequestRebuild<'_>,
+    mix: bool,
+) -> Result<crate::domain::AppSettings, String> {
+    let before = enabled_flags(state);
     let settings = state
         .with_store_mut(|store| {
             store.set_mix_mode(mix)?;
             Ok(store.settings.clone())
         })
         .map_err(|e| e.to_string())?;
-    queue_rebuild_if_enabled_set_changed(&app, &state, &before, "mix-mode");
+    queue_rebuild_if_enabled_set_changed(state, rebuild, &before, "mix-mode");
     Ok(settings)
 }
 

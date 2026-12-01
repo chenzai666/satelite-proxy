@@ -4,6 +4,7 @@ import 'appearance.dart';
 import 'backend.dart';
 import 'dashboard_metrics.dart';
 import 'dashboard_visual.dart';
+import 'exit_info_panel.dart';
 import 'preview_controller.dart';
 import 'service_status_card.dart';
 
@@ -96,7 +97,7 @@ class _ConnectionCard extends StatelessWidget {
         child: LayoutBuilder(builder: (context, constraints) {
           final compact = constraints.maxWidth < 345 ||
               MediaQuery.textScalerOf(context).scale(1) > 1.22;
-          final exit = _ExitSummary(controller: controller, running: running);
+          final exit = _ExitSummary(controller: controller);
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -196,25 +197,25 @@ class _StateBadge extends StatelessWidget {
 }
 
 class _ExitSummary extends StatelessWidget {
-  const _ExitSummary({required this.controller, required this.running});
+  const _ExitSummary({required this.controller});
 
   final PreviewController controller;
-  final bool running;
 
   @override
-  Widget build(BuildContext context) {
-    final info = controller.exitInfo;
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller.exitLookup,
+    builder: (context, _) {
+    final lookup = controller.exitLookup;
+    final info = lookup.info;
     final country = info?.country?.toUpperCase();
     final countryCode = country != null && RegExp(r'^[A-Z]{2}$').hasMatch(country)
         ? country : null;
-    final checking = controller.operation == 'exit_ip';
-    final source = info?.source;
-    final host = source == null ? null : Uri.tryParse(source)?.host;
+    final checking = lookup.checking;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('出口 IP', style: _detail(context)),
+        Text(info?.direct == true ? '出口 IP · 直连' : '出口 IP', style: _detail(context)),
         const SizedBox(height: 5),
         Row(
           children: [
@@ -227,7 +228,7 @@ class _ExitSummary extends StatelessWidget {
                   backgroundColor: context.colors.primary.withValues(alpha: 0.06),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                onPressed: running && controller.canAct ? controller.refreshExit : null,
+                onPressed: controller.canAct && !checking ? lookup.refresh : null,
                 child: checking
                     ? const Spinner(label: '正在检测出口 IP')
                     : countryCode != null
@@ -239,7 +240,7 @@ class _ExitSummary extends StatelessWidget {
             Expanded(
               child: info == null
                   ? Text(
-                      checking ? '正在检测…' : running ? '等待检测' : '代理尚未启动',
+                      checking ? '正在检测…' : '—',
                       style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
                     )
                   : SelectableText(
@@ -251,13 +252,12 @@ class _ExitSummary extends StatelessWidget {
             ),
           ],
         ),
-        if (source != null) ...[
-          const SizedBox(height: 5),
-          Text(host?.isNotEmpty == true ? host! : source, style: _detail(context)),
-        ],
+        const SizedBox(height: 8),
+        ExitInfoPanel(lookup: lookup),
       ],
     );
-  }
+    },
+  );
 }
 
 class _PowerControl extends StatefulWidget {

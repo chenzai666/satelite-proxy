@@ -50,7 +50,7 @@ final class PreviewBackend {
   }
 
   final Process _process;
-  static const _maxRequestBytes = 1024 * 1024;
+  static const _maxRequestBytes = 16 * 1024 * 1024 + 8192;
   final _pending = <int, Completer<Object?>>{};
   final _disconnected = Completer<BackendFailure>();
   Future<void> _pipeWrites = Future.value();
@@ -269,9 +269,13 @@ final class ExitInfo {
   ExitInfo.fromJson(Map<String, Object?> json)
     : ip = textField(json['ip']) ?? (throw BackendFailure.reply),
       source = textField(json['source']),
-      country = textField(json['countryCode']);
+      country = textField(json['countryCode']),
+      direct = json['viaProxy'] == false,
+      checkedAt = integerField(json['checkedAt']);
 
   final String ip;
   final String? source;
   final String? country;
+  final bool direct;
+  final int? checkedAt;
 }

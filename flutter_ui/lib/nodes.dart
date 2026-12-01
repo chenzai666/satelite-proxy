@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 import 'backend.dart';
+import 'node_reorder.dart';
 import 'preview_controller.dart';
 
 enum NodeSort {
@@ -11,7 +15,7 @@ enum NodeSort {
   final String label;
 }
 
-class NodesPage extends StatelessWidget {
+class NodesPage extends StatefulWidget {
   const NodesPage({
     super.key,
     required this.controller,
@@ -23,6 +27,11 @@ class NodesPage extends StatelessWidget {
     required this.onSort,
     required this.grid,
     required this.onGrid,
+    this.readOnly = false,
+    this.onTestNodes,
+    this.onCopyNodes,
+    this.onDeleteNodes,
+    this.onReorderNodes,
   });
 
   final PreviewController controller;
@@ -34,178 +43,535 @@ class NodesPage extends StatelessWidget {
   final ValueChanged<NodeSort> onSort;
   final bool grid;
   final ValueChanged<bool> onGrid;
+  final bool readOnly;
+  final Future<Map<String, LatencyReading>> Function(List<String>)? onTestNodes;
+  final Future<bool> Function(List<String>)? onCopyNodes;
+  final Future<bool> Function(List<String>)? onDeleteNodes;
+  final Future<bool> Function(List<String>)? onReorderNodes;
+
+  @override
+  State<NodesPage> createState() => _NodesPageState();
+}
+
+class _NodesPageState extends State<NodesPage> {
+  final _pageFocus = FocusNode(debugLabel: '节点页');
+  final _selected = <String>{};
+  final _readings = <String, LatencyReading>{};
+  Set<String> _testing = const {};
+  bool _mutating = false;
+  bool _copying = false;
+  bool _confirming = false;
+  late int _generation;
+  List<ProxyNode>? _nodesSnapshot;
+  late String _searchText;
+
+  PreviewController get controller => widget.controller;
+  bool get _readOnly =>
+      widget.readOnly || controller.status.value?.runtimeProfileId != null;
+  bool get _changing => _mutating || _confirming;
+  bool get _canBatch => !_readOnly && controller.canAct && !_changing;
+  bool get _canDrag => _canBatch &&
+      !_copying && _testing.isEmpty && widget.onReorderNodes != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _generation = controller.backendGeneration;
+    _nodesSnapshot = controller.nodes;
+    _searchText = widget.search.text;
+    widget.search.addListener(_searchChanged);
+  }
+
+  @override
+  void didUpdateWidget(NodesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.search != widget.search) {
+      oldWidget.search.removeListener(_searchChanged);
+      widget.search.addListener(_searchChanged);
+      _searchText = widget.search.text;
+      _selected.clear();
+    }
+    if (!identical(oldWidget.controller, controller) ||
+        _generation != controller.backendGeneration) {
+      _generation = controller.backendGeneration;
+      _selected.clear();
+      _readings.clear();
+    }
+    if (_readOnly || oldWidget.favoritesOnly != widget.favoritesOnly) {
+      _selected.clear();
+    }
+    if (!identical(_nodesSnapshot, controller.nodes)) {
+      _nodesSnapshot = controller.nodes;
+      final nodes = _nodesSnapshot ?? const <ProxyNode>[];
+      final ids = _matchingNodes(nodes).map((node) => node.id).toSet();
+      final allIds = nodes.map((node) => node.id).toSet();
+      _selected.removeWhere((id) => !ids.contains(id));
+      _readings.removeWhere((id, _) => !allIds.contains(id));
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.search.removeListener(_searchChanged);
+    _pageFocus.dispose();
+    super.dispose();
+  }
+
+  void _searchChanged() {
+    if (_searchText == widget.search.text) return;
+    setState(() {
+      _searchText = widget.search.text;
+      _selected.clear();
+    });
+  }
+
+  String get _query => _searchText.trim().toLowerCase();
+
+  Iterable<ProxyNode> _matchingNodes(List<ProxyNode> nodes) => nodes.where((node) {
+    final query = _query;
+    return (_readOnly || !widget.favoritesOnly || node.favorite) &&
+        (query.isEmpty ||
+            node.name.toLowerCase().contains(query) ||
+            node.protocol?.toLowerCase().contains(query) == true ||
+            node.subscription?.toLowerCase().contains(query) == true);
+  });
+
+  LatencyReading? _readingFor(String id) => _readings[id] ?? controller.readingFor(id);
+
+  String _nodeName(String id) {
+    for (final node in controller.nodes ?? const <ProxyNode>[]) {
+      if (node.id == id) return node.name;
+    }
+    return id;
+  }
+
+  void _select(String id) {
+    if (_readOnly || _changing) return;
+    _pageFocus.requestFocus();
+    final keyboard = HardwareKeyboard.instance;
+    setState(() {
+      if (keyboard.isControlPressed || keyboard.isMetaPressed) {
+        if (!_selected.remove(id)) _selected.add(id);
+      } else {
+        _selected
+          ..clear()
+          ..add(id);
+      }
+    });
+  }
+
+  void _toggleSelection(String id) {
+    if (_readOnly || _changing) return;
+    setState(() {
+      if (!_selected.remove(id)) _selected.add(id);
+    });
+  }
+
+  void _selectAll(List<ProxyNode> visible) {
+    if (_readOnly || _changing) return;
+    setState(() => _selected
+      ..clear()
+      ..addAll(visible.map((node) => node.id)));
+  }
+
+  KeyEventResult _onKeyEvent(
+    KeyEvent event,
+    List<ProxyNode> visible,
+    List<String> selected,
+  ) {
+    if (event is! KeyDownEvent || _readOnly || _changing ||
+        ModalRoute.of(context)?.isCurrent == false || widget.searchFocus.hasFocus) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final modifier = keyboard.isControlPressed || keyboard.isMetaPressed;
+    if (modifier && event.logicalKey == LogicalKeyboardKey.keyA) {
+      _selectAll(visible);
+      return KeyEventResult.handled;
+    }
+    if (selected.isEmpty || !_canBatch || _copying ||
+        keyboard.isAltPressed || keyboard.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (modifier && event.logicalKey == LogicalKeyboardKey.keyC &&
+        widget.onCopyNodes != null) {
+      unawaited(_copy(selected));
+      return KeyEventResult.handled;
+    }
+    if (!modifier && event.logicalKey == LogicalKeyboardKey.delete &&
+        widget.onDeleteNodes != null) {
+      unawaited(_delete(selected));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _test(List<String> ids) async {
+    final run = widget.onTestNodes;
+    if (!_canBatch || ids.isEmpty || _testing.isNotEmpty) return;
+    if (run == null) {
+      if (ids.length == 1) await controller.testNode(ids.single);
+      return;
+    }
+    final generation = _generation;
+    setState(() => _testing = ids.toSet());
+    try {
+      final readings = await run(ids);
+      if (mounted && _generation == generation) {
+        setState(() => _readings.addAll(readings));
+      }
+    } on BackendFailure {
+      if (mounted) _notice('节点检测失败，请稍后重试。');
+    } finally {
+      if (mounted) setState(() => _testing = const {});
+    }
+  }
+
+  Future<void> _copy(List<String> ids) async {
+    final run = widget.onCopyNodes;
+    if (!_canBatch || _copying || ids.isEmpty || run == null) return;
+    setState(() => _copying = true);
+    try {
+      await run(ids);
+    } on BackendFailure {
+      if (mounted) _notice('无法复制所选节点的分享链接。');
+    } finally {
+      if (mounted) setState(() => _copying = false);
+    }
+  }
+
+  Future<void> _delete(List<String> ids) async {
+    final run = widget.onDeleteNodes;
+    if (!_canBatch || _copying || ids.isEmpty || run == null) return;
+    final generation = _generation;
+    final preview = controller;
+    final previousNodes = preview.nodes;
+    var submitted = false;
+    var succeeded = false;
+    final title = ids.length == 1 ? '删除节点' : '删除所选节点';
+    final question = ids.length == 1
+        ? '确定从此订阅中删除“${_nodeName(ids.single)}”吗？'
+        : '确定删除已选的 ${ids.length} 个节点吗？';
+    setState(() => _confirming = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(title),
+          scrollable: true,
+          content: Text('$question 这是本地删除。如果订阅源仍包含该节点，刷新订阅后节点会重新出现。'),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: dialogContext.colors.error,
+                  foregroundColor: dialogContext.colors.onError),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || generation != _generation ||
+          _readOnly || !controller.canAct) return;
+      setState(() {
+        _confirming = false;
+        _mutating = true;
+      });
+      submitted = true;
+      succeeded = await run(ids);
+      if (succeeded && mounted && generation == _generation) {
+        setState(() => _selected.removeAll(ids));
+      }
+    } on BackendFailure {
+      if (mounted) _notice('删除操作未完成，请刷新节点和代理状态。');
+    } finally {
+      // Stopping the core can fail after the deletion was committed.
+      if (submitted && !succeeded && preview.backendGeneration == generation &&
+          identical(preview.nodes, previousNodes)) {
+        await preview.refreshNodes();
+      }
+      if (mounted) setState(() {
+        _confirming = false;
+        _mutating = false;
+      });
+    }
+  }
+
+  Future<void> _reorder(
+    List<ProxyNode> visible, String source, String target, bool after,
+  ) async {
+    final run = widget.onReorderNodes;
+    if (!_canDrag || run == null) return;
+    final order = reorderedNodeIds(visible.map((node) => node.id), source, target, after);
+    if (order == null) return;
+    final generation = _generation;
+    setState(() => _mutating = true);
+    try {
+      if (await run(order) && mounted && generation == _generation) {
+        setState(() => _selected
+          ..clear()
+          ..add(source));
+        widget.onSort(NodeSort.original);
+      }
+    } on BackendFailure {
+      if (mounted) _notice('节点排序失败，请刷新后重试。');
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
+  }
+
+  void _notice(String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: search,
-      builder: (context, value, _) {
-        final nodes = controller.nodes;
-        final query = value.text.trim().toLowerCase();
-        final visible = nodes?.where((node) {
-          return (!favoritesOnly || node.favorite) &&
-              (query.isEmpty ||
-                  node.name.toLowerCase().contains(query) ||
-                  node.protocol?.toLowerCase().contains(query) == true ||
-                  node.subscription?.toLowerCase().contains(query) == true);
-        }).toList(growable: false);
-        if (visible != null && sort != NodeSort.original) {
-          visible.sort((a, b) {
-            if (sort == NodeSort.latency) {
-              final first = controller.readingFor(a.id)?.milliseconds ?? a.latency;
-              final second = controller.readingFor(b.id)?.milliseconds ?? b.latency;
-              final order = first == null
-                  ? (second == null ? 0 : 1)
-                  : (second == null ? -1 : first.compareTo(second));
-              if (order != 0) return order;
-            }
-            final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-            return byName == 0 ? a.id.compareTo(b.id) : byName;
-          });
+    final nodes = controller.nodes;
+    final visible = _matchingNodes(nodes ?? const []).toList(growable: false);
+    if (widget.sort != NodeSort.original) {
+      visible.sort((a, b) {
+        if (widget.sort == NodeSort.latency) {
+          final first = _readingFor(a.id);
+          final second = _readingFor(b.id);
+          final aMs = first == null ? a.latency : first.milliseconds;
+          final bMs = second == null ? b.latency : second.milliseconds;
+          final order = aMs == null
+              ? (bMs == null ? 0 : 1)
+              : (bMs == null ? -1 : aMs.compareTo(bMs));
+          if (order != 0) return order;
         }
-        final useGrid = grid && MediaQuery.sizeOf(context).width >= 680 &&
-            MediaQuery.textScalerOf(context).scale(1) <= 1.2;
-        return CustomScrollView(
-          key: const PageStorageKey('nodes'),
-          slivers: [
-            SliverToBoxAdapter(
-              child: TextField(
-                key: const ValueKey('node-search'),
-                controller: search,
-                focusNode: searchFocus,
-                decoration: InputDecoration(
-                  labelText: '搜索节点',
-                  hintText: '搜索名称、协议或订阅',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: value.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: '清空搜索',
-                          onPressed: search.clear,
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                ),
+        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return byName == 0 ? a.id.compareTo(b.id) : byName;
+      });
+    }
+    final selected = <String>[
+      for (final node in visible)
+        if (_selected.contains(node.id)) node.id,
+    ];
+    final useGrid = widget.grid && MediaQuery.sizeOf(context).width >= 680 &&
+        MediaQuery.textScalerOf(context).scale(1) <= 1.2;
+    return Focus(
+      focusNode: _pageFocus,
+      autofocus: true,
+      onKeyEvent: (_, event) => _onKeyEvent(event, visible, selected),
+      child: CustomScrollView(
+        key: const PageStorageKey('nodes'),
+        slivers: [
+          SliverToBoxAdapter(
+            child: TextField(
+              key: const ValueKey('node-search'),
+              controller: widget.search,
+              focusNode: widget.searchFocus,
+              decoration: InputDecoration(
+                labelText: '搜索节点',
+                hintText: '搜索名称、协议或订阅',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _searchText.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清空搜索',
+                        onPressed: widget.search.clear,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
               ),
             ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!_readOnly) FilterChip(
+                    label: const Text('仅收藏'),
+                    avatar: Icon(
+                      widget.favoritesOnly ? Icons.star_rounded : Icons.star_border_rounded,
+                      size: 19,
+                    ),
+                    showCheckmark: false,
+                    selected: widget.favoritesOnly,
+                    selectedColor: context.colors.surfaceContainer,
+                    onSelected: widget.onFavoritesChanged,
+                  ),
+                  if (nodes != null)
+                    Text(
+                      '${visible.length} / ${nodes.length} 个节点',
+                      style: TextStyle(color: context.colors.onSurfaceVariant, fontFeatures: numeric),
+                    ),
+                  if (_readOnly) const Text('自写配置节点为只读'),
+                  PopupMenuButton<NodeSort>(
+                    tooltip: '节点排序',
+                    onSelected: (mode) {
+                      if (mode != widget.sort) setState(_selected.clear);
+                      widget.onSort(mode);
+                    },
+                    itemBuilder: (_) => [
+                      for (final mode in NodeSort.values)
+                        CheckedPopupMenuItem(value: mode, checked: widget.sort == mode, child: Text(mode.label)),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Text(widget.sort.label),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: useGrid ? '切换为列表' : '切换为网格',
+                    onPressed: MediaQuery.sizeOf(context).width >= 680 ? () => widget.onGrid(!widget.grid) : null,
+                    icon: Icon(useGrid ? Icons.view_list_rounded : Icons.grid_view_rounded),
+                  ),
+                  IconButton(
+                    tooltip: '刷新节点列表',
+                    onPressed: controller.canRequest && !_changing
+                        ? controller.refreshNodes
+                        : null,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                  if (!_readOnly && visible.isNotEmpty)
+                    TextButton(
+                      onPressed: _changing ? null : () => _selectAll(visible),
+                      child: const Text('全选'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (!_readOnly && selected.isNotEmpty)
+            SliverToBoxAdapter(child: _batchToolbar(selected)),
+          if (controller.nodesError case final message?)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(message, style: TextStyle(color: context.colors.error)),
+              ),
+            ),
+          if (visible.isEmpty)
+            SliverToBoxAdapter(
+              child: Panel(
+                child: Column(
                   children: [
-                    FilterChip(
-                      label: const Text('仅收藏'),
-                      avatar: Icon(
-                        favoritesOnly ? Icons.star_rounded : Icons.star_border_rounded,
-                        size: 19,
-                      ),
-                      showCheckmark: false,
-                      selected: favoritesOnly,
-                      selectedColor: context.colors.surfaceContainer,
-                      onSelected: onFavoritesChanged,
+                    Icon(Icons.hub_outlined, size: 29, color: context.colors.onSurfaceVariant),
+                    const SizedBox(height: 10),
+                    Text(
+                      _emptyLabel(nodes, _query),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                     ),
-                    if (visible != null)
+                    if (nodes?.isEmpty == true && !_readOnly) ...[
+                      const SizedBox(height: 5),
                       Text(
-                        '${visible.length} / ${nodes!.length} 个节点',
-                        style: TextStyle(color: context.colors.onSurfaceVariant, fontFeatures: numeric),
+                        '停止代理后可通过文本导入节点。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: context.colors.onSurfaceVariant),
                       ),
-                    PopupMenuButton<NodeSort>(
-                      tooltip: '节点排序',
-                      onSelected: onSort,
-                      itemBuilder: (_) => [
-                        for (final mode in NodeSort.values)
-                          CheckedPopupMenuItem(value: mode, checked: sort == mode, child: Text(mode.label)),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        child: Text(sort.label),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: useGrid ? '切换为列表' : '切换为网格',
-                      onPressed: MediaQuery.sizeOf(context).width >= 680 ? () => onGrid(!grid) : null,
-                      icon: Icon(useGrid ? Icons.view_list_rounded : Icons.grid_view_rounded),
-                    ),
-                    IconButton(
-                      tooltip: '刷新节点列表',
-                      onPressed: controller.canRequest
-                          ? controller.refreshNodes
-                          : null,
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
+                    ],
                   ],
                 ),
               ),
-            ),
-            if (controller.nodesError case final message?)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(message, style: TextStyle(color: context.colors.error)),
-                ),
-              ),
-            if (visible == null || visible.isEmpty)
-              SliverToBoxAdapter(
-                child: Panel(
-                  child: Column(
-                    children: [
-                      Icon(Icons.hub_outlined, size: 29, color: context.colors.onSurfaceVariant),
-                      const SizedBox(height: 10),
-                      Text(
-                        _emptyLabel(nodes, query),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                      ),
-                      if (nodes?.isEmpty == true) ...[
-                        const SizedBox(height: 5),
-                        Text(
-                          '停止代理后可通过文本导入节点。',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: context.colors.onSurfaceVariant),
-                        ),
-                      ],
-                    ],
+            )
+          else if (useGrid)
+            SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final columns = ((constraints.crossAxisExtent + 10) ~/ 260)
+                    .clamp(1, 8).toInt();
+                return SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisExtent: 220,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
                   ),
-                ),
-              )
-            else if (useGrid)
-              SliverGrid.builder(
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 360,
-                  mainAxisExtent: 198,
-                  crossAxisSpacing: 10,
-                  mainAxisSpacing: 10,
-                ),
-                itemCount: visible.length,
-                itemBuilder: (context, index) => _nodeCard(visible[index]),
-              )
-            else
-              SliverList.builder(
-                itemCount: visible.length,
-                itemBuilder: (context, i) {
-                  final node = visible[i];
-                  return Padding(
-                    key: ValueKey(node.id),
-                    padding: const EdgeInsets.only(bottom: 9),
-                    child: _nodeCard(node),
-                  );
-                },
-              ),
-            const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
-          ],
-        );
-      },
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) => _nodeCard(visible, index, useGrid: true),
+                );
+              },
+            )
+          else
+            SliverList.builder(
+              itemCount: visible.length,
+              itemBuilder: (context, i) {
+                final node = visible[i];
+                return Padding(
+                  key: ValueKey(node.id),
+                  padding: const EdgeInsets.only(bottom: 9),
+                  child: _nodeCard(visible, i, useGrid: false),
+                );
+              },
+            ),
+          const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
+        ],
+      ),
     );
   }
 
-  Widget _nodeCard(ProxyNode node) => _NodeRow(
-    key: ValueKey(node.id),
-    node: node,
-    selected: controller.status.value?.currentNodeId == node.id,
-    controller: controller,
+  Widget _batchToolbar(List<String> selected) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 5,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Semantics(liveRegion: true, child: Text('已选 ${selected.length} 个节点')),
+        OutlinedButton(
+          onPressed: _canBatch && !_copying && widget.onCopyNodes != null
+              ? () => _copy(selected) : null,
+          child: Text(_copying ? '正在复制' : '复制分享链接'),
+        ),
+        OutlinedButton(
+          onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
+              ? () {
+                  final visibleIds = selected.toSet();
+                  return _test(_selected.where(visibleIds.contains).toList());
+                }
+              : null,
+          child: Text(_testing.isEmpty ? '批量测速' : '正在测速（${_testing.length}）'),
+        ),
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(foregroundColor: context.colors.error),
+          onPressed: _canBatch && !_copying && widget.onDeleteNodes != null
+              ? () => _delete(selected) : null,
+          child: Text(_mutating ? '正在更新' : '删除所选'),
+        ),
+        TextButton(
+          onPressed: _changing ? null : () => setState(_selected.clear),
+          child: const Text('清除选择'),
+        ),
+      ],
+    ),
   );
+
+  Widget _nodeCard(List<ProxyNode> nodes, int index, {required bool useGrid}) {
+    final node = nodes[index];
+    return NodeDropTarget(
+      key: ValueKey(node.id),
+      id: node.id,
+      axis: useGrid ? Axis.horizontal : Axis.vertical,
+      enabled: _canDrag,
+      onDrop: (id, after) => _reorder(nodes, id, node.id, after),
+      child: _NodeRow(
+        node: node,
+        selected: controller.status.value?.currentNodeId == node.id,
+        batchSelected: _selected.contains(node.id),
+        showSelection: !_readOnly,
+        reading: _readingFor(node.id),
+        testing: _testing.contains(node.id) || controller.testingNode == node.id,
+        canAct: _canBatch,
+        canRequest: !_readOnly && !_changing && controller.canRequest,
+        onSelect: !_readOnly && !_changing ? () => _select(node.id) : null,
+        onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
+        onTest: _canBatch && _testing.isEmpty ? () => _test([node.id]) : null,
+        dragHandle: _readOnly || widget.onReorderNodes == null
+            ? null
+            : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
+        controller: controller,
+      ),
+    );
+  }
 
   String _emptyLabel(List<ProxyNode>? nodes, String query) {
     if (nodes == null) {
@@ -214,28 +580,47 @@ class NodesPage extends StatelessWidget {
       return '正在读取节点';
     }
     if (nodes.isEmpty) return '还没有节点';
-    if (query.isEmpty && favoritesOnly) return '暂无收藏节点';
+    if (query.isEmpty && widget.favoritesOnly && !_readOnly) return '暂无收藏节点';
     return '未找到匹配的节点';
   }
 }
 
 class _NodeRow extends StatelessWidget {
   const _NodeRow({
-    super.key,
     required this.node,
     required this.selected,
+    required this.batchSelected,
+    required this.showSelection,
+    required this.reading,
+    required this.testing,
+    required this.canAct,
+    required this.canRequest,
+    required this.onSelect,
+    required this.onToggleSelection,
+    required this.onTest,
+    required this.dragHandle,
     required this.controller,
   });
 
   final ProxyNode node;
   final bool selected;
+  final bool batchSelected;
+  final bool showSelection;
+  final LatencyReading? reading;
+  final bool testing;
+  final bool canAct;
+  final bool canRequest;
+  final VoidCallback? onSelect;
+  final VoidCallback? onToggleSelection;
+  final VoidCallback? onTest;
+  final Widget? dragHandle;
   final PreviewController controller;
 
   @override
   Widget build(BuildContext context) {
-    final reading = controller.readingFor(node.id);
+    final reading = this.reading;
+    final toggleSelection = onToggleSelection;
     final milliseconds = reading == null ? node.latency : reading.milliseconds;
-    final testing = controller.testingNode == node.id;
     final latencyLabel = switch ((reading?.isTcp, milliseconds)) {
       (true, final int value) => 'TCP 可达 · $value ms',
       (true, null) when reading!.hasError => 'TCP 检测失败',
@@ -254,6 +639,15 @@ class _NodeRow extends StatelessWidget {
 
     final identity = Row(
       children: [
+        if (showSelection)
+          Tooltip(
+            message: '选择 ${node.name}',
+            child: Checkbox(
+              value: batchSelected,
+              onChanged: toggleSelection == null ? null : (_) => toggleSelection(),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
         Container(
           height: 40,
           width: 40,
@@ -299,6 +693,7 @@ class _NodeRow extends StatelessWidget {
               semanticLabel: '已收藏',
             ),
           ),
+        if (dragHandle != null) dragHandle!,
       ],
     );
 
@@ -310,12 +705,12 @@ class _NodeRow extends StatelessWidget {
         Tag(latencyLabel, color: latencyTone),
         IconButton(
           tooltip: '检测延迟',
-          onPressed: controller.canAct ? () => controller.testNode(node.id) : null,
+          onPressed: onTest,
           icon: testing ? const Spinner(label: '正在检测') : const Icon(Icons.speed_rounded),
         ),
         PopupMenuButton<String>(
           tooltip: '节点操作',
-          enabled: controller.canRequest,
+          enabled: canRequest,
           onSelected: (action) {
             if (action == 'favorite') {
               controller.toggleFavorite(node.id);
@@ -332,7 +727,7 @@ class _NodeRow extends StatelessWidget {
           Tag('当前节点', color: context.colors.primary, icon: Icons.check_rounded)
         else
           OutlinedButton(
-            onPressed: controller.canAct ? () => controller.selectNode(node.id) : null,
+            onPressed: canAct ? () => controller.selectNode(node.id) : null,
             child: const Text('选用'),
           ),
       ],
@@ -340,33 +735,38 @@ class _NodeRow extends StatelessWidget {
 
     return Semantics(
       container: true,
-      selected: selected,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? Color.alphaBlend(context.colors.primary.withValues(alpha: 0.10), context.colors.surface)
-              : context.colors.surface,
-          border: Border.all(color: selected
-              ? context.colors.primary.withValues(alpha: 0.55) : context.colors.outline),
-          borderRadius: BorderRadius.circular(15),
-        ),
-        child: LayoutBuilder(builder: (context, constraints) {
-          if (constraints.maxWidth >= 565 &&
-              MediaQuery.textScalerOf(context).scale(1) <= 1.25) {
-            return Row(
-              children: [
-                Expanded(child: identity),
-                const SizedBox(width: 15),
-                actions,
-              ],
+      selected: batchSelected,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onSelect,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected || batchSelected
+                ? Color.alphaBlend(context.colors.primary.withValues(alpha: 0.10), context.colors.surface)
+                : context.colors.surface,
+            border: Border.all(color: batchSelected ? context.colors.primary : selected
+                ? context.colors.primary.withValues(alpha: 0.55) : context.colors.outline,
+                width: batchSelected ? 1.5 : 1),
+            borderRadius: BorderRadius.circular(15),
+          ),
+          child: LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth >= 565 &&
+                MediaQuery.textScalerOf(context).scale(1) <= 1.25) {
+              return Row(
+                children: [
+                  Expanded(child: identity),
+                  const SizedBox(width: 15),
+                  actions,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [identity, const SizedBox(height: 8), actions],
             );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [identity, const SizedBox(height: 8), actions],
-          );
-        }),
+          }),
+        ),
       ),
     );
   }

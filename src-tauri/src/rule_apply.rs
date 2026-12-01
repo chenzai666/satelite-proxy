@@ -210,11 +210,50 @@ pub fn is_pending(state: &AppState) -> bool {
 }
 
 fn spawn_worker(app: AppHandle) {
-    tauri::async_runtime::spawn_blocking(move || loop {
+    tauri::async_runtime::spawn_blocking(move || {
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };
+        let resource_dir = app.path().resource_dir().ok();
+        run_worker(&state, resource_dir.as_deref(), |rules, status, error| {
+            if let Some(rules) = rules {
+                emit_batch(&app, rules, status, error);
+            } else {
+                emit_config(&app, status, error);
+            }
+        });
+    });
+}
 
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) fn request_preview_restart(
+    state: &std::sync::Arc<AppState>,
+    runtime: &tokio::runtime::Handle,
+    status: &std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+) {
+    if !state
+        .lock_rule_apply_queue()
+        .enqueue_restart(Vec::new(), false)
+    {
+        return;
+    }
+    let state = std::sync::Arc::clone(state);
+    let status = std::sync::Arc::clone(status);
+    runtime.spawn_blocking(move || {
+        run_worker(&state, state.resource_dir.as_deref(), |rules, phase, _| {
+            if rules.is_none() {
+                *status.lock().unwrap_or_else(|error| error.into_inner()) = Some(phase);
+            }
+        });
+    });
+}
+
+fn run_worker(
+    state: &AppState,
+    resource_dir: Option<&std::path::Path>,
+    notify: impl Fn(Option<&HashMap<String, bool>>, &'static str, Option<String>),
+) {
+    loop {
         // True debounce: require a complete quiet window, not merely 500ms
         // since the first click.
         let batch = loop {
@@ -231,15 +270,14 @@ fn spawn_worker(app: AppHandle) {
         // actually expected; a stopped core only needs the persisted config.
         // A forced (watchdog) batch may start a dead core — announce that.
         let announce_core_restart = batch.force_restart || state.is_core_running();
-        emit_batch(&app, &batch.toggles, "restarting", None);
+        notify(Some(&batch.toggles), "restarting", None);
         if announce_core_restart {
-            emit_config(&app, "restarting", None);
+            notify(None, "restarting", None);
         }
-        let resource_dir = app.path().resource_dir().ok();
         let result = if batch.force_restart {
-            state.restart_after_unexpected_exit(resource_dir.as_deref())
+            state.restart_after_unexpected_exit(resource_dir)
         } else {
-            state.restart_if_running(resource_dir.as_deref())
+            state.restart_if_running(resource_dir)
         };
 
         match result {
@@ -262,16 +300,16 @@ fn spawn_worker(app: AppHandle) {
                 let terminal = state
                     .lock_rule_apply_queue()
                     .terminal_subset(&batch.toggles);
-                emit_batch(&app, &terminal, "ready", None);
+                notify(Some(&terminal), "ready", None);
                 if announce_core_restart {
-                    emit_config(&app, "ready", None);
+                    notify(None, "ready", None);
                 }
             }
             Err(error) if error.to_string().contains("内核正在切换") => {
                 // Close the current busy token before retrying. The next
                 // attempt emits a fresh restarting event after the owner exits.
                 if announce_core_restart {
-                    emit_config(&app, "ready", None);
+                    notify(None, "ready", None);
                 }
                 // Another legitimate operation (for example TUN switching) owns
                 // the transition. Keep the latest values queued and retry later.
@@ -287,15 +325,14 @@ fn spawn_worker(app: AppHandle) {
                 let terminal = state
                     .lock_rule_apply_queue()
                     .terminal_subset(&batch.toggles);
-                emit_batch(
-                    &app,
-                    &terminal,
+                notify(
+                    Some(&terminal),
                     "error",
                     Some(format!("已保存，但重启内核失败: {error}")),
                 );
                 if announce_core_restart {
-                    emit_config(
-                        &app,
+                    notify(
+                        None,
                         "error",
                         Some(format!("配置已保存，但应用到内核失败: {error}")),
                     );
@@ -306,7 +343,7 @@ fn spawn_worker(app: AppHandle) {
         if state.lock_rule_apply_queue().finish_if_empty() {
             break;
         }
-    });
+    }
 }
 
 #[cfg(test)]

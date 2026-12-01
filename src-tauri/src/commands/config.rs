@@ -709,28 +709,7 @@ pub fn delete_nodes(
         return Ok(0);
     }
     let (deleted, enabled, no_enabled_nodes) = state
-        .with_store_mut(|store| {
-            // Validate the complete batch before the first mutation so a stale
-            // selection cannot produce a partial delete.
-            for id in &ids {
-                if store.find_node(id).is_none() {
-                    return Err(AppError::NotFound(id.clone()));
-                }
-            }
-            let enabled = store.nodes.iter().any(|entry| {
-                ids.contains(&entry.node.id)
-                    && store
-                        .subscriptions
-                        .iter()
-                        .any(|sub| sub.id == entry.subscription_id && sub.enabled)
-            });
-            let mut deleted = 0;
-            for id in &ids {
-                store.delete_node(id)?;
-                deleted += 1;
-            }
-            Ok((deleted, enabled, store.enabled_nodes().is_empty()))
-        })
+        .with_store_mut(|store| delete_nodes_from_store(store, &ids))
         .map_err(|e| e.to_string())?;
     if state.is_core_running() && no_enabled_nodes {
         crate::app_log::info(
@@ -747,6 +726,29 @@ pub fn delete_nodes(
         crate::rule_apply::request_restart(app, Vec::new());
     }
     Ok(deleted)
+}
+
+pub(crate) fn delete_nodes_from_store(
+    store: &mut crate::storage::AppStore,
+    ids: &std::collections::BTreeSet<String>,
+) -> crate::error::AppResult<(usize, bool, bool)> {
+    // Validate every ID before modifying the store candidate.
+    for id in ids {
+        if store.find_node(id).is_none() {
+            return Err(AppError::NotFound(id.clone()));
+        }
+    }
+    let enabled = store.nodes.iter().any(|entry| {
+        ids.contains(&entry.node.id)
+            && store
+                .subscriptions
+                .iter()
+                .any(|sub| sub.id == entry.subscription_id && sub.enabled)
+    });
+    for id in ids {
+        store.delete_node(id)?;
+    }
+    Ok((ids.len(), enabled, store.enabled_nodes().is_empty()))
 }
 
 /// Toggle a node's favorite flag; returns the new state (true = now
@@ -802,6 +804,10 @@ pub fn list_all_nodes(state: State<'_, AppState>) -> Result<Vec<ListedNode>, Str
 /// the exact order the list is showing.
 #[tauri::command(async)]
 pub fn reorder_nodes(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    reorder_stored_nodes(&state, &ids)
+}
+
+pub(crate) fn reorder_stored_nodes(state: &AppState, ids: &[String]) -> Result<(), String> {
     state
         .with_store_mut(|store| {
             if store.settings.runtime_source().is_custom() {
@@ -809,7 +815,7 @@ pub fn reorder_nodes(state: State<'_, AppState>, ids: Vec<String>) -> Result<(),
             }
             let all: Vec<_> = store.nodes.iter().map(|n| n.node.id.clone()).collect();
             store.node_order =
-                crate::storage::node_order::merge_order(&store.node_order, &all, &ids)
+                crate::storage::node_order::merge_order(&store.node_order, &all, ids)
                     .map_err(crate::error::AppError::Config)?;
             Ok(())
         })

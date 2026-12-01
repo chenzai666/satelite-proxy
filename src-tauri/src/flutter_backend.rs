@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+// A formal configuration file may contain 8 MiB of UTF-8. Leave space for
+// escaped line endings/backslashes and the surrounding JSON IPC envelope.
+const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024 + 8192;
 const APP_LOG_ROWS: usize = 800;
 const CORE_LOG_ROWS: usize = 400;
 const LOG_QUERY_BYTES: usize = 4096;
@@ -132,6 +134,27 @@ fn serve() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let apply_status = Arc::new(Mutex::new(None));
+    let auto_updates = {
+        let state = Arc::clone(&state);
+        let apply_status = Arc::clone(&apply_status);
+        let handle = async_runtime.handle().clone();
+        async_runtime.spawn(async move {
+            crate::subscription_auto::run_auto_updates(&state, |id| {
+                let state = Arc::clone(&state);
+                let apply_status = Arc::clone(&apply_status);
+                let handle = handle.clone();
+                async move {
+                    let rebuild = || {
+                        crate::rule_apply::request_preview_restart(&state, &handle, &apply_status);
+                    };
+                    crate::commands::refresh_subscription_for_state(&state, &rebuild, id, None)
+                        .await
+                }
+            })
+            .await;
+        })
+    };
     // Keep synchronous core operations outside a Tokio worker. Only the existing
     // async diagnostics and delay probes enter its reactor.
     let stop_monitor = AtomicBool::new(false);
@@ -148,8 +171,16 @@ fn serve() -> Result<(), String> {
             stop: &stop_monitor,
             thread: monitor.thread().clone(),
         };
-        serve_requests(&state, &async_runtime, io::stdin().lock(), io::stdout())
+        serve_requests(
+            &state,
+            &async_runtime,
+            &apply_status,
+            io::stdin().lock(),
+            io::stdout(),
+        )
     });
+    auto_updates.abort();
+    let _ = async_runtime.block_on(auto_updates);
     state.shutdown_runtime();
     crate::app_log::flush();
     result.map_err(|e| e.to_string())
@@ -212,8 +243,6 @@ fn configure_preview(state: &AppState) -> Result<(), String> {
             settings.multi_core_enabled = false;
             settings.auto_select = crate::domain::AutoSelectMode::Off;
             settings.smart_switch = false;
-            settings.runtime_source = "generated".into();
-            settings.mix_mode = true;
             crate::builtin_remote_rules::seed(
                 &state.app_data_dir,
                 state.resource_dir.as_deref(),
@@ -228,14 +257,23 @@ fn configure_preview(state: &AppState) -> Result<(), String> {
 fn serve_requests(
     state: &Arc<AppState>,
     runtime: &tokio::runtime::Runtime,
+    apply_status: &Arc<Mutex<Option<&'static str>>>,
     mut input: impl BufRead,
     output: impl Write + Send + 'static,
 ) -> io::Result<()> {
     let output = Arc::new(Mutex::new(output));
-    let mut service_task = ServiceTask::default();
+    let mut service_task = BackgroundRequest::default();
+    let mut ip_task = BackgroundRequest::default();
+    let mut metadata_task = BackgroundRequest::default();
+    let rebuild =
+        || crate::rule_apply::request_preview_restart(state, runtime.handle(), apply_status);
     let mut line = Vec::new();
     while read_request_line(&mut input, &mut line)? {
-        let request: Request = match serde_json::from_slice(&line) {
+        let parsed = serde_json::from_slice(&line);
+        if line.capacity() > 1024 * 1024 {
+            line = Vec::new();
+        }
+        let request: Request = match parsed {
             Ok(request) => request,
             Err(_) => {
                 // The parent can retry after a malformed request. Never echo a
@@ -244,13 +282,19 @@ fn serve_requests(
                 continue;
             }
         };
-        if request.method == "check_service_status" {
-            if let Err(error) = service_task.start(state, runtime, &output, &request) {
+        let task = match request.method.as_str() {
+            "check_service_status" => Some(&mut service_task),
+            "exit_ip" => Some(&mut ip_task),
+            "ip_metadata" => Some(&mut metadata_task),
+            _ => None,
+        };
+        if let Some(task) = task {
+            if let Err(error) = task.start(state, runtime, &output, &request) {
                 write_reply(&output, json!({"id": request.id, "error": error}))?;
             }
             continue;
         }
-        let result = handle_request(state, runtime, &request);
+        let result = handle_request(state, runtime, apply_status, &rebuild, &request);
         let shutdown = request.method == "shutdown" && result.is_ok();
         let response = match result {
             Ok(result) => json!({"id": request.id, "result": result}),
@@ -295,9 +339,15 @@ fn service_card_ids(params: &Value) -> Result<Vec<String>, String> {
 }
 
 #[derive(Default)]
-struct ServiceTask(Option<tokio::task::JoinHandle<()>>);
+struct BackgroundRequest(Option<tokio::task::JoinHandle<()>>);
 
-impl ServiceTask {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetadataRequest {
+    ip: String,
+}
+
+impl BackgroundRequest {
     fn start(
         &mut self,
         state: &Arc<AppState>,
@@ -305,23 +355,42 @@ impl ServiceTask {
         output: &Arc<Mutex<impl Write + Send + 'static>>,
         request: &Request,
     ) -> Result<(), String> {
-        let ids = service_ids(&request.params)?;
         if self.0.as_ref().is_some_and(|task| !task.is_finished()) {
-            return Err("服务状态检测正在进行".into());
+            return Err("检测正在进行".into());
         }
+        let method = request.method.clone();
+        let params = request.params.clone();
         let id = request.id;
         let state = Arc::clone(state);
         let output = Arc::clone(output);
         self.0 = Some(runtime.spawn(async move {
-            let checked = tokio::time::timeout(
-                Duration::from_secs(35),
-                crate::commands::check_service_status_for_state(&state, ids),
-            )
+            let checked = tokio::time::timeout(Duration::from_secs(35), async {
+                match method.as_str() {
+                    "check_service_status" => {
+                        let ids = service_ids(&params)?;
+                        serialize(
+                            crate::commands::check_service_status_for_state(&state, ids).await?,
+                        )
+                    }
+                    "exit_ip"
+                        if params.is_null()
+                            || params.as_object().is_some_and(|object| object.is_empty()) =>
+                    {
+                        serialize(crate::commands::get_exit_ip(&state).await?)
+                    }
+                    "ip_metadata" => {
+                        let input =
+                            MetadataRequest::deserialize(params).map_err(|_| "IP 信息参数无效")?;
+                        serialize(crate::commands::get_ip_metadata(&state, &input.ip).await?)
+                    }
+                    _ => Err("检测参数无效".into()),
+                }
+            })
             .await;
             let reply = match checked {
                 Ok(Ok(batch)) => json!({"id": id, "result": batch}),
                 Ok(Err(error)) => json!({"id": id, "error": error}),
-                Err(_) => json!({"id": id, "error": "服务状态检测超时"}),
+                Err(_) => json!({"id": id, "error": "检测超时"}),
             };
             let _ = write_reply(&output, reply);
         }));
@@ -329,7 +398,7 @@ impl ServiceTask {
     }
 }
 
-impl Drop for ServiceTask {
+impl Drop for BackgroundRequest {
     fn drop(&mut self) {
         if let Some(task) = self.0.take() {
             task.abort();
@@ -347,10 +416,7 @@ fn read_request_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result
         let end = next.iter().position(|byte| *byte == b'\n');
         let length = end.map_or(next.len(), |index| index + 1);
         if line.len() + length > MAX_REQUEST_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "预览请求超过 1 MiB",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "预览请求过大"));
         }
         line.extend_from_slice(&next[..length]);
         input.consume(length);
@@ -363,6 +429,8 @@ fn read_request_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result
 fn handle_request(
     state: &AppState,
     runtime: &tokio::runtime::Runtime,
+    apply_status: &Mutex<Option<&'static str>>,
+    rebuild: crate::commands::RequestRebuild<'_>,
     request: &Request,
 ) -> Result<Value, String> {
     let node_id = || {
@@ -379,6 +447,16 @@ fn handle_request(
             if before == state.preview_service_route_epoch() && !state.is_core_transitioning() {
                 result["service_route_epoch"] = json!(before);
             }
+            let phase = *apply_status
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            result["config_apply_status"] = json!(if crate::rule_apply::is_pending(state)
+                && phase != Some("restarting")
+            {
+                Some("queued")
+            } else {
+                phase
+            });
             Ok(result)
         }
         "get_service_card_selection" => {
@@ -454,15 +532,35 @@ fn handle_request(
         "logs_clear" => clear_logs(state, &request.params),
         "profiles_list" => crate::flutter_profiles::list(state, &request.params),
         "profiles_get" => crate::flutter_profiles::get(state, &request.params),
-        "profiles_activate" => crate::flutter_profiles::activate(state, &request.params),
+        "profiles_edit_get" => crate::flutter_profiles::edit_get(state, &request.params),
+        "profiles_activate" => crate::flutter_profiles::activate(state, &request.params, rebuild),
+        "profiles_set_mix" => crate::flutter_profiles::set_mix(state, &request.params, rebuild),
+        "profiles_remove" => crate::flutter_profiles::remove(state, &request.params, rebuild),
+        "profiles_raw_config" => crate::flutter_profiles::raw_config(state, &request.params),
+        "profiles_read_import_file" => crate::flutter_profiles::read_import_file(&request.params),
+        "profiles_import_url"
+        | "profiles_import_file"
+        | "profiles_import_text"
+        | "profiles_import_custom"
+        | "profiles_refresh"
+        | "profiles_refresh_all"
+        | "profiles_update" => runtime.block_on(crate::flutter_profiles::import_or_refresh(
+            state,
+            &request.method,
+            &request.params,
+            rebuild,
+        )),
+        "test_nodes" | "copy_nodes" | "delete_nodes" | "reorder_nodes" => {
+            crate::flutter_nodes::dispatch(
+                state,
+                runtime,
+                &request.method,
+                &request.params,
+                rebuild,
+            )
+        }
         "traffic_read" | "traffic_close_all" => {
             crate::flutter_traffic::dispatch(state, &request.method, &request.params)
-        }
-        "exit_ip" => {
-            if !state.is_core_running() {
-                return Err("请先启动代理，再刷新出口 IP".into());
-            }
-            serialize(runtime.block_on(crate::commands::get_exit_ip(state))?)
         }
         "test_node" => {
             let id = node_id()?.to_string();

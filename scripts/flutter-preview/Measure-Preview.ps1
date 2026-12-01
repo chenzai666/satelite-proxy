@@ -69,11 +69,11 @@ function Install-Fixture([string]$Root) {
     Assert-Sha256 "$Root/data/store.json" $fixtureHash
 }
 
-function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null, [switch]$ExpectError) {
+function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null, [switch]$ExpectError, [int]$TimeoutSeconds = 15) {
     $request = @{ id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Compress
     $Process.StandardInput.WriteLine($request)
     $Process.StandardInput.Flush()
-    $line = $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
+    $line = $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds($TimeoutSeconds)).GetAwaiter().GetResult()
     if (-not $line) { throw "后端 IPC $Method 未应答。" }
     $reply = $line | ConvertFrom-Json -AsHashtable
     if ($ExpectError) {
@@ -180,11 +180,77 @@ function Test-Backend {
         Invoke-BackendRpc $process 23 'check_service_status' @{
             ids = @('github'); target = 'http://127.0.0.1/'
         } -ExpectError
+        Invoke-BackendRpc $process 25 'exit_ip' @{ url = 'http://127.0.0.1/' } -ExpectError
+        Invoke-BackendRpc $process 26 'ip_metadata' @{ ip = '127.0.0.1' } -ExpectError
+        Invoke-BackendRpc $process 27 'ip_metadata' @{
+            ip = '192.0.2.7'; url = 'http://127.0.0.1/'
+        } -ExpectError
+        $pair = @($rows[1].id, $rows[0].id)
+        $null = Invoke-BackendRpc $process 28 'reorder_nodes' @{ ids = $pair }
+        $ordered = Invoke-BackendRpc $process 29 'nodes'
+        if (($ordered[0..2].id -join ',') -cne (@($pair[0],$pair[1],$rows[2].id) -join ',')) {
+            throw 'Flutter 选定节点排序没有保留其余节点槽位。'
+        }
+        $links = Invoke-BackendRpc $process 30 'copy_nodes' @{ ids = $pair }
+        if (@(($links -split '\n') | Where-Object { $_ -match '(?i)^socks(?:5)?://' }).Count -ne 2) {
+            throw 'Flutter 批量复制未返回两个正式版分享链接。'
+        }
+        Invoke-BackendRpc $process 31 'delete_nodes' @{
+            ids = @($imported[0].id, 'ci-missing-node')
+        } -ExpectError
+        $remaining = Invoke-BackendRpc $process 32 'nodes'
+        if ($imported[0].id -cnotin $remaining.id) {
+            throw 'Flutter 批量删除在校验失效前已修改节点。'
+        }
+        if ((Invoke-BackendRpc $process 33 'delete_nodes' @{ ids = @($imported[0].id) }) -ne 1) {
+            throw 'Flutter 批量删除未移除夹具节点。'
+        }
+        $profilePath = Join-Path $env:SATELITE_PREVIEW_DATA_DIR 'subscription-file.txt'
+        Set-Content -LiteralPath $profilePath -Encoding utf8NoBOM -Value 'socks5://127.0.0.1:43103#CI-File-Snapshot'
+        $null = Invoke-BackendRpc $process 34 'profiles_set_mix' @{ mix = $false }
+        $body = Invoke-BackendRpc $process 35 'profiles_read_import_file' @{ path = $profilePath }
+        $file = Invoke-BackendRpc $process 36 'profiles_import_text' @{ content = $body; name = 'CI File' }
+        if ($file.node_count -ne 1 -or -not $file.id) { throw 'Flutter 从文件导入配置失败。' }
+        Set-Content -LiteralPath $profilePath -Encoding utf8NoBOM -Value 'socks5://127.0.0.1:43104#CI-File-Changed'
+        $updatedFile = Invoke-BackendRpc $process 37 'profiles_refresh' @{ id = $file.id }
+        $fileDetail = Invoke-BackendRpc $process 38 'profiles_get' @{ id = $file.id }
+        if ($updatedFile.id -cne $file.id -or $updatedFile.node_count -ne 1 -or $fileDetail.source_kind -cne 'text') {
+            throw 'Flutter 文件配置未沿用正式版的正文快照。'
+        }
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -OperationTimeoutSec 5)
         if ([PreviewWindow]::Find($process.Id) -ne [IntPtr]::Zero -or $children.Count -ne 0) {
             throw 'Rust IPC 后端出现了可见窗口或子进程。'
         }
-        $null = Invoke-BackendRpc $process 24 'shutdown'
+        $null = Invoke-BackendRpc $process 39 'profiles_activate' @{ id = 'ci-fixture' }
+        $started = Invoke-BackendRpc $process 40 'start' -TimeoutSeconds 90
+        if (-not $started.running) { throw '在线配置切换夹具未启动内核。' }
+        $coreFilter = "Name = 'sing-box.exe' AND ParentProcessId = $($process.Id)"
+        $beforeCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
+        if ($beforeCore.Count -ne 1) { throw '在线配置夹具内核归属无效。' }
+        $activation = Invoke-BackendRpc $process 41 'profiles_activate' @{ id = $file.id }
+        if (-not ($activation.profiles | Where-Object { $_.id -ceq $file.id -and $_.active })) {
+            throw '运行期间没有启用选定的配置。'
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 300
+            $applied = Invoke-BackendRpc $process 42 'status'
+            if ($applied.config_apply_status -ceq 'error') { throw '在线配置切换重建内核失败。' }
+        } until (($applied.running -and $applied.config_apply_status -ceq 'ready') -or [DateTime]::UtcNow -ge $deadline)
+        if (-not $applied.running -or $applied.config_apply_status -cne 'ready' -or
+            $applied.capture_mode -cne 'off') { throw '未收到配置在线生效回报。' }
+        $activeNodes = Invoke-BackendRpc $process 43 'nodes'
+        if (@($activeNodes).Count -ne 1 -or $activeNodes[0].name -cne 'CI-File-Snapshot') {
+            throw '在线配置切换后没有使用已刷新的节点。'
+        }
+        $afterCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
+        $active = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/config/active.json" -Raw | ConvertFrom-Json -AsHashtable
+        if ($afterCore.Count -ne 1 -or $afterCore[0].ProcessId -eq $beforeCore[0].ProcessId -or
+            -not ($active.outbounds | Where-Object { $_.server_port -eq 43103 }) -or
+            -not (Get-CoreApi 'version' $active.experimental.clash_api.secret).version) {
+            throw '运行中的内核未加载刷新后的配置。'
+        }
+        $null = Invoke-BackendRpc $process 44 'shutdown' -TimeoutSeconds 90
         $process.StandardInput.Close()
         if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
         Write-JsonFile "$out/backend-smoke.json" @{
@@ -195,6 +261,8 @@ function Test-Backend {
             appearance_persisted = $true; application_logs = $true; core_logs = $true
             profiles = $true; request_history = $true
             service_selection = $true; service_request_validation = $true
+            ip_request_validation = $true; node_batch = $true
+            file_refresh = $true; live_profile_apply = $true
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }
