@@ -246,7 +246,7 @@ function Test-Backend {
         $afterCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
         $active = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/config/active.json" -Raw | ConvertFrom-Json -AsHashtable
         if ($afterCore.Count -ne 1 -or $afterCore[0].ProcessId -eq $beforeCore[0].ProcessId -or
-            -not ($active.outbounds | Where-Object { $_.server_port -eq 43103 }) -or
+            -not ($active.outbounds | Where-Object { $_['server_port'] -eq 43103 }) -or
             -not (Get-CoreApi 'version' $active.experimental.clash_api.secret).version) {
             throw '运行中的内核未加载刷新后的配置。'
         }
