@@ -19,13 +19,6 @@ import 'package:satelite_flutter/qr_scanner.dart';
 import 'package:satelite_flutter/single_instance.dart';
 import 'package:satelite_flutter/traffic_page.dart';
 
-class _ReadyPreviewController extends PreviewController {
-  _ReadyPreviewController() : super((_) {});
-
-  @override
-  bool get canAct => true;
-}
-
 ProxyNode _node(
   String id,
   String name, {
@@ -225,7 +218,8 @@ void main() {
           null,
         ));
 
-    final controller = _ReadyPreviewController()
+    final controller = PreviewController((_) {})
+      ..forceCanAct = true
       ..nodes = [_node('n1', 'Existing Node')];
     final search = TextEditingController();
     final focus = FocusNode();

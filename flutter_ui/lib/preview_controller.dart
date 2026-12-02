@@ -49,6 +49,8 @@ final class PreviewController extends ChangeNotifier {
   DashboardAppearance appearance = const DashboardAppearance();
   Map<String, Object?> settings = const {};
   Map<String, Object?> uiPreferences = const {};
+  @visibleForTesting
+  bool forceCanAct = false;
 
   bool get connecting => _opening != null;
   bool get exiting => _shutdownFlight != null;
@@ -61,7 +63,7 @@ final class PreviewController extends ChangeNotifier {
       !_closed && !exiting && !connecting && !connected && operation == null;
   bool get canRequest =>
       !_closed && !exiting && !connecting && ready && operation == null;
-  bool get canAct => canRequest && !status.value!.transitioning;
+  bool get canAct => forceCanAct || (canRequest && !status.value!.transitioning);
   bool get canImport => canAct && !status.value!.running;
   LatencyReading? readingFor(String id) => _readings[id];
 
