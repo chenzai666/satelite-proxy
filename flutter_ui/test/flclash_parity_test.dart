@@ -12,7 +12,7 @@ import 'package:satelite_flutter/exit_info_panel.dart';
 import 'package:satelite_flutter/exit_lookup.dart';
 import 'package:satelite_flutter/l10n.dart';
 import 'package:satelite_flutter/main.dart' show formatNativeWindowTitle;
-import 'package:satelite_flutter/node_editor_draft.dart' show NodeEditorMethod;
+import 'package:satelite_flutter/node_editor.dart' show NodeEditorMethod;
 import 'package:satelite_flutter/node_groups.dart';
 import 'package:satelite_flutter/nodes.dart';
 import 'package:satelite_flutter/preview_controller.dart';
