@@ -21,36 +21,79 @@ class ExitInfoPanel extends StatelessWidget {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            OutlinedButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context, builder: (_) => _ExitDetails(lookup: lookup),
-              ),
-              icon: const Icon(Icons.north_east_rounded, size: 14),
-              label: const Text('IP 信息'),
-            ),
             if (data != null && data.showType)
-              Tag(data.typeLabel, color: context.colors.onSurfaceVariant),
+              Tag(
+                data.typeLabel,
+                background: context.neutralPillBg,
+                color: context.neutralPillFg,
+              ),
             if (data != null && (data.showType || data.ipQuality == 'risky'))
-              Tag('质量 ${data.qualityLabel}', color: switch (data.ipQuality) {
-                'good' => context.colors.primary,
-                'risky' => context.warning,
-                _ => context.colors.onSurfaceVariant,
-              }),
-            if (lookup.checkingMetadata) const Text('查询中…'),
+              switch (data.ipQuality) {
+                'good' => Tag(
+                    '质量 ${data.qualityLabel}',
+                    background: context.qualityGoodBg,
+                    color: context.qualityGoodFg,
+                  ),
+                'risky' => Tag(
+                    '质量 ${data.qualityLabel}',
+                    background: context.qualityRiskBg,
+                    color: context.qualityRiskFg,
+                  ),
+                _ => Tag(
+                    '质量 ${data.qualityLabel}',
+                    background: context.neutralPillBg,
+                    color: context.neutralPillFg,
+                  ),
+              },
+            Material(
+              color: context.neutralPillBg,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => showDialog<void>(
+                  context: context, builder: (_) => _ExitDetails(lookup: lookup),
+                ),
+                borderRadius: BorderRadius.circular(999),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.north_east_rounded, size: 12.5, color: context.colors.primary),
+                      const SizedBox(width: 4),
+                      Text(
+                        'IP 信息',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.colors.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (lookup.checkingMetadata)
+              Text(
+                '查询中…',
+                style: TextStyle(fontSize: 11.5, color: context.colors.onSurfaceVariant),
+              ),
           ],
         ),
+        const SizedBox(height: 6),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            const Padding(
-              padding: EdgeInsets.only(right: 8, top: 7),
-              child: Text('组织'),
+            Text(
+              '组织',
+              style: TextStyle(fontSize: 11.5, color: context.colors.onSurfaceVariant),
             ),
+            const SizedBox(width: 8),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 7),
-                child: SelectableText(organization ?? '—',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              child: SelectableText(
+                organization ?? '—',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),
             if (organization != null)
@@ -161,7 +204,9 @@ class _CopyValue extends StatelessWidget {
   Widget build(BuildContext context) => IconButton(
     onPressed: () => _copy(context),
     tooltip: tooltip,
-    icon: const Icon(Icons.copy_outlined, size: 16),
+    icon: const Icon(Icons.copy_outlined, size: 15),
+    constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+    padding: EdgeInsets.zero,
     visualDensity: VisualDensity.compact,
   );
 }

@@ -408,16 +408,16 @@ class _ConnectionCard extends StatelessWidget {
     final running = status?.running == true;
     final transitioning = action == 'restart' || status?.transitioning == true ||
         controller.operation == 'start' || controller.operation == 'stop';
-    final (label, tone, symbol) = switch ((action ?? controller.operation, status?.coreState)) {
-      ('restart', _) => ('正在重启', context.warning, Icons.restart_alt_rounded),
-      ('start', _) || (_, 'starting') => ('正在启动', context.warning, Icons.hourglass_top_rounded),
-      ('stop', _) || (_, 'stopping') => ('正在停止', context.warning, Icons.hourglass_bottom_rounded),
+    final (label, tone, badgeBg, symbol) = switch ((action ?? controller.operation, status?.coreState)) {
+      ('restart', _) => ('正在重启', context.qualityWarnFg, context.qualityWarnBg, Icons.restart_alt_rounded),
+      ('start', _) || (_, 'starting') => ('正在启动', context.qualityWarnFg, context.qualityWarnBg, Icons.hourglass_top_rounded),
+      ('stop', _) || (_, 'stopping') => ('正在停止', context.qualityWarnFg, context.qualityWarnBg, Icons.hourglass_bottom_rounded),
       _ when status?.hasError == true || status?.coreState == 'error' =>
-        ('代理异常', colors.error, Icons.error_outline_rounded),
-      _ when running => ('运行中', colors.tertiary, Icons.circle),
-      _ when status != null => ('已停止', colors.onSurfaceVariant, Icons.circle_outlined),
-      _ when controller.connectionError != null => ('后端未连接', colors.error, Icons.error_outline_rounded),
-      _ => ('正在连接后端', colors.onSurfaceVariant, Icons.more_horiz_rounded),
+        ('代理异常', context.qualityRiskFg, context.qualityRiskBg, Icons.error_outline_rounded),
+      _ when running => ('运行中', context.qualityGoodFg, context.qualityGoodBg, Icons.circle),
+      _ when status != null => ('已停止', context.neutralPillFg, context.neutralPillBg, Icons.circle_outlined),
+      _ when controller.connectionError != null => ('后端未连接', context.qualityRiskFg, context.qualityRiskBg, Icons.error_outline_rounded),
+      _ => ('正在连接后端', context.neutralPillFg, context.neutralPillBg, Icons.more_horiz_rounded),
     };
     final motion = PreviewMotion.duration(context, PreviewMotion.surface);
     final node = controller.currentNode;
@@ -438,7 +438,7 @@ class _ConnectionCard extends StatelessWidget {
       final inlineExit = constraints.maxWidth >= 345 * scale;
       final inlinePower = constraints.maxWidth >= 220 * scale;
       final exit = _ExitSummary(controller: controller);
-      final badge = _StateBadge(label: label, color: tone, icon: symbol);
+      final badge = _StateBadge(label: label, color: tone, background: badgeBg, icon: symbol);
 
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -466,7 +466,7 @@ class _ConnectionCard extends StatelessWidget {
           ],
           if (!inlineExit) ...[const SizedBox(height: 12), exit],
           const SizedBox(height: 14),
-          Divider(color: colors.outline, height: 1),
+          Divider(color: context.hairline.withValues(alpha: 0.35), height: 1),
           const SizedBox(height: 13),
           Text(custom ? '正在使用自定义配置' : '当前节点', style: _detail(context)),
           const SizedBox(height: 4),
@@ -489,7 +489,7 @@ class _ConnectionCard extends StatelessWidget {
               if (uptime != '—') Text('运行 $uptime', style: _detail(context)),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -498,8 +498,9 @@ class _ConnectionCard extends StatelessWidget {
               FilledButton.tonalIcon(
                 onPressed: openNodes,
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  shape: const StadiumBorder(),
                 ),
                 icon: const Icon(Icons.swap_horiz_rounded, size: 17),
                 label: Text(context.tr('切换节点', 'Switch node')),
@@ -558,25 +559,22 @@ class _ConnectionCard extends StatelessWidget {
       );
     });
     return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(22),
       child: AnimatedContainer(
         duration: motion,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: running
-                ? colors.primary.withValues(alpha: 0.42)
-                : context.hairline,
-            width: running ? 1.25 : 1,
-          ),
+          borderRadius: BorderRadius.circular(22),
+          border: running
+              ? Border.all(color: colors.primary.withValues(alpha: 0.42), width: 1.25)
+              : (context.isDark ? null : Border.all(color: context.hairline)),
           gradient: LinearGradient(
             begin: Alignment.topRight,
             end: Alignment.bottomLeft,
             colors: [
               Color.alphaBlend(
                 (running ? colors.primary : colors.surfaceTint).withValues(
-                  alpha: colors.brightness == Brightness.dark
-                      ? (running ? 0.14 : 0.06)
+                  alpha: context.isDark
+                      ? (running ? 0.14 : 0.05)
                       : (running ? 0.09 : 0.03),
                 ),
                 Theme.of(context).cardColor,
@@ -607,10 +605,16 @@ TextStyle _detail(BuildContext context) =>
     TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant, fontFeatures: numeric);
 
 class _StateBadge extends StatelessWidget {
-  const _StateBadge({required this.label, required this.color, required this.icon});
+  const _StateBadge({
+    required this.label,
+    required this.color,
+    required this.background,
+    required this.icon,
+  });
 
   final String label;
   final Color color;
+  final Color background;
   final IconData icon;
 
   @override
@@ -620,7 +624,7 @@ class _StateBadge extends StatelessWidget {
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       Text('代理状态', style: _detail(context)),
-      Tag(label, color: color, icon: icon),
+      Tag(label, color: color, background: background, icon: icon),
     ],
   );
 }
@@ -640,29 +644,42 @@ class _ExitSummary extends StatelessWidget {
     final countryCode = country != null && RegExp(r'^[A-Z]{2}$').hasMatch(country)
         ? country : null;
     final checking = lookup.checking;
+    final canRefresh = controller.canAct && !checking;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(info?.direct == true ? '出口 IP · 直连' : '出口 IP', style: _detail(context)),
-        const SizedBox(height: 5),
+        const SizedBox(height: 6),
         Row(
           children: [
             Tooltip(
               message: '刷新出口 IP',
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.all(7),
-                  minimumSize: const Size(44, 44),
-                  backgroundColor: context.colors.primary.withValues(alpha: 0.06),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              child: Material(
+                color: context.colors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(15),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: canRefresh ? lookup.refresh : null,
+                  borderRadius: BorderRadius.circular(15),
+                  child: SizedBox(
+                    width: 42,
+                    height: 42,
+                    child: Center(
+                      child: checking
+                          ? const Spinner(label: '正在检测出口 IP')
+                          : countryCode != null
+                              ? Text(
+                                  countryCode,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                )
+                              : const Icon(Icons.public_rounded, size: 20),
+                    ),
+                  ),
                 ),
-                onPressed: controller.canAct && !checking ? lookup.refresh : null,
-                child: checking
-                    ? const Spinner(label: '正在检测出口 IP')
-                    : countryCode != null
-                        ? Text(countryCode, style: const TextStyle(fontWeight: FontWeight.w700))
-                        : const Icon(Icons.public_rounded, size: 20),
               ),
             ),
             const SizedBox(width: 11),
@@ -675,7 +692,7 @@ class _ExitSummary extends StatelessWidget {
                   : SelectableText(
                       info.ip,
                       style: const TextStyle(
-                        fontSize: 28, height: 1.13, fontWeight: FontWeight.w800, fontFeatures: numeric,
+                        fontSize: 26, height: 1.13, fontWeight: FontWeight.w800, fontFeatures: numeric,
                       ),
                     ),
             ),

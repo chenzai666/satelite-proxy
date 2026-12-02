@@ -155,12 +155,12 @@ String _statusText(BuildContext context, ServiceResult? result, bool pending) {
 }
 
 Color _statusColor(BuildContext context, String? status) => switch (status) {
-  'reachable' || 'available' => context.colors.tertiary,
+  'reachable' || 'available' => context.qualityGoodFg,
   'redirect' => context.colors.primary,
   'restricted' || 'http_error' || 'unavailable' || 'blocked' ||
   'disallowed_isp' || 'unsupported_region' || 'originals_only' ||
-  'coming_soon' => context.warning,
-  'timeout' || 'network_error' => context.colors.error,
+  'coming_soon' => context.qualityWarnFg,
+  'timeout' || 'network_error' => context.qualityRiskFg,
   _ => context.colors.onSurfaceVariant,
 };
 
@@ -186,7 +186,7 @@ class ServiceStatusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(16);
+    final radius = BorderRadius.circular(22);
     return Semantics(
       key: const ValueKey(_cardId),
       identifier: _cardId,
@@ -198,7 +198,7 @@ class ServiceStatusCard extends StatelessWidget {
         color: Theme.of(context).cardColor,
         shape: RoundedRectangleBorder(
           borderRadius: radius,
-          side: BorderSide(color: context.hairline),
+          side: context.isDark ? BorderSide.none : BorderSide(color: context.hairline),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -208,7 +208,7 @@ class ServiceStatusCard extends StatelessWidget {
           child: ListenableBuilder(
             listenable: monitor,
             builder: (context, _) => Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
               child: _CardContents(monitor: monitor),
             ),
           ),
@@ -297,7 +297,9 @@ class _ServiceSummary extends StatelessWidget {
     final ip = _provided(result?.primary?.exitIp);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainer,
+        color: context.isDark
+            ? context.colors.surface
+            : context.colors.surfaceContainer,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Padding(

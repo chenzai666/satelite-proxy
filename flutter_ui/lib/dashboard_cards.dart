@@ -202,19 +202,19 @@ class _InformationCard extends StatelessWidget {
     );
     return DashboardPanel(
       onTap: onTap,
-      minHeight: 152,
-      padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
+      minHeight: 148,
+      padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(children: [
             Expanded(child: DashboardCardHeading(title, icon)),
             if (onTap != null)
-              Icon(Icons.north_east_rounded, size: 15, color: context.colors.onSurfaceVariant),
+              Icon(Icons.chevron_right_rounded, size: 17, color: context.colors.onSurfaceVariant),
           ]),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           if (valueHint case final hint?) Tooltip(message: hint, child: readout) else readout,
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           ...details,
         ],
       ),

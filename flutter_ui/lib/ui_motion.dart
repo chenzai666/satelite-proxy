@@ -235,13 +235,13 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = colors.brightness == Brightness.dark;
-    final radius = BorderRadius.circular(11);
+    final radius = BorderRadius.circular(999);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: dark ? colors.surfaceContainer : colors.surfaceContainer,
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: dark ? 0.35 : 0.65),
-        ),
+        color: colors.surfaceContainer,
+        border: dark
+            ? null
+            : Border.all(color: colors.outlineVariant.withValues(alpha: 0.65)),
         borderRadius: radius,
       ),
       child: Stack(
@@ -263,8 +263,8 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
                     padding: const EdgeInsets.all(3),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: colors.secondaryContainer,
-                        borderRadius: BorderRadius.circular(8),
+                        color: colors.primary,
+                        borderRadius: radius,
                       ),
                     ),
                   ),
@@ -284,10 +284,10 @@ class _PreviewGlassSegmentsState<T> extends State<PreviewGlassSegments<T>>
                         minimumSize: const Size(0, 34),
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                         foregroundColor: widget.selection == option
-                            ? colors.onSecondaryContainer
+                            ? colors.onPrimary
                             : colors.onSurfaceVariant,
                         animationDuration: PreviewMotion.duration(context, PreviewMotion.surface),
-                        shape: RoundedRectangleBorder(borderRadius: radius),
+                        shape: const StadiumBorder(),
                       ),
                       onPressed: widget.onSelected == null || widget.enabled?.call(option) == false
                           ? null : () async {

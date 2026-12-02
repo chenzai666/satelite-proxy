@@ -94,22 +94,24 @@ class SimpleSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final dark = context.isDark;
     final fill = selected
         ? Color.alphaBlend(
-            colors.primary.withValues(alpha: colors.brightness == Brightness.dark ? 0.16 : 0.09),
+            colors.primary.withValues(alpha: dark ? 0.16 : 0.09),
             Theme.of(context).cardColor,
           )
         : Theme.of(context).cardColor;
+    final side = active || selected
+        ? BorderSide(
+            color: colors.primary.withValues(alpha: active ? 0.65 : 0.45),
+            width: 1.25,
+          )
+        : (dark ? BorderSide.none : BorderSide(color: context.hairline));
     return Material(
       color: fill,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(
-          color: active || selected
-              ? colors.primary.withValues(alpha: active ? 0.65 : 0.45)
-              : context.hairline,
-          width: selected || active ? 1.25 : 1,
-        ),
+        side: side,
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(padding: padding, child: child),

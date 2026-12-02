@@ -6,7 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:satelite_flutter/appearance.dart';
 import 'package:satelite_flutter/backend.dart';
 import 'package:satelite_flutter/deep_link.dart';
+import 'package:satelite_flutter/exit_info_panel.dart';
+import 'package:satelite_flutter/exit_lookup.dart';
 import 'package:satelite_flutter/l10n.dart';
+import 'package:satelite_flutter/main.dart' show formatNativeWindowTitle;
 import 'package:satelite_flutter/node_groups.dart';
 import 'package:satelite_flutter/profiles_page.dart';
 import 'package:satelite_flutter/qr_scanner.dart';
@@ -209,5 +212,80 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('内核日志'));
     expect(openedSource, 'mihomo');
+  });
+
+  testWidgets('ExitInfoPanel uses vivid semantic quality pills independent of accent', (tester) async {
+    Future<void> pumpWithQuality(String ipQuality) async {
+      final lookup = ExitLookup(
+        readExit: () async => ExitInfo.fromJson({
+          'ip': '192.0.2.2',
+          'source': 'https://example.com/ip',
+          'viaProxy': true,
+          'checkedAt': 1796076000000,
+        }),
+        readMetadata: (ip) async => IpMetadata.fromJson({
+          'ip': ip,
+          'organization': 'China Mobile',
+          'isp': 'CMCC',
+          'asn': 'AS9808',
+          'networkType': 'mobile',
+          'ipQuality': ipQuality,
+          'riskScore': ipQuality == 'risky' ? 85 : 5,
+          'quality': ipQuality == 'risky' ? 'high' : 'low',
+          'source': 'Example',
+        }),
+      );
+      addTearDown(lookup.dispose);
+      lookup.update(route: 'run-$ipQuality', enabled: true);
+      await tester.pumpWidget(MaterialApp(
+        theme: previewTheme(dark: true, accent: 'pink'),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: lookup,
+            builder: (context, _) => ExitInfoPanel(lookup: lookup),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await pumpWithQuality('good');
+    final goodTag = tester.widget<Tag>(find.ancestor(
+      of: find.text('质量 优'),
+      matching: find.byType(Tag),
+    ));
+    expect(goodTag.background, const Color(0xFF0A5420));
+    expect(goodTag.color, const Color(0xFF78F096));
+
+    await pumpWithQuality('risky');
+    final riskyTag = tester.widget<Tag>(find.ancestor(
+      of: find.text('质量 风险'),
+      matching: find.byType(Tag),
+    ));
+    expect(riskyTag.background, const Color(0xFF63171F));
+    expect(riskyTag.color, const Color(0xFFFCA5A5));
+  });
+
+  test('formatNativeWindowTitle keeps clean title for users and debug suffix only in CI', () {
+    expect(
+      formatNativeWindowTitle(
+        ciMode: false,
+        ready: true,
+        pageLabel: '概览',
+        simpleMode: false,
+        nodeCount: 41,
+      ),
+      'Satelite',
+    );
+    expect(
+      formatNativeWindowTitle(
+        ciMode: true,
+        ready: true,
+        pageLabel: '概览',
+        simpleMode: false,
+        nodeCount: 24,
+      ),
+      'Satelite · Flutter · 概览 · 24',
+    );
   });
 }

@@ -34,13 +34,13 @@ class DashboardPanel extends StatelessWidget {
   Widget build(BuildContext context) => Material(
     color: Theme.of(context).cardColor,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(16),
-      side: BorderSide(color: context.hairline),
+      borderRadius: BorderRadius.circular(22),
+      side: context.isDark ? BorderSide.none : BorderSide(color: context.hairline),
     ),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(22),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: minHeight),
         child: Padding(padding: padding, child: child),
@@ -166,12 +166,40 @@ class _RateCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          DashboardCardHeading(
-            '${uploading ? '上传' : '下载'}${openTraffic == null ? '' : ' ↗'}',
-            uploading ? Icons.north_rounded : Icons.south_rounded,
-            color: tone,
+          Row(
+            children: [
+              Icon(
+                uploading ? Icons.north_rounded : Icons.south_rounded,
+                size: 14,
+                color: tone,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${uploading ? '上传' : '下载'}${openTraffic == null ? '' : ' ↗'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: dashboardMuted(context).copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: '最近 60 个流量采样中的峰值',
+                child: Text(
+                  '峰值 ${dashboardBytes(peak, speed: true)}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: context.colors.onSurfaceVariant,
+                    fontFeatures: numeric,
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 5,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -179,34 +207,32 @@ class _RateCard extends StatelessWidget {
               Text(
                 unitAt < 0 ? display : display.substring(0, unitAt),
                 style: TextStyle(
-                  fontSize: 27, height: 1.08, fontWeight: FontWeight.w700,
+                  fontSize: 30, height: 1.05, fontWeight: FontWeight.w800,
                   color: context.colors.onSurface, fontFeatures: numeric,
                 ),
               ),
               if (unitAt >= 0)
-                Text(display.substring(unitAt + 1), style: dashboardMuted(context)),
+                Text(
+                  display.substring(unitAt + 1),
+                  style: dashboardMuted(context).copyWith(fontSize: 13),
+                ),
             ],
           ),
           const SizedBox(height: 6),
-          Wrap(
-            spacing: 12,
-            runSpacing: 4,
-            children: [
-              _RateFact('累计', dashboardBytes(total)),
-              Tooltip(
-                message: '最近 60 个流量采样中的峰值',
-                child: _RateFact('近期峰值', dashboardBytes(peak, speed: true)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
+          _RateFact('累计', dashboardBytes(total)),
+          const SizedBox(height: 8),
           Semantics(
             image: true,
             label: uploading ? '上传速率历史' : '下载速率历史',
             child: RepaintBoundary(
               child: CustomPaint(
                 size: const Size.fromHeight(38),
-                painter: _TrafficPlot(samples, tone, grid: context.hairline, latest: true),
+                painter: _TrafficPlot(
+                  samples,
+                  tone,
+                  grid: context.hairline.withValues(alpha: 0.25),
+                  latest: true,
+                ),
               ),
             ),
           ),
@@ -342,12 +368,16 @@ class _TrafficStats extends StatelessWidget {
           Table(
             columnWidths: const {0: FlexColumnWidth(.8), 1: FlexColumnWidth(1), 2: FlexColumnWidth(1.2)},
             defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-            border: TableBorder(horizontalInside: BorderSide(color: context.colors.outline)),
+            border: TableBorder(
+              horizontalInside: BorderSide(color: context.hairline.withValues(alpha: 0.35)),
+            ),
             children: [
               TableRow(
                 decoration: BoxDecoration(
-                  color: context.colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(9),
+                  color: context.isDark
+                      ? context.colors.surface
+                      : context.colors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 children: [
                   for (final heading in const ['分类', '实时速率', '会话用量'])

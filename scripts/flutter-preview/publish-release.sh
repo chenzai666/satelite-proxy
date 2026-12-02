@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -144,6 +144,16 @@ EOF
 - 配置页：新增本地图片二维码扫描与 Windows 屏幕二维码扫描（离线解码并预填确认）、逐内核（sing-box / Mihomo / Xray）兼容报告。
 - 概览、流量、日志与设置：概览快捷菜单支持直接指定自写配置；流量页支持失败连接一键加规则（记忆上次规则集）、清空记录及跳转内核日志；日志页接入 Flutter 错误自动归档；设置页支持全局中英文切换与端口编辑失焦/离页自动保存。
 - Windows 桌面集成：托盘菜单补齐重启代理、流量接管切换、路由模式切换、复制环境变量与低内存模式开关；新增本地回环单实例唤醒与 `clash://` / `sing-box://` 深链交接，不抢占正式版协议关联。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.1 ]]; then
+    cat <<'EOF'
+0.3.1 界面精细打磨：
+
+- 重构深色无边框 Tonal 卡片层级与 seed 协调色调（22px 大圆角卡片、`StadiumBorder` 全圆角胶囊按钮与实色高亮分段控件），精简侧栏选中态（柔和底色 + 左侧 3px 主题指示条）。
+- 修复出口 IP 质量标签（`质量 优` 改为独立醒目的语义翠绿、`质量 风险` 改为语义正红，不再随粉/紫等强调色褪色），统一 `IP 信息` 胶囊尺寸并与属性标签对齐；同步优化延迟徽章、速率卡、服务卡与代理状态胶囊配色。
+- 移除常规运行时窗口标题栏的 `· 概览 · <节点数>` 调试后缀，还原简洁的 `Satelite` 标题（仅在 CI 验证环境下保留页面及节点计数以便自动化核对）。
 
 EOF
   fi

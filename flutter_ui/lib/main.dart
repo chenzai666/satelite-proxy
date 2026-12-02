@@ -29,7 +29,21 @@ import 'ui_motion.dart';
 import 'window_layout.dart';
 import 'windows_tray.dart';
 
-const windowTitle = 'Satelite · Flutter';
+const windowTitle = 'Satelite';
+const ciWindowTitle = 'Satelite · Flutter';
+
+String formatNativeWindowTitle({
+  required bool ciMode,
+  required bool ready,
+  required String pageLabel,
+  required bool simpleMode,
+  int? nodeCount,
+}) {
+  if (!ciMode) return windowTitle;
+  return ready && nodeCount != null
+      ? '$ciWindowTitle · ${simpleMode ? '简洁模式' : pageLabel} · $nodeCount'
+      : ciWindowTitle;
+}
 
 final _frontendErrorSink = <void Function(String)>[];
 
@@ -60,13 +74,14 @@ Future<void> main(List<String> args) async {
   };
 
   if (Platform.isWindows) {
-    if (Platform.environment['GITHUB_ACTIONS'] != 'true') {
+    final isCi = Platform.environment['GITHUB_ACTIONS'] == 'true';
+    if (!isCi) {
       if (await SingleInstanceBridge.tryNotifyExisting(args)) {
         exit(0);
       }
     }
     await windowManager.ensureInitialized();
-    await windowManager.setTitle(windowTitle);
+    await windowManager.setTitle(isCi ? ciWindowTitle : windowTitle);
     await windowManager.setPreventClose(true);
   }
 
@@ -419,10 +434,13 @@ class _ShellState extends State<_Shell> {
 
   void _syncWindowTitle() {
     if (!Platform.isWindows) return;
-    final count = _preview.nodes?.length;
-    final title = _preview.ready && count != null
-        ? '$windowTitle · ${_mode == DesktopMode.simple ? '简洁模式' : _page.label} · $count'
-        : windowTitle;
+    final title = formatNativeWindowTitle(
+      ciMode: Platform.environment['GITHUB_ACTIONS'] == 'true',
+      ready: _preview.ready,
+      pageLabel: _page.label,
+      simpleMode: _mode == DesktopMode.simple,
+      nodeCount: _preview.nodes?.length,
+    );
     if (_nativeTitle == title) return;
     _nativeTitle = title;
     unawaited(windowManager.setTitle(title));
@@ -691,8 +709,8 @@ class _ShellState extends State<_Shell> {
                       child: Text(
                         _page.localized(themedContext),
                         style: const TextStyle(
-                          fontSize: 22,
-                          height: 1.25,
+                          fontSize: 24,
+                          height: 1.2,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -800,8 +818,12 @@ class _Sidebar extends StatelessWidget {
       curve: Curves.easeOutCubic,
       width: compact ? 72 : 213,
       decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        border: Border(right: BorderSide(color: context.hairline)),
+        color: colors.surface,
+        border: Border(
+          right: BorderSide(
+            color: context.hairline.withValues(alpha: context.isDark ? 0.25 : 0.65),
+          ),
+        ),
       ),
       padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 13),
       child: Column(
@@ -888,7 +910,7 @@ class _Sidebar extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          Divider(color: context.hairline, height: 1),
+          Divider(color: context.hairline.withValues(alpha: context.isDark ? 0.28 : 0.65), height: 1),
           Padding(
             padding: EdgeInsets.fromLTRB(compact ? 0 : 7, 10, 0, 14),
             child: Tooltip(
@@ -990,9 +1012,20 @@ class _Navigation extends StatelessWidget {
         child: Container(
           height: horizontal ? 49 : 48,
           decoration: BoxDecoration(
-            color: colors.secondaryContainer,
-            borderRadius: BorderRadius.circular(14),
+            color: colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(12),
           ),
+          alignment: AlignmentDirectional.centerStart,
+          child: horizontal
+              ? null
+              : Container(
+                  width: 3,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
         ),
       ),
     );
@@ -1035,7 +1068,7 @@ class _NavButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final color = selected ? colors.onSecondaryContainer : colors.onSurfaceVariant;
+    final color = selected ? colors.onSurface : colors.onSurfaceVariant;
     final label = item.localized(context);
     return Semantics(
       button: true,
@@ -1050,7 +1083,7 @@ class _NavButton extends StatelessWidget {
           child: InkWell(
             onTap: onPressed,
             excludeFromSemantics: true,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             focusColor: colors.primary.withValues(alpha: 0.14),
             hoverColor: colors.onSurface.withValues(alpha: 0.045),
             child: SizedBox(
