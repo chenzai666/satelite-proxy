@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -177,6 +177,15 @@ EOF
 - 优化 **节点页** 鼠标交互：左键点击节点行/卡片仅选中，不误触切换运行节点；左侧新增正式版同款圆形切换点用于切节点，并支持在节点行/卡片任意位置右键弹出完整操作菜单（选用、测速、编辑、收藏、二维码、复制与删除）。
 - 优化 **设置 → DNS**：DNS 诊断改为同行输入框与测试按钮，诊断结果重绘为高对比度语义高亮状态卡（`成功` / `失败` 胶囊、内核路径高亮并过滤 `; EDNS:` 伪记录）；「远程 DNS 服务器」弹窗补齐 DoH 示例占位与说明文案。
 - 修复 **Windows 安装包**：向导补齐「选择安装位置」页面（支持自由选择 D/E 等任意盘符与目录），自动记住已选目录以便后续就地升级，并在安装完成页支持勾选直接启动。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.4 ]]; then
+    cat <<'EOF'
+0.3.4 退出体验优化：
+
+- 退出软件时主窗口立即隐藏，代理恢复、内核停止等清理改为后台完成（清理失败才会重新弹出窗口提示），不再出现窗口卡住等待的感觉；关闭到托盘改为先隐藏窗口再暂停界面动画，消除掉帧。
+- Rust 后端连接日志线程改为 25 毫秒粒度可中断等待，退出时不再被最长 500 毫秒的空闲/重连等待拖慢。
 
 EOF
   fi

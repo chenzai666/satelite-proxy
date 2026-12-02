@@ -79,10 +79,21 @@ fn journal_loop(app: AppHandle) {
     }
 }
 
+/// Sleep in short slices so a stop request is honoured within ~25 ms rather
+/// than after a full idle/reconnect interval.
+fn pause(stopping: &impl Fn() -> bool, ms: u64) {
+    let mut left = ms;
+    while left > 0 && !stopping() {
+        let step = left.min(25);
+        thread::sleep(Duration::from_millis(step));
+        left -= step;
+    }
+}
+
 pub(crate) fn collect_connection_history(state: &AppState, stopping: impl Fn() -> bool) {
     while !stopping() {
         if state.is_core_transitioning() {
-            thread::sleep(Duration::from_millis(IDLE_MS));
+            pause(&stopping, IDLE_MS);
             continue;
         }
 
@@ -94,7 +105,7 @@ pub(crate) fn collect_connection_history(state: &AppState, stopping: impl Fn() -
             if let Some(metrics) = state.try_xray_metrics_clone() {
                 poll_xray_metrics(state, &metrics, &stopping);
             } else {
-                thread::sleep(Duration::from_millis(IDLE_MS));
+                pause(&stopping, IDLE_MS);
             }
             continue;
         };
@@ -103,7 +114,7 @@ pub(crate) fn collect_connection_history(state: &AppState, stopping: impl Fn() -
         // ClashApi handle behind — retrying WS against its corpse spams
         // connection-refused logs forever. Park until it is (re)started.
         if !state.is_core_running() {
-            thread::sleep(Duration::from_millis(IDLE_MS));
+            pause(&stopping, IDLE_MS);
             continue;
         }
 
@@ -149,7 +160,7 @@ pub(crate) fn collect_connection_history(state: &AppState, stopping: impl Fn() -
                     }
                     thread::sleep(Duration::from_millis(FALLBACK_HTTP_MS));
                 }
-                thread::sleep(Duration::from_millis(RECONNECT_MS));
+                pause(&stopping, RECONNECT_MS);
             }
         }
     }
@@ -207,7 +218,7 @@ fn stream_ws_snapshots(
         .unwrap_or("127.0.0.1:19090");
 
     let stream = TcpStream::connect(host_port).map_err(|e| format!("tcp {host_port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let _ = stream.set_nodelay(true);
 
     let (mut socket, _resp) =

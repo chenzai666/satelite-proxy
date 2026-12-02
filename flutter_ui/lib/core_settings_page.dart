@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import '_settings_page_support.dart';
 import 'backend.dart' show CoreDownloadProgress, displayWindowsPath, responseObject;
 
-const kPreviewAppVersion = '0.3.3';
+const kPreviewAppVersion = '0.3.4';
 const kPreviewReleasesUrl = 'https://github.com/chenzai666/satelite-proxy/releases';
 
 class CoreSettingsPage extends StatefulWidget {

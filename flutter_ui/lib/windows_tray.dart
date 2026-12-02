@@ -116,7 +116,6 @@ final class WindowsTray with WindowListener, TrayListener {
   Future<void> _setWindowVisible(bool visible) {
     _windowChange = _windowChange.then((_) async {
       if (_disposed) return;
-      if (!visible) _onVisibility(false);
       try {
         if (visible) {
           if (await windowManager.isMinimized()) {
@@ -126,10 +125,12 @@ final class WindowsTray with WindowListener, TrayListener {
           _onVisibility(true);
           await windowManager.focus();
         } else {
+          // Hide before rebuilding the UI so the window disappears without a
+          // dropped frame; the visibility callback then pauses animations.
           await windowManager.hide();
+          _onVisibility(false);
         }
       } on Exception {
-        if (!visible) _onVisibility(true);
         _notice(visible ? '无法恢复预览窗口，请重试。' : '无法隐藏预览窗口，请重试。');
       }
     });
@@ -310,6 +311,13 @@ final class WindowsTray with WindowListener, TrayListener {
     if (_disposed || _exitRequested) return;
     _exitRequested = true;
     try {
+      // Hide first so quitting feels instant; proxy/core cleanup finishes in
+      // the background and the window reappears only if cleanup fails.
+      try {
+        await windowManager.hide();
+      } on Exception {
+        // Cleanup still proceeds with a visible window.
+      }
       if (await _prepareExit()) await windowManager.destroy();
     } on Exception {
       await _setWindowVisible(true);
