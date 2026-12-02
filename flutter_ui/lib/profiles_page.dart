@@ -893,13 +893,15 @@ class _ProfileCard extends StatelessWidget {
                       constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                       padding: EdgeInsets.zero,
                     ),
-                  PopupMenuButton<String>(
-                    tooltip: context.tr('更多操作', 'More actions'),
-                    icon: const Icon(Icons.more_vert_rounded, size: 17),
-                    iconSize: 17,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                    onSelected: (action) {
+                  SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: PopupMenuButton<String>(
+                      tooltip: context.tr('更多操作', 'More actions'),
+                      icon: const Icon(Icons.more_vert_rounded, size: 17),
+                      iconSize: 17,
+                      padding: EdgeInsets.zero,
+                      onSelected: (action) {
                       switch (action) {
                         case 'select':
                           onSelect?.call();
@@ -917,52 +919,53 @@ class _ProfileCard extends StatelessWidget {
                           onRemove?.call();
                       }
                     },
-                    itemBuilder: (context) => [
-                      PopupMenuItem(
-                        value: 'select',
-                        enabled: onSelect != null && canSwitch,
-                        child: Text(profile.active && canDeselect
-                            ? context.tr('停用', 'Disable')
-                            : context.tr('选用', 'Use')),
-                      ),
-                      if (profile.source == 'url')
+                      itemBuilder: (context) => [
                         PopupMenuItem(
-                          value: 'refresh',
-                          enabled: onRefresh != null,
-                          child: Text(context.tr('刷新订阅', 'Refresh')),
+                          value: 'select',
+                          enabled: onSelect != null && canSwitch,
+                          child: Text(profile.active && canDeselect
+                              ? context.tr('停用', 'Disable')
+                              : context.tr('选用', 'Use')),
                         ),
-                      if (profile.source != 'node') ...[
+                        if (profile.source == 'url')
+                          PopupMenuItem(
+                            value: 'refresh',
+                            enabled: onRefresh != null,
+                            child: Text(context.tr('刷新订阅', 'Refresh')),
+                          ),
+                        if (profile.source != 'node') ...[
+                          PopupMenuItem(
+                            value: 'edit',
+                            enabled: onEdit != null,
+                            child: Text(context.tr('编辑', 'Edit')),
+                          ),
+                          PopupMenuItem(
+                            value: 'support',
+                            enabled: onCoreSupport != null,
+                            child: Text(context.tr('兼容报告', 'Compatibility')),
+                          ),
+                          PopupMenuItem(
+                            value: 'raw',
+                            enabled: onRaw != null,
+                            child: Text(context.tr('原始配置', 'Raw config')),
+                          ),
+                        ],
                         PopupMenuItem(
-                          value: 'edit',
-                          enabled: onEdit != null,
-                          child: Text(context.tr('编辑', 'Edit')),
+                          value: 'details',
+                          enabled: onDetails != null,
+                          child: Text(context.tr('详情', 'Details')),
                         ),
+                        const PopupMenuDivider(),
                         PopupMenuItem(
-                          value: 'support',
-                          enabled: onCoreSupport != null,
-                          child: Text(context.tr('兼容报告', 'Compatibility')),
-                        ),
-                        PopupMenuItem(
-                          value: 'raw',
-                          enabled: onRaw != null,
-                          child: Text(context.tr('原始配置', 'Raw config')),
+                          value: 'remove',
+                          enabled: onRemove != null,
+                          child: Text(
+                            context.tr('删除', 'Delete'),
+                            style: TextStyle(color: colors.error),
+                          ),
                         ),
                       ],
-                      PopupMenuItem(
-                        value: 'details',
-                        enabled: onDetails != null,
-                        child: Text(context.tr('详情', 'Details')),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: 'remove',
-                        enabled: onRemove != null,
-                        child: Text(
-                          context.tr('删除', 'Delete'),
-                          style: TextStyle(color: colors.error),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
               ),
