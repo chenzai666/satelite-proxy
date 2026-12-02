@@ -15,6 +15,7 @@ CRCCheck force
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
 InstallDir "$LOCALAPPDATA\Satelite Flutter Preview"
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 VIProductVersion "${PRODUCT_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey /LANG=2052 "CompanyName" "Satelite"
@@ -26,7 +27,11 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "Satelite"
 !define MUI_ICON "${PRODUCT_ICON}"
 !define MUI_UNICON "${PRODUCT_ICON}"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\satelite_flutter.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "立即启动 ${PRODUCT_NAME}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -165,6 +170,16 @@ Function .onInit
   StrCmp $RegisteredRoot $INSTDIR init_done
   Call UnsafePath
 init_done:
+FunctionEnd
+
+Function DirectoryLeave
+  StrCmp $RegisteredRoot "" dir_ok
+  StrCmp $RegisteredRoot $INSTDIR dir_ok
+  IfSilent +2
+    MessageBox MB_OK|MB_ICONINFORMATION "当前版本已安装在：$\r$\n$RegisteredRoot$\r$\n$\r$\n升级安装将继续使用原目录；如需更换安装位置，请先在系统设置中卸载旧版（卸载会保留 preview-data 用户数据）。"
+  StrCpy $INSTDIR $RegisteredRoot
+  Abort
+dir_ok:
 FunctionEnd
 
 Function un.onInit

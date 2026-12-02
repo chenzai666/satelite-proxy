@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory)][string]$WorkDir)
 
 . "$PSScriptRoot/Common.ps1"
@@ -317,6 +317,14 @@ try {
     $report.checks.per_user_registration = $true
     Assert-StartMenuShortcut
     $report.checks.start_menu_shortcut = $true
+
+    # Re-running the installer silently without /D= must remember the existing
+    # custom InstallLocation via InstallDirRegKey instead of resetting to C:\Users\...
+    $upgradeCode = Invoke-SmokeExecutable $setup "/S"
+    if ($upgradeCode -ne 0) { throw "无 /D 参数的就地升级失败：$upgradeCode" }
+    Assert-InstalledPayload $report.payload_files
+    Assert-Registration
+    Assert-StartMenuShortcut
 
     $uninstallCopy = Join-Path $scratch 'Smoke-Uninstall.exe'
     Copy-Item -LiteralPath $uninstaller -Destination $uninstallCopy
