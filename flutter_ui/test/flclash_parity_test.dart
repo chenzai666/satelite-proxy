@@ -379,7 +379,7 @@ void main() {
       focus.dispose();
     });
 
-    final editorCalls = <Object?>[];
+    final editorCalls = <(NodeEditorMethod, Map<String, Object?>)>[];
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: NodesPage(
@@ -423,6 +423,8 @@ void main() {
 
     await tester.tap(find.text('编辑节点'));
     await tester.pumpAndSettle();
-    expect(editorCalls, [(NodeEditorMethod.load, <String, Object?>{'id': 'n2'})]);
+    expect(editorCalls.length, 1);
+    expect(editorCalls.single.$1, NodeEditorMethod.load);
+    expect(editorCalls.single.$2, {'id': 'n2'});
   });
 }
