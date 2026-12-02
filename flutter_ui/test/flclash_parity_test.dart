@@ -413,7 +413,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('选用此节点'), findsOneWidget);
     expect(find.text('编辑节点'), findsOneWidget);
-    expect(find.text('复制分享链接'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(PopupMenuItem<String>),
+        matching: find.text('复制分享链接'),
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('编辑节点'));
     await tester.pumpAndSettle();
