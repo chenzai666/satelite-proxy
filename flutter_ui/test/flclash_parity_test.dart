@@ -423,6 +423,6 @@ void main() {
 
     await tester.tap(find.text('编辑节点'));
     await tester.pumpAndSettle();
-    expect(editorCalls, [(NodeEditorMethod.load, {'id': 'n2'})]);
+    expect(editorCalls, [(NodeEditorMethod.load, <String, Object?>{'id': 'n2'})]);
   });
 }
