@@ -321,6 +321,16 @@ fn serve_requests(
         crate::rule_apply::request_preview_restart(state, runtime.handle(), apply_status, paths);
     };
     let rebuild = || rebuild_rules(Vec::new());
+    let progress_output = Arc::clone(&output);
+    let emit_core_progress: crate::flutter_core_settings::CoreProgressEmitter =
+        Arc::new(move |progress| {
+            if let Ok(data) = serde_json::to_value(progress) {
+                let _ = write_reply(
+                    &progress_output,
+                    json!({"event": "core_download_progress", "data": data}),
+                );
+            }
+        });
     let mut line = Vec::new();
     while read_request_line(&mut input, &mut line)? {
         let parsed = serde_json::from_slice(&line);
@@ -355,7 +365,16 @@ fn serve_requests(
             &request.params,
             &rebuild_rules,
         )
-        .unwrap_or_else(|| handle_request(state, runtime, apply_status, &rebuild, &request));
+        .unwrap_or_else(|| {
+            handle_request(
+                state,
+                runtime,
+                apply_status,
+                &rebuild,
+                &emit_core_progress,
+                &request,
+            )
+        });
         let shutdown = request.method == "shutdown" && result.is_ok();
         let response = match result {
             Ok(result) => json!({"id": request.id, "result": result}),
@@ -492,6 +511,7 @@ fn handle_request(
     runtime: &tokio::runtime::Runtime,
     apply_status: &Mutex<Option<&'static str>>,
     rebuild: crate::commands::RequestRebuild<'_>,
+    core_progress: &crate::flutter_core_settings::CoreProgressEmitter,
     request: &Request,
 ) -> Result<Value, String> {
     let node_id = || {
@@ -588,7 +608,14 @@ fn handle_request(
                 || method.starts_with("hosts_")
                 || method.starts_with("core_") =>
         {
-            crate::flutter_core_settings::dispatch(state, runtime, method, &request.params, rebuild)
+            crate::flutter_core_settings::dispatch(
+                state,
+                runtime,
+                method,
+                &request.params,
+                rebuild,
+                Arc::clone(core_progress),
+            )
         }
         "favorite_node" => {
             let id = node_id()?;
@@ -1044,5 +1071,36 @@ mod tests {
         let oversized = vec![b'a'; MAX_REQUEST_BYTES + 1];
         assert!(read_request_line(&mut oversized.as_slice(), &mut line).is_err());
         assert!(line.len() <= MAX_REQUEST_BYTES);
+    }
+
+    #[test]
+    fn core_download_progress_event_frame_has_no_id_and_preserves_fields() {
+        let mut buffer = Vec::new();
+        {
+            let output = Mutex::new(&mut buffer);
+            let progress = crate::core::CoreDownloadProgress {
+                kind: "singbox".into(),
+                stage: "downloading",
+                downloaded: 12_582_912,
+                total: Some(30_000_000),
+                percent: Some(42),
+                via_proxy: true,
+            };
+            let data = serde_json::to_value(progress).unwrap();
+            write_reply(
+                &output,
+                json!({"event": "core_download_progress", "data": data}),
+            )
+            .unwrap();
+        }
+        let frame: Value = serde_json::from_slice(&buffer).unwrap();
+        assert!(frame.get("id").is_none());
+        assert_eq!(frame["event"], "core_download_progress");
+        assert_eq!(frame["data"]["kind"], "singbox");
+        assert_eq!(frame["data"]["stage"], "downloading");
+        assert_eq!(frame["data"]["downloaded"], 12_582_912);
+        assert_eq!(frame["data"]["total"], 30_000_000);
+        assert_eq!(frame["data"]["percent"], 42);
+        assert_eq!(frame["data"]["via_proxy"], true);
     }
 }

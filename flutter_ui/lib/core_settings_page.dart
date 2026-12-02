@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:io' show Platform, Process;
+import 'dart:ui' show FontFeature;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '_settings_page_support.dart';
-import 'backend.dart' show displayWindowsPath, responseObject;
+import 'backend.dart' show CoreDownloadProgress, displayWindowsPath, responseObject;
+
+const kPreviewAppVersion = '0.3.3';
+const kPreviewReleasesUrl = 'https://github.com/chenzai666/satelite-proxy/releases';
 
 class CoreSettingsPage extends StatefulWidget {
   const CoreSettingsPage({
@@ -16,6 +22,8 @@ class CoreSettingsPage extends StatefulWidget {
     this.multiCore = false,
     this.sidecarRunning = false,
     this.configApplyStatus,
+    this.downloadProgress,
+    this.onOpenReleaseUrl,
   });
 
   final SettingsRequest request;
@@ -25,6 +33,8 @@ class CoreSettingsPage extends StatefulWidget {
   final bool multiCore;
   final bool sidecarRunning;
   final String? configApplyStatus;
+  final ValueListenable<CoreDownloadProgress?>? downloadProgress;
+  final Future<void> Function(String url)? onOpenReleaseUrl;
 
   @override
   State<CoreSettingsPage> createState() => _CoreSettingsPageState();
@@ -67,9 +77,13 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
     'sudoku': ['mihomo'],
     'unknown': ['mihomo'],
   };
+  static final _releaseUrlPattern = RegExp(
+    r'^https://github\.com/chenzai666/satelite-proxy/releases(?:/tag/[A-Za-z0-9._-]+)?$',
+  );
+
   final _cores = <String, Map<String, Object?>>{};
   final _updates = <String, Map<String, Object?>>{};
-  final _geodata = <String, Map<String, Object?>>{};
+  Map<String, Object?>? _appUpdate;
   Map<String, Object?>? _actionSettings;
   String? _message;
 
@@ -111,7 +125,62 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
         if (row['version'] != _cores[kind]?['version']) _updates.remove(kind);
         _cores[kind] = row;
       }
+      if (data['app_update_cache'] case final Map<String, Object?> cached) {
+        final latest = cached['latest_version'] as String?;
+        if (latest != null && latest.isNotEmpty) {
+          _appUpdate ??= {
+            'current_version': kPreviewAppVersion,
+            'latest_version': latest,
+            'update_available': _isNewerVersion(latest, kPreviewAppVersion),
+            'cached': true,
+            'checked_at': cached['checked_at'],
+            'release_url': cached['release_url'] ?? kPreviewReleasesUrl,
+          };
+        }
+      }
     });
+  }
+
+  static List<int> _versionParts(String raw) => raw
+      .trim()
+      .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
+      .split(RegExp(r'[.+\-]'))
+      .map((part) => int.tryParse(part) ?? 0)
+      .toList();
+
+  static bool _isNewerVersion(String latest, String current) {
+    final a = _versionParts(latest);
+    final b = _versionParts(current);
+    final len = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < len; i++) {
+      final left = i < a.length ? a[i] : 0;
+      final right = i < b.length ? b[i] : 0;
+      if (left != right) return left > right;
+    }
+    return false;
+  }
+
+  Future<void> _checkAppUpdate() async {
+    await _coreAction('检查软件更新', () async {
+      final result = responseObject(await widget.request('core_app_update', {
+        'current_version': kPreviewAppVersion,
+        'force': true,
+      }));
+      if (mounted) setState(() => _appUpdate = result);
+    });
+  }
+
+  Future<void> _openReleaseUrl(String url) async {
+    if (!_releaseUrlPattern.hasMatch(url)) {
+      throw StateError('不支持的发布页面地址');
+    }
+    if (widget.onOpenReleaseUrl case final handler?) {
+      await handler(url);
+      return;
+    }
+    if (Platform.isWindows) {
+      await Process.start('explorer.exe', [url]);
+    }
   }
 
   Future<bool> _load() => runAction('读取内核信息', _readCores);
@@ -148,7 +217,6 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
       if (!mounted) return;
       setState(() {
         _updates.remove(kind);
-        _geodata.remove(kind);
         _message = '${_coreNames[kind]} ${result['version']} 已安装。';
       });
       await _readCores();
@@ -173,7 +241,6 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
       if (!mounted) return;
       setState(() {
         _updates.remove(kind);
-        _geodata.remove(kind);
         _cores[kind] = result;
         _message = '${_coreNames[kind]} 已恢复出厂版本。';
       });
@@ -185,17 +252,6 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
     await _coreAction('切换到 ${_coreNames[kind]}', () async {
       final settings = responseObject(await widget.request('core_switch', {'kind': kind}));
       if (mounted) setState(() => _actionSettings = settings);
-    });
-  }
-
-  Future<void> _fetchGeodata(String kind, {required bool force}) async {
-    if (force && !_canWrite) return;
-    await _coreAction(force ? '更新 GeoData' : '读取 GeoData', () async {
-      final result = responseObject(await widget.request('core_geodata', {
-        'kind': kind,
-        'force': force,
-      }));
-      if (mounted) setState(() => _geodata[kind] = result);
     });
   }
 
@@ -267,17 +323,218 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
       ? DateTime.fromMillisecondsSinceEpoch(value * 1000).toLocal().toString().split('.').first
       : '未知';
 
-  String _geodataDetails(String name, Object? raw) {
-    final data = responseObject(raw);
-    return data['present'] == true
-        ? '$name · ${data['bytes']} 字节 · ${_date(data['modified_at'])}'
-        : '$name · 缺失';
+  static String _stageLabel(String stage) => switch (stage) {
+    'preparing' => '正在准备下载…',
+    'downloading' => '正在下载…',
+    'installing' => '正在安装内核…',
+    'assets' => '正在获取运行时资源…',
+    'done' => '安装完成',
+    _ => '正在下载…',
+  };
+
+  static String _formatCoreBytes(int bytes) => bytes < 1024 * 1024
+      ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+      : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+  Widget _downloadProgressBanner(CoreDownloadProgress progress) {
+    final scheme = Theme.of(context).colorScheme;
+    final coreName = _coreNames[progress.kind] ?? progress.kind;
+    final title = '$coreName · ${_stageLabel(progress.stage)}';
+    final value = progress.percent == null
+        ? null
+        : progress.percent!.clamp(0, 100) / 100.0;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      title,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (progress.viaProxy)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '经代理',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Text(
+                progress.percent != null ? '${progress.percent}%' : '…',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(value: value, minHeight: 6),
+          ),
+          if (progress.downloaded > 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              progress.total != null
+                  ? '${_formatCoreBytes(progress.downloaded)} / ${_formatCoreBytes(progress.total!)}'
+                  : _formatCoreBytes(progress.downloaded),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
-  Widget _coreCard(String kind, String name) {
+  Widget _appVersionCard() {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final update = _appUpdate;
+    final latestRaw = update?['latest_version'] as String?;
+    final hasNew = update?['update_available'] == true;
+    final checkedAt = update?['checked_at'];
+    final releaseUrl = (update?['release_url'] as String?) ?? kPreviewReleasesUrl;
+    final platform = (update?['platform'] as String?) ??
+        (_cores['singbox']?['platform'] as String?) ??
+        (_cores['xray']?['platform'] as String?) ??
+        (_cores['mihomo']?['platform'] as String?) ??
+        'windows-amd64';
+    final monitored = available && !busy;
+
+    return SettingsSection('软件版本', [
+      Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Satelite Flutter',
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Flutter · Rust 原生桌面预览',
+                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                '当前版本',
+                style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              Text(
+                'v$kPreviewAppVersion',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '最新版本 ${latestRaw != null && latestRaw.isNotEmpty ? 'v$latestRaw' : '—'}',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (update != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+              decoration: BoxDecoration(
+                color: hasNew
+                    ? (dark ? const Color(0xFF5A3E0A) : const Color(0xFFFEF3C7))
+                    : (dark ? const Color(0xFF0A5420) : const Color(0xFFDCFCE7)),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                hasNew ? '发现新版本' : '已是最新',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: hasNew
+                      ? (dark ? const Color(0xFFFCD34D) : const Color(0xFFB45309))
+                      : (dark ? const Color(0xFF78F096) : const Color(0xFF15803D)),
+                ),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '上次检查 ${checkedAt != null ? _date(checkedAt) : '尚未检查'} · 平台 $platform',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: scheme.onSurfaceVariant,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          OutlinedButton(
+            onPressed: monitored ? _checkAppUpdate : null,
+            child: const Text('检查更新'),
+          ),
+          FilledButton.tonal(
+            onPressed: !busy
+                ? () => _coreAction('打开发布页', () => _openReleaseUrl(releaseUrl))
+                : null,
+            child: Text(hasNew ? '下载新版本' : '前往发布页'),
+          ),
+        ],
+      ),
+    ]);
+  }
+
+  Widget _coreCard(String kind, String name, CoreDownloadProgress? progress) {
     final core = _cores[kind];
     final check = _updates[kind];
-    final geodata = _geodata[kind];
     final preview = check?['latest_prerelease_version'] as String?;
     final installed = core?['installed'] == true;
     final version = core?['version'] ?? (installed ? '版本未知' : '未安装');
@@ -289,6 +546,18 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
       'downloaded' => '已下载',
       _ => null,
     };
+    final downloadingThis = progress?.kind == kind;
+    final downloadLabel = downloadingThis
+        ? switch (progress!.stage) {
+            'preparing' => '准备中…',
+            'installing' => '安装中…',
+            'assets' => '获取资源…',
+            'done' => '已完成',
+            _ => progress.percent != null ? '下载中 ${progress.percent}%' : '下载中…',
+          }
+        : (!installed
+            ? '下载稳定版'
+            : (check?['update_available'] == true ? '更新稳定版' : '重新下载稳定版'));
     return SettingsSection(name, [
       Text([
         if (_active == kind) '当前主内核',
@@ -331,8 +600,7 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
           ),
           FilledButton(
             onPressed: _canWrite ? () => _download(kind) : null,
-            child: Text(!installed ? '下载稳定版' :
-                (check?['update_available'] == true ? '更新稳定版' : '重新下载稳定版')),
+            child: Text(downloadLabel),
           ),
           if (kind == 'xray' && preview != null)
             OutlinedButton(
@@ -346,26 +614,6 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
             ),
         ],
       ),
-      if (kind != 'singbox') ...[
-        const Divider(),
-        if (geodata != null) ...[
-          Text(_geodataDetails(kind == 'xray' ? 'geosite.dat' : 'GeoSite.dat', geodata['geosite'])),
-          Text(_geodataDetails(kind == 'xray' ? 'geoip.dat' : 'Country.mmdb', geodata['geoip'])),
-        ],
-        Wrap(
-          spacing: 8,
-          children: [
-            TextButton(
-              onPressed: monitored ? () => _fetchGeodata(kind, force: false) : null,
-              child: const Text('查看 GeoData'),
-            ),
-            TextButton(
-              onPressed: _canWrite ? () => _fetchGeodata(kind, force: true) : null,
-              child: const Text('更新 GeoData'),
-            ),
-          ],
-        ),
-      ],
     ]);
   }
 
@@ -427,11 +675,26 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
 
   @override
   Widget build(BuildContext context) {
+    final listenable = widget.downloadProgress;
+    if (listenable == null) return _buildList(context, null);
+    return ValueListenableBuilder<CoreDownloadProgress?>(
+      valueListenable: listenable,
+      builder: (context, progress, _) => _buildList(context, progress),
+    );
+  }
+
+  Widget _buildList(BuildContext context, CoreDownloadProgress? progress) {
     final settings = _settings;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        ...actionFeedback,
+        if (progress != null) ...[
+          _downloadProgressBanner(progress),
+          const SizedBox(height: 10),
+          if (actionError case final message?)
+            Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ] else
+          ...actionFeedback,
         configApplyFeedback(widget.configApplyStatus),
         if (_message case final message?) Text(message),
         if (!available) const Text('等待预览后端连接。'),
@@ -446,8 +709,9 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
               label: const Text('刷新内核信息'),
             ),
           ),
+          _appVersionCard(),
           for (final entry in _coreNames.entries)
-            if (_cores.containsKey(entry.key)) _coreCard(entry.key, entry.value),
+            if (_cores.containsKey(entry.key)) _coreCard(entry.key, entry.value, progress),
         ],
       ],
     );

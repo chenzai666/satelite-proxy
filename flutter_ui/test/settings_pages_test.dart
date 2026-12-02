@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:satelite_flutter/app_settings_page.dart';
+import 'package:satelite_flutter/backend.dart' show CoreDownloadProgress;
+import 'package:satelite_flutter/core_settings_page.dart';
 import 'package:satelite_flutter/dashboard_appearance.dart';
+import 'package:satelite_flutter/dns_settings_page.dart';
 import 'package:satelite_flutter/network_settings_page.dart';
 
 const _settings = <String, Object?>{
@@ -145,5 +148,217 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved, [{'locale': 'en'}]);
     expect(visual, [{'theme': 'aerospace'}]);
+  });
+
+  testWidgets('core settings hides GeoData actions, supports app update check, and shows determinate download progress', (tester) async {
+    _desktop(tester);
+    final progress = ValueNotifier<CoreDownloadProgress?>(null);
+    addTearDown(progress.dispose);
+    String? openedUrl;
+    await tester.pumpWidget(_host(CoreSettingsPage(
+      settings: const {'core_type': 'singbox'},
+      downloadProgress: progress,
+      onOpenReleaseUrl: (url) async => openedUrl = url,
+      request: (method, params) async {
+        if (method == 'core_app_update') {
+          expect(params['current_version'], kPreviewAppVersion);
+          expect(params['force'], isTrue);
+          return {
+            'current_version': kPreviewAppVersion,
+            'latest_version': '0.3.4',
+            'update_available': true,
+            'cached': false,
+            'checked_at': 1796180000,
+            'release_url': 'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.4',
+            'platform': 'windows-amd64',
+          };
+        }
+        expect(method, 'core_list');
+        return {
+          'cores': [
+            {
+              'kind': 'singbox',
+              'installed': true,
+              'version': 'v1.13.15',
+              'source': 'bundled',
+              'bundled_version': 'v1.13.15',
+              'factory_version': 'v1.13.15',
+              'platform': 'windows-amd64',
+            },
+            {
+              'kind': 'xray',
+              'installed': true,
+              'version': 'v26.1.0',
+              'source': 'downloaded',
+              'factory_version': 'v26.1.0',
+            },
+            {
+              'kind': 'mihomo',
+              'installed': true,
+              'version': 'v1.19.34',
+              'source': 'downloaded',
+              'factory_version': 'v1.19.30',
+            },
+          ],
+        };
+      },
+    )));
+    await tester.pumpAndSettle();
+
+    expect(find.text('软件版本'), findsOneWidget);
+    expect(find.text('v$kPreviewAppVersion'), findsOneWidget);
+    expect(find.text('sing-box'), findsOneWidget);
+    expect(find.text('Xray'), findsOneWidget);
+    expect(find.text('mihomo'), findsOneWidget);
+    expect(find.text('查看 GeoData'), findsNothing);
+    expect(find.text('更新 GeoData'), findsNothing);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '检查更新').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('发现新版本'), findsOneWidget);
+    expect(find.text('最新版本 v0.3.4'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '下载新版本'));
+    await tester.pumpAndSettle();
+    expect(
+      openedUrl,
+      'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.4',
+    );
+
+    progress.value = const CoreDownloadProgress(
+      kind: 'singbox',
+      stage: 'downloading',
+      downloaded: 12582912,
+      total: 30000000,
+      percent: 42,
+      viaProxy: true,
+    );
+    await tester.pump();
+
+    expect(find.text('sing-box · 正在下载…'), findsOneWidget);
+    expect(find.text('42%'), findsOneWidget);
+    expect(find.text('12.0 MB / 28.6 MB'), findsOneWidget);
+    expect(find.text('经代理'), findsOneWidget);
+    expect(find.text('下载中 42%'), findsOneWidget);
+    expect(
+      tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value,
+      closeTo(0.42, 0.001),
+    );
+
+    progress.value = const CoreDownloadProgress(
+      kind: 'singbox',
+      stage: 'assets',
+      downloaded: 0,
+      viaProxy: false,
+    );
+    await tester.pump();
+
+    expect(find.text('sing-box · 正在获取运行时资源…'), findsOneWidget);
+    expect(find.text('获取资源…'), findsOneWidget);
+    expect(
+      tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value,
+      isNull,
+    );
+  });
+
+  testWidgets('dns diagnostic renders high-contrast status card and filters EDNS pseudo-records', (tester) async {
+    _desktop(tester);
+    var failLookup = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData.dark(),
+      home: Scaffold(
+        body: DnsSettingsPage(
+          request: (method, params) async {
+            if (method == 'dns_get') {
+              return {
+                'hijack': true,
+                'dns_final': 'remote',
+                'remote_dns': <String>[],
+                'cache': true,
+                'fake_ip': {
+                  'enabled': true,
+                  'inet4_range': '198.18.0.0/15',
+                  'inet6_enabled': false,
+                  'inet6_range': 'fc00::/18',
+                  'bypass': <String>[],
+                },
+              };
+            }
+            if (method == 'dns_test_lookup') {
+              return failLookup
+                  ? {
+                      'domain': 'bad.invalid',
+                      'ok': false,
+                      'elapsed_ms': 12,
+                      'addrs': <String>[],
+                      'error': 'NXDOMAIN',
+                    }
+                  : {
+                      'domain': 'www.baidu.com',
+                      'ok': true,
+                      'elapsed_ms': 7,
+                      'addrs': <String>['39.156.70.239'],
+                      'note': '系统解析结果（非 sing-box 查询路径）',
+                    };
+            }
+            if (method == 'dns_diagnose') {
+              return {
+                'core_type': 'singbox',
+                'results': [
+                  {
+                    'path': {
+                      'matched_by': '规则集「CN 大陆域名及 IP · China」（后缀 baidu.com）',
+                      'approx': false,
+                      'servers': ['系统解析 (dns-local)'],
+                      'via_proxy': false,
+                    },
+                    'query': {
+                      'status_text': 'NOERROR',
+                      'elapsed_ms': 7,
+                      'answers': [
+                        {'name': '.', 'data': '; EDNS: version 0; flags:; udp: 16384'},
+                        {'name': 'www.baidu.com.', 'data': '39.156.70.239'},
+                      ],
+                    },
+                  },
+                ],
+                'notes': <String>[],
+              };
+            }
+            throw StateError('Unexpected IPC $method');
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, '测试'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('成功'), findsOneWidget);
+    expect(find.text('7 ms'), findsOneWidget);
+    expect(find.text('39.156.70.239'), findsOneWidget);
+    expect(find.textContaining('内核 DNS 路径：'), findsOneWidget);
+    expect(find.textContaining('; EDNS:'), findsNothing);
+    expect(find.text('www.baidu.com. → 39.156.70.239'), findsOneWidget);
+
+    failLookup = true;
+    await tester.tap(find.widgetWithText(FilledButton, '测试'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('失败'), findsOneWidget);
+    expect(find.text('NXDOMAIN'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, '编辑').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('远程 DNS 服务器'), findsOneWidget);
+    expect(find.text('远程加密 DNS'), findsOneWidget);
+    expect(
+      find.textContaining('https://9.9.9.9/dns-query'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.pumpAndSettle();
   });
 }

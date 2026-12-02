@@ -56,6 +56,7 @@ final class PreviewBackend {
   Future<void> _pipeWrites = Future.value();
   Future<void>? _closing;
   int _nextId = 0;
+  void Function(String event, Object? data)? onEvent;
 
   bool get connected => !_disconnected.isCompleted && _closing == null;
   Future<BackendFailure> get disconnected => _disconnected.future;
@@ -106,6 +107,10 @@ final class PreviewBackend {
     if (line.isEmpty || _disconnected.isCompleted) return;
     try {
       final message = responseObject(jsonDecode(line));
+      if (message['event'] case final String event when !message.containsKey('id')) {
+        onEvent?.call(event, message['data']);
+        return;
+      }
       final id = message['id'];
       if (id is! int) throw BackendFailure.reply;
       final reply = _pending.remove(id);
@@ -304,4 +309,30 @@ final class ExitInfo {
   final String? country;
   final bool direct;
   final int? checkedAt;
+}
+
+final class CoreDownloadProgress {
+  const CoreDownloadProgress({
+    required this.kind,
+    required this.stage,
+    required this.downloaded,
+    this.total,
+    this.percent,
+    this.viaProxy = false,
+  });
+
+  CoreDownloadProgress.fromJson(Map<String, Object?> json)
+    : kind = textField(json['kind']) ?? (throw BackendFailure.reply),
+      stage = textField(json['stage']) ?? 'downloading',
+      downloaded = integerField(json['downloaded']) ?? 0,
+      total = integerField(json['total']),
+      percent = integerField(json['percent']),
+      viaProxy = json['via_proxy'] == true;
+
+  final String kind;
+  final String stage;
+  final int downloaded;
+  final int? total;
+  final int? percent;
+  final bool viaProxy;
 }

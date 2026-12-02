@@ -1,15 +1,19 @@
 use crate::commands::{
-    check_core_update_for_state, checked_core_kind, diagnose_dns_for_state,
+    cached_flutter_preview_update, check_core_update_for_state,
+    check_flutter_preview_update_for_state, checked_core_kind, diagnose_dns_for_state,
     download_core_for_state, get_core_info_for_state, get_dns_settings_for_state,
     read_system_hosts_shared, rebuild_restored_core, refresh_geodata_for_state,
     reset_dns_defaults_for_state, restore_bundled_core, set_core_type_for_state,
     test_dns_lookup_for_state, update_dns_settings_for_state, DnsUpdateScope, RequestRebuild,
 };
-use crate::core::CoreKind;
+use crate::core::{CoreDownloadProgress, CoreKind};
 use crate::domain::DnsSettings;
 use crate::state::AppState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub(crate) type CoreProgressEmitter = Arc<dyn Fn(CoreDownloadProgress) + Send + Sync>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +73,13 @@ struct Geodata {
     force: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppUpdateCheck {
+    current_version: String,
+    force: Option<bool>,
+}
+
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     T::deserialize(value).map_err(|_| "设置请求参数无效".into())
 }
@@ -97,6 +108,7 @@ pub(crate) fn dispatch(
     method: &str,
     params: &Value,
     rebuild: RequestRebuild<'_>,
+    progress: CoreProgressEmitter,
 ) -> Result<Value, String> {
     let resources = state.resource_dir.as_deref();
     match method {
@@ -150,7 +162,23 @@ pub(crate) fn dispatch(
                 .map(|kind| get_core_info_for_state(state, resources, kind))
                 .into_iter()
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(json!({"cores": cores, "proxy_available": state.is_core_running()}))
+            Ok(json!({
+                "cores": cores,
+                "proxy_available": state.is_core_running(),
+                "app_update_cache": cached_flutter_preview_update(state),
+            }))
+        }
+        "core_app_update" => {
+            let args: AppUpdateCheck = decode(params)?;
+            let version = args.current_version.trim();
+            if version.is_empty() || version.len() > 32 || !valid_release_tag(version) {
+                return Err("应用版本号无效".into());
+            }
+            response(runtime.block_on(check_flutter_preview_update_for_state(
+                state,
+                version,
+                args.force.unwrap_or(false),
+            ))?)
         }
         "core_check_update" => {
             let args: CoreCheck = decode(params)?;
@@ -170,12 +198,21 @@ pub(crate) fn dispatch(
             {
                 return Err("内核版本标签无效".into());
             }
+            progress(CoreDownloadProgress {
+                kind: kind.as_str().into(),
+                stage: "preparing",
+                downloaded: 0,
+                total: None,
+                percent: None,
+                via_proxy: state.is_core_running(),
+            });
+            let emit = Arc::clone(&progress);
             response(runtime.block_on(download_core_for_state(
                 state,
                 resources,
                 kind,
                 args.tag,
-                |_| {},
+                move |event| emit(event),
             ))?)
         }
         "core_restore" => {
@@ -185,12 +222,21 @@ pub(crate) fn dispatch(
             if info.bundled_version.is_some() {
                 restore_bundled_core(&state.app_data_dir, resources, kind)?;
             } else {
+                progress(CoreDownloadProgress {
+                    kind: kind.as_str().into(),
+                    stage: "preparing",
+                    downloaded: 0,
+                    total: None,
+                    percent: None,
+                    via_proxy: state.is_core_running(),
+                });
+                let emit = Arc::clone(&progress);
                 runtime.block_on(download_core_for_state(
                     state,
                     resources,
                     kind,
                     Some(kind.fallback_version().to_owned()),
-                    |_| {},
+                    move |event| emit(event),
                 ))?;
             }
             rebuild_restored_core(state, kind, rebuild);

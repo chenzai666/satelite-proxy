@@ -108,6 +108,8 @@ Future<String?> editSettingsText(
   BuildContext context, {
   required String title,
   required String initialValue,
+  String? fieldLabel,
+  String? placeholder,
   String? hint,
   int lines = 1,
   String? Function(String)? validate,
@@ -126,15 +128,36 @@ Future<String?> editSettingsText(
           width: 430,
           child: Form(
             key: form,
-            child: TextFormField(
-              autofocus: true,
-              autocorrect: false,
-              initialValue: initialValue,
-              maxLines: lines,
-              decoration: InputDecoration(helperText: hint, helperMaxLines: 3),
-              onChanged: (value) => draft = value,
-              validator: (value) => validate?.call(value ?? ''),
-              onFieldSubmitted: lines == 1 ? (_) => save() : null,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (fieldLabel != null) ...[
+                  Text(
+                    fieldLabel,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                TextFormField(
+                  autofocus: true,
+                  autocorrect: false,
+                  initialValue: initialValue,
+                  maxLines: lines,
+                  decoration: InputDecoration(
+                    hintText: placeholder,
+                    hintMaxLines: lines,
+                    helperText: hint,
+                    helperMaxLines: 5,
+                  ),
+                  onChanged: (value) => draft = value,
+                  validator: (value) => validate?.call(value ?? ''),
+                  onFieldSubmitted: lines == 1 ? (_) => save() : null,
+                ),
+              ],
             ),
           ),
         ),

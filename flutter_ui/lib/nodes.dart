@@ -216,8 +216,12 @@ class _NodesPageState extends State<NodesPage> {
     final keyboard = HardwareKeyboard.instance;
     if (_batchMode || keyboard.isControlPressed || keyboard.isMetaPressed) {
       _toggleSelection(node.id);
-    } else if (_canBatch) {
-      unawaited(controller.selectNode(node.id));
+    } else {
+      setState(() {
+        _selected
+          ..clear()
+          ..add(node.id);
+      });
     }
   }
 
@@ -1183,6 +1187,95 @@ class _FlNodeCard extends StatelessWidget {
   final Widget? dragHandle;
   final PreviewController controller;
 
+  void _handleMenuAction(String action) {
+    switch (action) {
+      case 'select':
+        if (canAct) unawaited(controller.selectNode(node.id));
+      case 'test':
+        onTest?.call();
+      case 'ping':
+        onPing?.call();
+      case 'favorite':
+        unawaited(controller.toggleFavorite(node.id));
+      case 'share':
+        unawaited(controller.copyNodeLink(node.id));
+      case 'qr':
+        onShareQr?.call();
+      case 'edit':
+        onEdit?.call();
+      case 'delete':
+        onDelete?.call();
+    }
+  }
+
+  List<PopupMenuEntry<String>> _menuItems(BuildContext context) {
+    final colors = context.colors;
+    return [
+      if (!active)
+        PopupMenuItem(
+          value: 'select',
+          enabled: canAct,
+          child: Text(context.tr('选用此节点', 'Select node')),
+        ),
+      PopupMenuItem(
+        value: 'test',
+        enabled: onTest != null,
+        child: Text(context.tr('延迟测速', 'Latency test')),
+      ),
+      if (onPing != null)
+        PopupMenuItem(
+          value: 'ping',
+          enabled: onPing != null,
+          child: const Text('TCP Ping'),
+        ),
+      if (showEdit)
+        PopupMenuItem(
+          value: 'edit',
+          enabled: onEdit != null,
+          child: Text(context.tr('编辑节点', 'Edit node')),
+        ),
+      PopupMenuItem(
+        value: 'favorite',
+        child: Text(node.favorite
+            ? context.tr('取消收藏', 'Unfavorite')
+            : context.tr('收藏节点', 'Favorite')),
+      ),
+      PopupMenuItem(
+        value: 'qr',
+        enabled: onShareQr != null,
+        child: Text(context.tr('分享二维码', 'Share QR code')),
+      ),
+      PopupMenuItem(
+        value: 'share',
+        child: Text(context.tr('复制分享链接', 'Copy share link')),
+      ),
+      if (onDelete != null)
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            context.tr('删除节点', 'Delete node'),
+            style: TextStyle(color: colors.error),
+          ),
+        ),
+    ];
+  }
+
+  Future<void> _showContextMenu(BuildContext context, Offset globalPosition) async {
+    final overlayBox = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlayBox == null || !overlayBox.hasSize) return;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        globalPosition & Size.zero,
+        Offset.zero & overlayBox.size,
+      ),
+      items: _menuItems(context),
+    );
+    if (action != null && context.mounted) {
+      _handleMenuAction(action);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -1210,74 +1303,25 @@ class _FlNodeCard extends StatelessWidget {
       padding: EdgeInsets.zero,
       iconSize: 18,
       icon: Icon(Icons.more_vert_rounded, size: 17, color: colors.onSurfaceVariant),
-      onSelected: (action) {
-        switch (action) {
-          case 'select':
-            if (canAct) unawaited(controller.selectNode(node.id));
-          case 'test':
-            onTest?.call();
-          case 'ping':
-            onPing?.call();
-          case 'favorite':
-            unawaited(controller.toggleFavorite(node.id));
-          case 'share':
-            unawaited(controller.copyNodeLink(node.id));
-          case 'qr':
-            onShareQr?.call();
-          case 'edit':
-            onEdit?.call();
-          case 'delete':
-            onDelete?.call();
-        }
-      },
-      itemBuilder: (_) => [
-        if (!active)
-          PopupMenuItem(
-            value: 'select',
-            enabled: canAct,
-            child: Text(context.tr('选用此节点', 'Select node')),
-          ),
-        PopupMenuItem(
-          value: 'test',
-          enabled: onTest != null,
-          child: Text(context.tr('延迟测速', 'Latency test')),
-        ),
-        if (onPing != null)
-          PopupMenuItem(
-            value: 'ping',
-            enabled: onPing != null,
-            child: const Text('TCP Ping'),
-          ),
-        if (showEdit)
-          PopupMenuItem(
-            value: 'edit',
-            enabled: onEdit != null,
-            child: Text(context.tr('编辑节点', 'Edit node')),
-          ),
-        PopupMenuItem(
-          value: 'favorite',
-          child: Text(node.favorite
-              ? context.tr('取消收藏', 'Unfavorite')
-              : context.tr('收藏节点', 'Favorite')),
-        ),
-        PopupMenuItem(
-          value: 'qr',
-          enabled: onShareQr != null,
-          child: Text(context.tr('分享二维码', 'Share QR code')),
-        ),
-        PopupMenuItem(
-          value: 'share',
-          child: Text(context.tr('复制分享链接', 'Copy share link')),
-        ),
-        if (onDelete != null)
-          PopupMenuItem(
-            value: 'delete',
-            child: Text(
-              context.tr('删除节点', 'Delete node'),
-              style: TextStyle(color: colors.error),
-            ),
-          ),
-      ],
+      onSelected: _handleMenuAction,
+      itemBuilder: _menuItems,
+    );
+
+    final selectButton = IconButton(
+      tooltip: active
+          ? context.tr('当前节点：${node.name}', 'Active node: ${node.name}')
+          : context.tr('切换到 ${node.name}', 'Switch to ${node.name}'),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: canAct ? () => unawaited(controller.selectNode(node.id)) : null,
+      icon: Icon(
+        active ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+        size: compact ? 16 : 17,
+        color: active ? colors.primary : colors.onSurfaceVariant,
+      ),
     );
 
     final latency = FlLatencyBadge(
@@ -1302,6 +1346,9 @@ class _FlNodeCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onSecondaryTapDown: canRequest
+              ? (details) => unawaited(_showContextMenu(context, details.globalPosition))
+              : null,
           borderRadius: BorderRadius.circular(14),
           child: Row(
             crossAxisAlignment: compact ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
@@ -1345,6 +1392,10 @@ class _FlNodeCard extends StatelessWidget {
                                       ),
                                     ),
                                   ),
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: SizedBox(width: 22, height: 22, child: selectButton),
+                                ),
                                 Expanded(
                                   child: Text(
                                     node.name,
@@ -1420,32 +1471,24 @@ class _FlNodeCard extends StatelessWidget {
                                 padding: const EdgeInsets.only(right: 6),
                                 child: dragHandle!,
                               ),
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: SizedBox(width: 26, height: 26, child: selectButton),
+                            ),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Row(
-                                    children: [
-                                      if (active)
-                                        Padding(
-                                          padding: const EdgeInsets.only(right: 6),
-                                          child: Icon(Icons.check_circle_rounded,
-                                              size: 15, color: colors.primary),
-                                        ),
-                                      Expanded(
-                                        child: Text(
-                                          node.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                                            color: active ? colors.primary : colors.onSurface,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                                  Text(
+                                    node.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                                      color: active ? colors.primary : colors.onSurface,
+                                    ),
                                   ),
                                   const SizedBox(height: 3),
                                   Row(

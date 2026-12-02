@@ -112,6 +112,7 @@ class _SettingsPageState extends State<SettingsPage> {
           allowChanges: !busy, multiCore: selected == _Section.multiCore,
           sidecarRunning: status?.sidecarRunning ?? false,
           configApplyStatus: controller.configApplyStatus,
+          downloadProgress: controller.coreDownloadProgress,
         ),
       ),
     };

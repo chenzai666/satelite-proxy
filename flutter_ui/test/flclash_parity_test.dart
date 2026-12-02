@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:satelite_flutter/exit_info_panel.dart';
 import 'package:satelite_flutter/exit_lookup.dart';
 import 'package:satelite_flutter/l10n.dart';
 import 'package:satelite_flutter/main.dart' show formatNativeWindowTitle;
+import 'package:satelite_flutter/node_editor_draft.dart' show NodeEditorMethod;
 import 'package:satelite_flutter/node_groups.dart';
 import 'package:satelite_flutter/nodes.dart';
 import 'package:satelite_flutter/preview_controller.dart';
@@ -354,5 +356,67 @@ void main() {
       ),
       'Satelite · Flutter · 概览 · 24',
     );
+  });
+
+  testWidgets('NodesPage tap selects row without switching and secondary click opens menu', (tester) async {
+    final controller = PreviewController((_) {})
+      ..forceCanAct = true
+      ..status.value = ProxyStatus.fromJson({
+        'running': true,
+        'capture_mode': 'system',
+        'outbound_mode': 'rule',
+        'current_node_id': 'n1',
+      })
+      ..nodes = [
+        _node('n1', 'Node A'),
+        _node('n2', 'Node B'),
+      ];
+    final search = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(() {
+      controller.dispose();
+      search.dispose();
+      focus.dispose();
+    });
+
+    final editorCalls = <Object?>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: NodesPage(
+          controller: controller,
+          search: search,
+          searchFocus: focus,
+          favoritesOnly: false,
+          onFavoritesChanged: (_) {},
+          sort: NodeSort.original,
+          onSort: (_) {},
+          grid: false,
+          onGrid: (_) {},
+          onNodeEditorRequest: (method, params) async {
+            editorCalls.add((method, params));
+            return {'ok': false, 'message': 'stop'};
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Left-click selects row instead of switching active node.
+    await tester.tap(find.text('Node B'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 项'), findsOneWidget);
+    expect(controller.status.value?.currentNodeId, 'n1');
+    expect(find.byTooltip('切换到 Node B'), findsOneWidget);
+
+    // Secondary click (right-click) anywhere on node row opens action menu.
+    await tester.tap(find.text('Node B'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('选用此节点'), findsOneWidget);
+    expect(find.text('编辑节点'), findsOneWidget);
+    expect(find.text('复制分享链接'), findsOneWidget);
+
+    await tester.tap(find.text('编辑节点'));
+    await tester.pumpAndSettle();
+    expect(editorCalls, [(NodeEditorMethod.load, {'id': 'n2'})]);
   });
 }

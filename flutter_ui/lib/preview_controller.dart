@@ -14,6 +14,7 @@ final class PreviewController extends ChangeNotifier {
 
   final void Function(String) _notice;
   final status = ValueNotifier<ProxyStatus?>(null);
+  final coreDownloadProgress = ValueNotifier<CoreDownloadProgress?>(null);
   final _readings = <String, LatencyReading>{};
   late final serviceStatus = ServiceStatusMonitor(
     check: _checkServices,
@@ -62,7 +63,7 @@ final class PreviewController extends ChangeNotifier {
   bool get canConnect =>
       !_closed && !exiting && !connecting && !connected && operation == null;
   bool get canRequest =>
-      !_closed && !exiting && !connecting && ready && operation == null;
+      forceCanAct || (!_closed && !exiting && !connecting && ready && operation == null);
   bool get canAct => forceCanAct || (canRequest && !status.value!.transitioning);
   bool get canImport => canAct && !status.value!.running;
   LatencyReading? readingFor(String id) => _readings[id];
@@ -116,6 +117,17 @@ final class PreviewController extends ChangeNotifier {
       nodes = null;
       nodesError = null;
       _readings.clear();
+      coreDownloadProgress.value = null;
+      backend.onEvent = (event, data) {
+        if (_closed || !identical(_backend, backend)) return;
+        if (event == 'core_download_progress' && data is Map<String, Object?>) {
+          try {
+            coreDownloadProgress.value = CoreDownloadProgress.fromJson(data);
+          } on BackendFailure {
+            // 忽略格式异常的进度推送，不中断主连接。
+          }
+        }
+      };
       unawaited(backend.disconnected.then((failure) {
         if (_closed || !identical(_backend, backend)) return;
         if (!exiting) _forgetStatus(failure);
@@ -316,6 +328,7 @@ final class PreviewController extends ChangeNotifier {
     configApplyStatus = null;
     traffic = const [];
     status.value = null;
+    coreDownloadProgress.value = null;
     _notify();
   }
 
@@ -455,7 +468,7 @@ final class PreviewController extends ChangeNotifier {
       final longAction = const {
         'settings_update', 'regenerate_api_secret', 'enable_uwp_loopback', 'restart_proxy', 'smart_switch_now',
         'core_list', 'core_switch', 'core_download', 'core_restore', 'core_check_update',
-        'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
+        'core_app_update', 'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
         'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',
         'node_editor_add', 'node_editor_update', 'test_custom_nodes_latency',
         'fetch_mihomo_template', 'save_mihomo_template', 'profiles_core_support',
@@ -500,10 +513,24 @@ final class PreviewController extends ChangeNotifier {
       }
       return result;
     }();
+    if (method == 'core_download') {
+      final kind = params['kind'];
+      if (kind is String && kind.isNotEmpty) {
+        coreDownloadProgress.value = CoreDownloadProgress(
+          kind: kind,
+          stage: 'preparing',
+          downloaded: 0,
+          viaProxy: status.value?.running == true,
+        );
+      }
+    }
     _pageFlight = flight;
     try {
       return await flight;
     } finally {
+      if (method == 'core_download' || method == 'core_restore') {
+        coreDownloadProgress.value = null;
+      }
       _pageFlight = null;
       _schedule();
     }
@@ -826,6 +853,7 @@ final class PreviewController extends ChangeNotifier {
     serviceStatus.dispose();
     exitLookup.dispose();
     status.dispose();
+    coreDownloadProgress.dispose();
     super.dispose();
   }
 }

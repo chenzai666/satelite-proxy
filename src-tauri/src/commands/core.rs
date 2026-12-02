@@ -1,8 +1,8 @@
 use crate::core::{
     active_core_version, bundled_core_version, detect_platform, download_latest_core_with_progress,
-    fetch_latest_app_tag, fetch_latest_app_tag_via_redirect, fetch_latest_prerelease_with_proxy,
-    fetch_latest_release_with_proxy, inspect_core_bin, CoreDownloadProgress, CoreDownloadResult,
-    CoreKind, CoreSource,
+    fetch_latest_app_tag, fetch_latest_app_tag_via_redirect, fetch_latest_flutter_preview_tag,
+    fetch_latest_prerelease_with_proxy, fetch_latest_release_with_proxy, inspect_core_bin,
+    CoreDownloadProgress, CoreDownloadResult, CoreKind, CoreSource,
 };
 use crate::error::AppError;
 use crate::state::AppState;
@@ -197,19 +197,36 @@ struct AppUpdateCache {
 
 const APP_UPDATE_CACHE_FILE: &str = "update_cache.json";
 const APP_UPDATE_SOURCE: &str = "chenzai666/satelite-proxy";
+const FLUTTER_APP_UPDATE_SOURCE: &str = "chenzai666/satelite-proxy:flutter-preview";
 /// Fresh window for an auto (non-forced) check result.
 const APP_UPDATE_TTL_SECS: u64 = 6 * 3600;
 /// After a failed network check, auto checks back off this long.
 const APP_UPDATE_FAILURE_BACKOFF_SECS: u64 = 10 * 60;
 
-fn load_app_update_cache(state: &AppState) -> AppUpdateCache {
+#[derive(Debug, Serialize)]
+pub(crate) struct FlutterAppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub cached: bool,
+    pub checked_at: Option<u64>,
+    pub release_url: String,
+    pub platform: String,
+}
+
+fn load_update_cache_for_source(state: &AppState, expected_source: &str) -> AppUpdateCache {
     std::fs::read(state.app_data_dir.join(APP_UPDATE_CACHE_FILE))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .map(cache_for_current_source)
+        .and_then(|bytes| serde_json::from_slice::<AppUpdateCache>(&bytes).ok())
+        .filter(|cache| cache.source.as_deref() == Some(expected_source))
         .unwrap_or_default()
 }
 
+fn load_app_update_cache(state: &AppState) -> AppUpdateCache {
+    load_update_cache_for_source(state, APP_UPDATE_SOURCE)
+}
+
+#[cfg(test)]
 fn cache_for_current_source(cache: AppUpdateCache) -> AppUpdateCache {
     if cache.source.as_deref() == Some(APP_UPDATE_SOURCE) {
         cache
@@ -221,6 +238,118 @@ fn cache_for_current_source(cache: AppUpdateCache) -> AppUpdateCache {
 fn store_app_update_cache(state: &AppState, cache: &AppUpdateCache) {
     if let Ok(json) = serde_json::to_vec(cache) {
         let _ = std::fs::write(state.app_data_dir.join(APP_UPDATE_CACHE_FILE), json);
+    }
+}
+
+fn flutter_preview_release_url(version: &str) -> String {
+    format!(
+        "https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v{}",
+        version.trim().trim_start_matches('v')
+    )
+}
+
+fn flutter_preview_platform() -> String {
+    detect_platform()
+        .map(|platform| platform.asset_suffix_for(CoreKind::SingBox).to_string())
+        .unwrap_or_else(|_| std::env::consts::OS.to_string())
+}
+
+fn build_flutter_app_update_info(
+    current: &str,
+    latest: &str,
+    checked_at: Option<u64>,
+    cached: bool,
+) -> FlutterAppUpdateInfo {
+    let latest_clean = latest.trim().trim_start_matches('v').to_string();
+    let current_clean = current.trim().trim_start_matches('v').to_string();
+    FlutterAppUpdateInfo {
+        update_available: is_newer_version(&latest_clean, &current_clean),
+        release_url: flutter_preview_release_url(&latest_clean),
+        current_version: current_clean,
+        latest_version: latest_clean,
+        cached,
+        checked_at,
+        platform: flutter_preview_platform(),
+    }
+}
+
+pub(crate) fn cached_flutter_preview_update(state: &AppState) -> Option<serde_json::Value> {
+    let cache = load_update_cache_for_source(state, FLUTTER_APP_UPDATE_SOURCE);
+    let version = cache.latest_version?;
+    let clean = version.trim().trim_start_matches('v');
+    Some(serde_json::json!({
+        "latest_version": clean,
+        "checked_at": cache.checked_at,
+        "release_url": flutter_preview_release_url(clean),
+    }))
+}
+
+pub(crate) async fn check_flutter_preview_update_for_state(
+    state: &AppState,
+    current: &str,
+    force: bool,
+) -> Result<FlutterAppUpdateInfo, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache = load_update_cache_for_source(state, FLUTTER_APP_UPDATE_SOURCE);
+
+    if !force {
+        if let (Some(version), Some(checked_at)) = (&cache.latest_version, cache.checked_at) {
+            let fresh = now.saturating_sub(checked_at) < APP_UPDATE_TTL_SECS;
+            let backoff_hold = now < cache.next_try_at;
+            if fresh || backoff_hold {
+                return Ok(build_flutter_app_update_info(
+                    current,
+                    version,
+                    Some(checked_at),
+                    true,
+                ));
+            }
+        }
+    }
+
+    let proxy_url = current_download_proxy(state)?;
+    match fetch_latest_flutter_preview_tag(proxy_url.as_deref()).await {
+        Ok(version) => {
+            store_app_update_cache(
+                state,
+                &AppUpdateCache {
+                    source: Some(FLUTTER_APP_UPDATE_SOURCE.into()),
+                    latest_version: Some(version.clone()),
+                    checked_at: Some(now),
+                    next_try_at: 0,
+                },
+            );
+            Ok(build_flutter_app_update_info(
+                current,
+                &version,
+                Some(now),
+                false,
+            ))
+        }
+        Err(error) => {
+            if let (Some(version), Some(checked_at)) = (&cache.latest_version, cache.checked_at) {
+                store_app_update_cache(
+                    state,
+                    &AppUpdateCache {
+                        source: Some(FLUTTER_APP_UPDATE_SOURCE.into()),
+                        latest_version: Some(version.clone()),
+                        checked_at: Some(checked_at),
+                        next_try_at: now + APP_UPDATE_FAILURE_BACKOFF_SECS,
+                    },
+                );
+                Ok(build_flutter_app_update_info(
+                    current,
+                    version,
+                    Some(checked_at),
+                    true,
+                ))
+            } else {
+                Err(error.to_string())
+            }
+        }
     }
 }
 

@@ -17,7 +17,10 @@ use tar::Archive;
 
 const APP_GITHUB_LATEST: &str =
     "https://api.github.com/repos/chenzai666/satelite-proxy/releases/latest";
+const APP_GITHUB_RELEASES: &str =
+    "https://api.github.com/repos/chenzai666/satelite-proxy/releases?per_page=20";
 const APP_RELEASES_PAGE: &str = "https://github.com/chenzai666/satelite-proxy/releases/latest";
+const FLUTTER_PREVIEW_TAG_PREFIX: &str = "flutter-preview-v";
 const MAX_CORE_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
 
 fn github_latest_url(kind: CoreKind) -> String {
@@ -290,6 +293,41 @@ fn extract_tag_from_release_url(url: &str) -> AppResult<String> {
         return Err(AppError::Core(format!("unexpected release url: {url}")));
     }
     Ok(normalize_version(tag))
+}
+
+fn parse_preview_version_parts(version: &str) -> Option<Vec<u32>> {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for segment in trimmed.split('.') {
+        if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(segment.parse::<u32>().ok()?);
+    }
+    Some(parts)
+}
+
+fn pick_latest_flutter_preview_tag(releases: &[GhRelease]) -> Option<String> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let version = release.tag_name.strip_prefix(FLUTTER_PREVIEW_TAG_PREFIX)?;
+            let parsed = parse_preview_version_parts(version)?;
+            Some((parsed, version.to_string()))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, version)| version)
+}
+
+/// Latest Flutter desktop preview version (`flutter-preview-vX.Y.Z`) from GitHub releases.
+pub async fn fetch_latest_flutter_preview_tag(proxy_url: Option<&str>) -> AppResult<String> {
+    let releases = fetch_release_list_json(APP_GITHUB_RELEASES, proxy_url).await?;
+    pick_latest_flutter_preview_tag(&releases)
+        .ok_or_else(|| AppError::Core("未找到 Flutter 预览版发布标签".into()))
 }
 
 /// Fallback when GitHub API is blocked: build asset URL from known version tag.
@@ -1005,5 +1043,39 @@ mod tests {
             .find(|release| release.prerelease && !release.draft)
             .expect("preview release");
         assert_eq!(newest.tag_name, "v26.7.28");
+    }
+
+    #[test]
+    fn picks_latest_flutter_preview_tag_ignoring_drafts_and_stable() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "v1.0.46".into(),
+                assets: Vec::new(),
+                prerelease: false,
+                draft: false,
+            },
+            GhRelease {
+                tag_name: "flutter-preview-v0.3.10".into(),
+                assets: Vec::new(),
+                prerelease: true,
+                draft: true,
+            },
+            GhRelease {
+                tag_name: "flutter-preview-v0.3.2".into(),
+                assets: Vec::new(),
+                prerelease: true,
+                draft: false,
+            },
+            GhRelease {
+                tag_name: "flutter-preview-v0.3.3".into(),
+                assets: Vec::new(),
+                prerelease: true,
+                draft: false,
+            },
+        ];
+        assert_eq!(
+            pick_latest_flutter_preview_tag(&releases).as_deref(),
+            Some("0.3.3")
+        );
     }
 }

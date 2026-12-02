@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 
@@ -90,9 +91,11 @@ class _DnsSettingsPageState extends State<DnsSettingsPage>
   Future<void> _editRemoteDns(List<String> servers) async {
     final value = await editSettingsText(
       context,
-      title: '远程 DNS',
+      title: '远程 DNS 服务器',
+      fieldLabel: '远程加密 DNS',
       initialValue: servers.join('\n'),
-      hint: '每行一个 HTTPS DoH 地址，最多 8 个。留空使用内置池。',
+      placeholder: 'https://9.9.9.9/dns-query\nhttps://94.140.14.14/dns-query',
+      hint: '每行一个 https:// (DoH) 地址，最多 8 条。推荐 IP 直连形式（如 https://94.140.14.14/dns-query）以免引导解析；域名形式会先经国内 DNS 解析。查询始终经代理出站。留空使用内置池。',
       lines: 5,
       validate: (value) {
         final entries = _entries(value).toSet();
@@ -140,6 +143,7 @@ class _DnsSettingsPageState extends State<DnsSettingsPage>
       context,
       title: '绕过 FakeIP 的域名后缀',
       initialValue: bypass.join('\n'),
+      placeholder: 'local\nlan\ninternal',
       hint: '每行一个后缀，例如 local、lan 或 internal。',
       lines: 5,
     );
@@ -184,32 +188,195 @@ class _DnsSettingsPageState extends State<DnsSettingsPage>
     trailing: TextButton(onPressed: _canWrite ? callback : null, child: const Text('编辑')),
   );
 
-  List<Widget> _lookupDetails(Map<String, Object?> lookup) => [
-    Text('${lookup['domain']} · ${lookup['ok'] == true ? '解析成功' : '解析失败'} · ${lookup['elapsed_ms']} ms'),
-    for (final address in (lookup['addrs'] as List<Object?>)) SelectableText('$address'),
-    if (lookup['error'] case final String message) Text(message),
-    if (lookup['note'] case final String note) Text(note),
-  ];
+  static bool _isEdnsPseudoRecord(Map<String, Object?> answer) {
+    final name = '${answer['name'] ?? ''}'.trim();
+    final data = '${answer['data'] ?? ''}'.trim();
+    return name == '.' || data.startsWith('; EDNS');
+  }
 
-  List<Widget> _pathDetails(Map<String, Object?> report) => [
-    for (final result in settingsRows(report['results'])) ...[
-      if (result['path'] case final Map<String, Object?> path) ...[
-        Text('内核解析路径 · ${report['core_type']}'),
-        Text('${path['matched_by']}${path['approx'] == true ? '（按本地缓存推算）' : ''}'),
-        for (final server in (path['servers'] as List<Object?>)) SelectableText('$server'),
-        if (path['via_proxy'] == true) const Text('经代理'),
-        if (path['note'] case final String note) Text(note),
-      ],
-      if (result['query'] case final Map<String, Object?> query) ...[
-        Text('内核实时查询 · ${query['status_text']} · ${query['elapsed_ms']} ms'),
-        for (final answer in settingsRows(query['answers']))
-          SelectableText('${answer['name']} → ${answer['data']}'),
-        if (query['error'] case final String error) Text(error),
-      ],
-      if (result['query_note'] case final String note) Text(note),
-    ],
-    for (final note in (report['notes'] as List<Object?>)) Text('$note'),
-  ];
+  Widget _diagResultCard(
+    BuildContext context,
+    Map<String, Object?> lookup,
+    Map<String, Object?>? report,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final ok = lookup['ok'] == true;
+    final background = ok
+        ? (dark ? const Color(0xFF102A22) : const Color(0xFFECFDF5))
+        : (dark ? const Color(0xFF2B1418) : const Color(0xFFFEF2F2));
+    final border = ok
+        ? (dark
+            ? const Color(0xFF34D399).withValues(alpha: 0.65)
+            : const Color(0xFF10B981).withValues(alpha: 0.55))
+        : (dark
+            ? const Color(0xFFF87171).withValues(alpha: 0.65)
+            : const Color(0xFFEF4444).withValues(alpha: 0.55));
+    final badgeBackground = ok
+        ? (dark ? const Color(0xFF0A5420) : const Color(0xFFDCFCE7))
+        : (dark ? const Color(0xFF63171F) : const Color(0xFFFEE2E2));
+    final badgeForeground = ok
+        ? (dark ? const Color(0xFF78F096) : const Color(0xFF15803D))
+        : (dark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C));
+    final addrs = (lookup['addrs'] as List<Object?>? ?? const []).map((e) => '$e').toList();
+    final results = report == null || report['results'] == null
+        ? const <Map<String, Object?>>[]
+        : settingsRows(report['results']);
+    final notes = (report?['notes'] as List<Object?>? ?? const []).map((e) => '$e').toList();
+
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SelectableText(
+                '${lookup['domain'] ?? ''}',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeBackground,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  ok ? '成功' : '失败',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: badgeForeground,
+                  ),
+                ),
+              ),
+              if (lookup['elapsed_ms'] != null)
+                Text(
+                  '${lookup['elapsed_ms']} ms',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          if (addrs.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(
+              addrs.join('\n'),
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+          if (lookup['error'] case final String message when message.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              message,
+              style: TextStyle(fontSize: 12.5, color: scheme.error, fontWeight: FontWeight.w600),
+            ),
+          ],
+          if (lookup['note'] case final String note when note.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              note,
+              style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+            ),
+          ],
+          for (final result in results) ...[
+            if (result['path'] case final Map<String, Object?> path) ...[
+              const SizedBox(height: 8),
+              Builder(builder: (context) {
+                final servers = (path['servers'] as List<Object?>? ?? const [])
+                    .map((e) => '$e')
+                    .toList();
+                final matchedBy = '${path['matched_by'] ?? ''}'
+                    '${path['approx'] == true ? '（按本地缓存推算）' : ''}';
+                final serverText = servers.isEmpty ? '—' : servers.join(' / ');
+                final proxySuffix = path['via_proxy'] == true ? ' · 经代理' : '';
+                return Text.rich(
+                  TextSpan(
+                    style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant, height: 1.4),
+                    children: [
+                      TextSpan(
+                        text: '内核 DNS 路径：',
+                        style: TextStyle(fontWeight: FontWeight.w700, color: scheme.onSurface),
+                      ),
+                      TextSpan(text: '$matchedBy · $serverText$proxySuffix'),
+                    ],
+                  ),
+                );
+              }),
+              if (path['note'] case final String note when note.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(note, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+              ],
+            ],
+            if (result['query'] case final Map<String, Object?> query) ...[
+              const SizedBox(height: 6),
+              Builder(builder: (context) {
+                final answers = query['answers'] == null
+                    ? const <Map<String, Object?>>[]
+                    : settingsRows(query['answers'])
+                        .where((answer) => !_isEdnsPseudoRecord(answer))
+                        .toList();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '内核实时查询 · ${query['status_text']} · ${query['elapsed_ms']} ms',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    for (final answer in answers)
+                      SelectableText(
+                        '${answer['name']} → ${answer['data']}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    if (query['error'] case final String error when error.isNotEmpty)
+                      Text(error, style: TextStyle(fontSize: 12, color: scheme.error)),
+                  ],
+                );
+              }),
+            ],
+            if (result['query_note'] case final String note when note.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(note, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+            ],
+          ],
+          for (final note in notes)
+            if (note.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(note, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+            ],
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -283,22 +450,43 @@ class _DnsSettingsPageState extends State<DnsSettingsPage>
                 () => unawaited(_editBypass(bypass))),
           ]),
           SettingsSection('DNS 诊断', [
-            TextField(
-              controller: _domain,
-              enabled: available && !busy,
-              autocorrect: false,
-              decoration: const InputDecoration(labelText: '域名'),
-              onSubmitted: (_) => unawaited(_test()),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _domain,
+                    enabled: available && !busy,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: '域名',
+                      hintText: 'www.baidu.com',
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => unawaited(_test()),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.icon(
+                  onPressed: available && !busy ? _test : null,
+                  icon: const Icon(Icons.search_rounded, size: 17),
+                  label: Text(busy ? '测试中…' : '测试'),
+                ),
+              ],
             ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton(
-                onPressed: available && !busy ? _test : null,
-                child: const Text('诊断'),
+            if (_lookup case final lookup?)
+              _diagResultCard(context, lookup, _report)
+            else
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  '输入域名并点击测试，查看系统解析结果与内核 DNS 路径。',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
-            ),
-            if (_lookup case final lookup?) ..._lookupDetails(lookup),
-            if (_report case final report?) ..._pathDetails(report),
           ]),
         ],
       ],

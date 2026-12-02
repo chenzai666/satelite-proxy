@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.3 预览：设置 → 内核移除多余 GeoData 按钮并接入 Rust `core_download_progress` 实时事件帧与确定进度条，同步新增「软件版本」检查更新卡（`core_app_update`，仅匹配 `flutter-preview-v*` 标签并复用本地缓存）；节点页改为左键单击仅选中、左侧圆点切换节点、支持 `onSecondaryTapDown` 右键弹出节点菜单；DNS 诊断卡片重绘为高对比度语义高亮状态卡（过滤 `; EDNS:` 伪记录）且「远程 DNS 服务器」弹窗补齐 DoH 示例占位符与引导文案。
+
 Flutter 0.3.2 预览：概览全部双列区块统一 50/50 中线与 `IntrinsicHeight` 行内等高对齐；修复节点页未点选列表时 `Ctrl+V` 等快捷键不生效的问题，并将顶部「导入节点」改为默认支持运行中追加到当前启用订阅（沿用 `appended_node_ids` 刷新保留）；重绘精简配置页工具栏与紧凑 3/2/1 列等高配置卡；设置 → 应用新增可选的 Windows `HKCU` `clash://`/`sing-box://` 协议关联开关。
 
 Flutter 0.3.1 预览：在 0.3.0 基础上完成 Material 3 Expressive 无边框暗色 Tonal 视觉打磨（22px 卡片、`StadiumBorder` 全圆角胶囊按钮与实色高亮分段控件、侧栏 3px 主题指示条），修复出口 IP 质量标签与延迟徽章为独立高对比语义翠绿/正红配色、统一 `IP 信息` 紧凑胶囊高度，并将常规桌面窗口标题简化为 `Satelite`（仅 CI 验证保留调试标题格式）。
