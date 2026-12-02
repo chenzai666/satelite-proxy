@@ -294,41 +294,57 @@ class _DashboardPageState extends State<DashboardPage> {
         action: _action,
         onAutoSelect: _setAutoSelect,
       );
-      final connection = _ConnectionCard(
-        controller: _controller,
-        status: status,
-        openNodes: widget.openNodes,
-        profileName: summary?.profileName(status?.runtimeProfileId),
-        action: _action,
-        customProfiles: customProfiles,
-        onSelectRuntimeSource: canAct ? _setRuntimeSource : null,
-        actions: {
-          'restart': (label: context.tr('重启代理', 'Restart proxy'), onSelect: canAct && status?.running == true ? _restart : null),
-          'preview': (label: context.tr('预览配置', 'Preview config'), onSelect: canAct ? _previewConfig : null),
-          'copy-env': (label: context.tr('复制代理环境变量', 'Copy proxy env'), onSelect: copyEnv),
-        },
-      );
-      final rates = DashboardRates(
-        status: status, samples: _controller.traffic, openTraffic: widget.openTraffic,
-      );
-      final services = ServiceStatusCard(monitor: _controller.serviceStatus);
       return LayoutBuilder(builder: (context, constraints) {
         final wide = dashboardUsesTwoColumns(context, constraints.maxWidth);
+        final halfWidth = (constraints.maxWidth - dashboardGap) / 2;
+        final connection = _ConnectionCard(
+          controller: _controller,
+          status: status,
+          openNodes: widget.openNodes,
+          profileName: summary?.profileName(status?.runtimeProfileId),
+          action: _action,
+          customProfiles: customProfiles,
+          maxWidth: wide ? halfWidth : constraints.maxWidth,
+          onSelectRuntimeSource: canAct ? _setRuntimeSource : null,
+          actions: {
+            'restart': (label: context.tr('重启代理', 'Restart proxy'), onSelect: canAct && status?.running == true ? _restart : null),
+            'preview': (label: context.tr('预览配置', 'Preview config'), onSelect: canAct ? _previewConfig : null),
+            'copy-env': (label: context.tr('复制代理环境变量', 'Copy proxy env'), onSelect: copyEnv),
+          },
+        );
+        final rates = DashboardRates(
+          status: status,
+          samples: _controller.traffic,
+          openTraffic: widget.openTraffic,
+          maxWidth: wide ? halfWidth : constraints.maxWidth,
+        );
+        final services = ServiceStatusCard(
+          monitor: _controller.serviceStatus,
+          maxWidth: wide ? halfWidth : constraints.maxWidth,
+        );
         return ListView(
           key: const PageStorageKey('dashboard'),
           padding: const EdgeInsets.only(bottom: 16),
           children: [
             if (wide)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 9, child: connection),
-                  const SizedBox(width: dashboardGap),
-                  Expanded(flex: 10, child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [rates, const SizedBox(height: dashboardGap), services],
-                  )),
-                ],
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: connection),
+                    const SizedBox(width: dashboardGap),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          rates,
+                          const SizedBox(height: dashboardGap),
+                          Expanded(child: services),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               )
             else ...[
               connection,
@@ -390,6 +406,7 @@ class _ConnectionCard extends StatelessWidget {
     required this.action,
     required this.actions,
     this.customProfiles = const [],
+    this.maxWidth,
     this.onSelectRuntimeSource,
   });
 
@@ -400,6 +417,7 @@ class _ConnectionCard extends StatelessWidget {
   final String? action;
   final Map<String, _HeroAction> actions;
   final List<DashboardProfile> customProfiles;
+  final double? maxWidth;
   final Future<void> Function(String source)? onSelectRuntimeSource;
 
   @override
@@ -433,10 +451,10 @@ class _ConnectionCard extends StatelessWidget {
           ? controller.toggleProxy : null,
     );
 
-    final content = LayoutBuilder(builder: (context, constraints) {
+    Widget buildBody(double availableWidth) {
       final scale = MediaQuery.textScalerOf(context).scale(1);
-      final inlineExit = constraints.maxWidth >= 345 * scale;
-      final inlinePower = constraints.maxWidth >= 220 * scale;
+      final inlineExit = availableWidth >= 345 * scale;
+      final inlinePower = availableWidth >= 220 * scale;
       final exit = _ExitSummary(controller: controller);
       final badge = _StateBadge(label: label, color: tone, background: badgeBg, icon: symbol);
 
@@ -557,7 +575,11 @@ class _ConnectionCard extends StatelessWidget {
           ),
         ],
       );
-    });
+    }
+
+    final Widget content = maxWidth != null
+        ? buildBody(maxWidth! - 40)
+        : LayoutBuilder(builder: (context, constraints) => buildBody(constraints.maxWidth));
     return ClipRRect(
       borderRadius: BorderRadius.circular(22),
       child: AnimatedContainer(

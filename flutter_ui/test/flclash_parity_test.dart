@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:satelite_flutter/appearance.dart';
 import 'package:satelite_flutter/backend.dart';
@@ -11,10 +12,19 @@ import 'package:satelite_flutter/exit_lookup.dart';
 import 'package:satelite_flutter/l10n.dart';
 import 'package:satelite_flutter/main.dart' show formatNativeWindowTitle;
 import 'package:satelite_flutter/node_groups.dart';
+import 'package:satelite_flutter/nodes.dart';
+import 'package:satelite_flutter/preview_controller.dart';
 import 'package:satelite_flutter/profiles_page.dart';
 import 'package:satelite_flutter/qr_scanner.dart';
 import 'package:satelite_flutter/single_instance.dart';
 import 'package:satelite_flutter/traffic_page.dart';
+
+class _ReadyPreviewController extends PreviewController {
+  _ReadyPreviewController() : super((_) {});
+
+  @override
+  bool get canAct => true;
+}
 
 ProxyNode _node(
   String id,
@@ -189,11 +199,74 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多操作').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('兼容报告'));
     await tester.pumpAndSettle();
     expect(find.text('4 / 5'), findsOneWidget);
     expect(find.text('5 / 5'), findsOneWidget);
     expect(find.text('3 / 5'), findsOneWidget);
+  });
+
+  testWidgets('NodesPage accepts global Ctrl+V without pre-focusing list', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.getData') {
+          return const <String, Object?>{
+            'text': 'vless://00000000-0000-4000-8000-000000000000@example.test:443#Pasted',
+          };
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ));
+
+    final controller = _ReadyPreviewController()
+      ..nodes = [_node('n1', 'Existing Node')];
+    final search = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(() {
+      controller.dispose();
+      search.dispose();
+      focus.dispose();
+    });
+
+    String? appended;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: NodesPage(
+          controller: controller,
+          search: search,
+          searchFocus: focus,
+          favoritesOnly: false,
+          onFavoritesChanged: (_) {},
+          sort: NodeSort.original,
+          onSort: (_) {},
+          grid: true,
+          onGrid: (_) {},
+          onAppendClipboard: (content, {subscriptionId}) async {
+            appended = content;
+            return 1;
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    expect(
+      appended,
+      'vless://00000000-0000-4000-8000-000000000000@example.test:443#Pasted',
+    );
   });
 
   testWidgets('TrafficPage jumps to active core log', (tester) async {

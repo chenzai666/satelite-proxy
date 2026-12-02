@@ -165,9 +165,10 @@ Color _statusColor(BuildContext context, String? status) => switch (status) {
 };
 
 class ServiceStatusCard extends StatelessWidget {
-  const ServiceStatusCard({super.key, required this.monitor});
+  const ServiceStatusCard({super.key, required this.monitor, this.maxWidth});
 
   final ServiceStatusMonitor monitor;
+  final double? maxWidth;
 
   void _open(BuildContext context) {
     final reducedMotion = PreviewMotion.reduced(context);
@@ -209,7 +210,10 @@ class ServiceStatusCard extends StatelessWidget {
             listenable: monitor,
             builder: (context, _) => Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              child: _CardContents(monitor: monitor),
+              child: _CardContents(
+                monitor: monitor,
+                maxWidth: maxWidth == null ? null : maxWidth! - 32,
+              ),
             ),
           ),
         ),
@@ -219,9 +223,34 @@ class ServiceStatusCard extends StatelessWidget {
 }
 
 class _CardContents extends StatelessWidget {
-  const _CardContents({required this.monitor});
+  const _CardContents({required this.monitor, this.maxWidth});
 
   final ServiceStatusMonitor monitor;
+  final double? maxWidth;
+
+  Widget _grid(BuildContext context, double availableWidth) {
+    const gap = 8.0;
+    final wide = availableWidth >= 380 &&
+        MediaQuery.textScalerOf(context).scale(13) <= 16;
+    final width = wide ? (availableWidth - gap) / 2 : availableWidth;
+    return Wrap(
+      spacing: gap,
+      runSpacing: gap,
+      children: [
+        for (final id in monitor.visibleIds)
+          SizedBox(
+            key: ValueKey('service-status-summary-${id.name}'),
+            width: width,
+            child: _ServiceSummary(
+              id: id,
+              result: monitor.results[id],
+              pending: monitor.pending.contains(id),
+              failed: monitor.errors.contains(id),
+            ),
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -237,31 +266,12 @@ class _CardContents extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const gap = 8.0;
-            final wide = constraints.maxWidth >= 380 &&
-                MediaQuery.textScalerOf(context).scale(13) <= 16;
-            final width = wide ? (constraints.maxWidth - gap) / 2 : constraints.maxWidth;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
-              children: [
-                for (final id in monitor.visibleIds)
-                  SizedBox(
-                    key: ValueKey('service-status-summary-${id.name}'),
-                    width: width,
-                    child: _ServiceSummary(
-                      id: id,
-                      result: monitor.results[id],
-                      pending: monitor.pending.contains(id),
-                      failed: monitor.errors.contains(id),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
+        if (maxWidth != null)
+          _grid(context, maxWidth!)
+        else
+          LayoutBuilder(
+            builder: (context, constraints) => _grid(context, constraints.maxWidth),
+          ),
         const SizedBox(height: 8),
         Text(_Copy.caption.text(context), style: TextStyle(fontSize: 11, color: muted)),
         if (monitor.errors.isNotEmpty)

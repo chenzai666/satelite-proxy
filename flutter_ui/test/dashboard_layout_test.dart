@@ -40,6 +40,14 @@ void main() {
     for (final key in ['core', 'network', 'profile', 'system']) {
       expect(find.byKey(ValueKey('dashboard-$key-card')), findsOneWidget);
     }
+    final coreCard = find.byKey(const ValueKey('dashboard-core-card'));
+    final networkCard = find.byKey(const ValueKey('dashboard-network-card'));
+    final profileCard = find.byKey(const ValueKey('dashboard-profile-card'));
+    final systemCard = find.byKey(const ValueKey('dashboard-system-card'));
+    expect(tester.getBottomLeft(coreCard).dy, closeTo(tester.getBottomLeft(networkCard).dy, 0.5));
+    expect(tester.getBottomLeft(profileCard).dy, closeTo(tester.getBottomLeft(systemCard).dy, 0.5));
+    expect(tester.getTopRight(coreCard).dx, closeTo(tester.getTopRight(profileCard).dx, 0.5));
+    expect(tester.getTopRight(service).dx, closeTo(tester.getTopRight(networkCard).dx, 0.5));
     expect(find.byType(DashboardMetrics), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

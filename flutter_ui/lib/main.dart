@@ -716,17 +716,20 @@ class _ShellState extends State<_Shell> {
                       ),
                     ),
                   ),
-                  if (_page == _Page.nodes)
+                  if (_page == _Page.nodes &&
+                      _preview.status.value?.runtimeProfileId == null &&
+                      _preview.settings['runtime_source']?.toString().startsWith('singbox:') != true)
                     Tooltip(
-                      message: _preview.status.value?.running == true
-                          ? themedContext.tr('请先停止代理，再导入节点', 'Stop proxy before importing text')
-                          : themedContext.tr('从文本导入节点', 'Import nodes from text'),
+                      message: themedContext.tr(
+                        '粘贴或导入节点（也可在节点页直接按 Ctrl+V 追加到当前订阅）',
+                        'Paste or import nodes (or press Ctrl+V directly to append)',
+                      ),
                       child: FilledButton.tonalIcon(
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(0, 36),
                           padding: const EdgeInsets.symmetric(horizontal: 13),
                         ),
-                        onPressed: _preview.canImport
+                        onPressed: _preview.canAct
                             ? () => showImportDialog(themedContext, _preview)
                             : null,
                         icon: const Icon(Icons.add_rounded, size: 17),

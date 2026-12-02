@@ -1,7 +1,7 @@
 name: satelite_flutter
 description: Satelite Proxy 的 Flutter 桌面预览。
 publish_to: 'none'
-version: 0.3.1+1
+version: 0.3.2+1
 
 environment:
   sdk: '>=3.6.0 <4.0.0'

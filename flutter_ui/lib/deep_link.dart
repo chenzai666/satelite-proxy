@@ -1,4 +1,52 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+
+/// Per-user Windows URL protocol registration for `clash://` & `sing-box://`.
+abstract final class WindowsProtocolRegistry {
+  static const schemes = ['clash', 'sing-box', 'singbox'];
+
+  static bool get supported =>
+      Platform.isWindows && Platform.environment['GITHUB_ACTIONS'] != 'true';
+
+  static Future<bool> isRegistered() async {
+    if (!supported) return false;
+    try {
+      final result = await Process.run(
+        'reg',
+        const ['query', r'HKCU\Software\Classes\clash\shell\open\command', '/ve'],
+      );
+      if (result.exitCode != 0) return false;
+      final out = result.stdout?.toString().toLowerCase() ?? '';
+      return out.contains(Platform.resolvedExecutable.toLowerCase());
+    } on Object {
+      return false;
+    }
+  }
+
+  static Future<void> setRegistered(bool enable) async {
+    if (!supported) return;
+    final exe = Platform.resolvedExecutable;
+    for (final scheme in schemes) {
+      final base = 'HKCU\\Software\\Classes\\$scheme';
+      if (enable) {
+        final commands = <List<String>>[
+          ['add', base, '/ve', '/t', 'REG_SZ', '/d', 'URL:Satelite $scheme', '/f'],
+          ['add', base, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f'],
+          ['add', '$base\\shell\\open\\command', '/ve', '/t', 'REG_SZ', '/d', '"$exe" "%1"', '/f'],
+        ];
+        for (final args in commands) {
+          final result = await Process.run('reg', args);
+          if (result.exitCode != 0) {
+            throw ProcessException('reg', args, '${result.stderr}'.trim(), result.exitCode);
+          }
+        }
+      } else {
+        await Process.run('reg', ['delete', base, '/f']);
+      }
+    }
+  }
+}
 
 /// One-click subscribe deep links (Clash / sing-box).
 ///

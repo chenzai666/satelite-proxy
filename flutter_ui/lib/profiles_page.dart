@@ -550,58 +550,77 @@ class _ProfilesPageState extends State<ProfilesPage> {
       controller: _scroll,
       padding: const EdgeInsets.only(bottom: 20),
       children: [
-        Panel(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              FilledButton.icon(
-                onPressed: _canWrite ? _openEditor : null,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: Text(context.tr('添加配置', 'Add profile')),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (snapshot != null) ...[
+                    Tag(
+                      context.tr('启用 ${snapshot.activeCount} / ${snapshot.total}',
+                          'Active ${snapshot.activeCount} / ${snapshot.total}'),
+                      color: colors.primary,
+                    ),
+                    FilterChip(
+                      label: Text(context.tr('混合启用', 'Mix mode')),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      selected: snapshot.mix,
+                      onSelected: _canWrite ? _setMix : null,
+                    ),
+                  ],
+                ],
               ),
-              if (widget.onPickQrImage != null)
-                OutlinedButton.icon(
-                  onPressed: _canWrite ? _scanQrFromImage : null,
-                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
-                  label: Text(context.tr('图片扫码', 'Scan image QR')),
-                ),
-              if (widget.onCaptureQrScreen != null)
-                OutlinedButton.icon(
-                  onPressed: _canWrite ? _scanQrFromScreen : null,
-                  icon: const Icon(Icons.screenshot_monitor_rounded, size: 17),
-                  label: Text(context.tr('屏幕扫码', 'Scan screen QR')),
-                ),
-              if ((snapshot?.remoteCount ?? 0) > 0)
-                OutlinedButton.icon(
-                  onPressed: _canWrite ? _refreshAll : null,
-                  icon: const Icon(Icons.sync_rounded, size: 17),
-                  label: Text(context.tr('刷新全部订阅', 'Refresh all')),
-                ),
-              OutlinedButton.icon(
-                onPressed: _canRead ? () => _load(_offset) : null,
-                icon: const Icon(Icons.refresh_rounded, size: 17),
-                label: Text(context.tr('刷新列表', 'Reload')),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (widget.onPickQrImage != null)
+                    _ToolbarIconAction(
+                      tooltip: context.tr('图片扫码', 'Scan image QR'),
+                      icon: Icons.qr_code_scanner_rounded,
+                      onPressed: _canWrite ? _scanQrFromImage : null,
+                    ),
+                  if (widget.onCaptureQrScreen != null)
+                    _ToolbarIconAction(
+                      tooltip: context.tr('屏幕扫码', 'Scan screen QR'),
+                      icon: Icons.screenshot_monitor_rounded,
+                      onPressed: _canWrite ? _scanQrFromScreen : null,
+                    ),
+                  if ((snapshot?.remoteCount ?? 0) > 0)
+                    _ToolbarIconAction(
+                      tooltip: context.tr('刷新全部订阅', 'Refresh all'),
+                      icon: Icons.sync_rounded,
+                      onPressed: _canWrite ? _refreshAll : null,
+                    ),
+                  _ToolbarIconAction(
+                    tooltip: context.tr('刷新列表', 'Reload'),
+                    icon: Icons.refresh_rounded,
+                    onPressed: _canRead ? () => _load(_offset) : null,
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    ),
+                    onPressed: _canWrite ? _openEditor : null,
+                    icon: const Icon(Icons.add_rounded, size: 17),
+                    label: Text(context.tr('添加配置', 'Add profile')),
+                  ),
+                ],
               ),
-              if (snapshot != null) ...[
-                FilterChip(
-                  label: Text(context.tr('混合启用', 'Mix mode')),
-                  showCheckmark: false,
-                  selected: snapshot.mix,
-                  onSelected: _canWrite ? _setMix : null,
-                ),
-                Tag(
-                  context.tr('启用 ${snapshot.activeCount} / ${snapshot.total}',
-                      'Active ${snapshot.activeCount} / ${snapshot.total}'),
-                  color: colors.primary,
-                ),
-              ],
             ],
           ),
         ),
-        const SizedBox(height: 10),
         if (_busy && (ModalRoute.of(context)?.isCurrent ?? true))
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
@@ -657,37 +676,65 @@ class _ProfilesPageState extends State<ProfilesPage> {
           else
             LayoutBuilder(builder: (context, constraints) {
               const gap = 12.0;
-              final cols = constraints.maxWidth >= 780 ? 2 : 1;
-              final cardWidth = (constraints.maxWidth - (cols - 1) * gap) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
+              final cols = constraints.maxWidth >= 880
+                  ? 3
+                  : constraints.maxWidth >= 520
+                      ? 2
+                      : 1;
+              Widget cardFor(_Profile profile) => KeyedSubtree(
+                key: ValueKey(profile.id),
+                child: _ProfileCard(
+                  profile: profile,
+                  onDetails: _canRead ? () => _showDetails(profile) : null,
+                  onCoreSupport: _canRead && profile.source != 'node'
+                      ? () => _showCoreSupport(profile)
+                      : null,
+                  onSelect: _canWrite ? () => _activate(profile) : null,
+                  canDeselect:
+                      !profile.isCustom && snapshot.mix && snapshot.activeCount > 1,
+                  onRefresh: _canWrite && profile.source == 'url'
+                      ? () => _refresh(profile)
+                      : null,
+                  onRaw: _canRead && profile.source != 'node'
+                      ? () => _raw(profile)
+                      : null,
+                  onEdit: _canWrite && profile.source != 'node'
+                      ? () => _openEditor(profile)
+                      : null,
+                  onRemove: _canWrite ? () => _remove(profile) : null,
+                ),
+              );
+              if (cols == 1) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < snapshot.profiles.length; i++) ...[
+                      if (i > 0) const SizedBox(height: gap),
+                      cardFor(snapshot.profiles[i]),
+                    ],
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final profile in snapshot.profiles)
-                    SizedBox(
-                      key: ValueKey(profile.id),
-                      width: cardWidth,
-                      child: _ProfileCard(
-                        profile: profile,
-                        onDetails: _canRead ? () => _showDetails(profile) : null,
-                        onCoreSupport: _canRead && profile.source != 'node'
-                            ? () => _showCoreSupport(profile)
-                            : null,
-                        onSelect: _canWrite ? () => _activate(profile) : null,
-                        canDeselect:
-                            !profile.isCustom && snapshot.mix && snapshot.activeCount > 1,
-                        onRefresh: _canWrite && profile.source == 'url'
-                            ? () => _refresh(profile)
-                            : null,
-                        onRaw: _canRead && profile.source != 'node'
-                            ? () => _raw(profile)
-                            : null,
-                        onEdit: _canWrite && profile.source != 'node'
-                            ? () => _openEditor(profile)
-                            : null,
-                        onRemove: _canWrite ? () => _remove(profile) : null,
+                  for (var r = 0; r < snapshot.profiles.length; r += cols) ...[
+                    if (r > 0) const SizedBox(height: gap),
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var c = 0; c < cols; c++) ...[
+                            if (c > 0) const SizedBox(width: gap),
+                            if (r + c < snapshot.profiles.length)
+                              Expanded(child: cardFor(snapshot.profiles[r + c]))
+                            else
+                              const Expanded(child: SizedBox.shrink()),
+                          ],
+                        ],
                       ),
                     ),
+                  ],
                 ],
               );
             }),
@@ -722,6 +769,46 @@ class _ProfilesPageState extends State<ProfilesPage> {
   }
 }
 
+class _ToolbarIconAction extends StatelessWidget {
+  const _ToolbarIconAction({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: colors.surfaceContainer,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: IconButton(
+          onPressed: onPressed,
+          icon: Icon(icon, size: 18),
+          constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+          padding: EdgeInsets.zero,
+        ),
+      ),
+    );
+  }
+}
+
+String? _formatDisplayLabel(String? format) => switch (format) {
+  'clash_yaml' => 'Clash YAML',
+  'singbox_json' => 'sing-box JSON',
+  'uri_list' => 'URI',
+  'base64_uri_list' => 'Base64 URI',
+  final other? when other.isNotEmpty => other,
+  _ => null,
+};
+
 class _ProfileCard extends StatelessWidget {
   const _ProfileCard({
     required this.profile,
@@ -744,144 +831,201 @@ class _ProfileCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final ratio = profile.quotaRatio;
+    final canSwitch = !profile.active || canDeselect;
+    final formatLabel = _formatDisplayLabel(profile.format);
+    final metaParts = [
+      if (!profile.isCustom) context.tr('${profile.nodes} 个节点', '${profile.nodes} nodes'),
+      if (formatLabel != null) formatLabel,
+      if (profile.core case final core?) core,
+      profile.sourceLabel,
+    ];
+
     return Panel(
+      radius: 18,
       selected: profile.active,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      onTap: canSwitch ? onSelect : null,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: profile.active
-                      ? colors.primary.withValues(alpha: 0.16)
-                      : colors.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  profile.isCustom
-                      ? Icons.code_rounded
-                      : profile.source == 'url'
-                          ? Icons.cloud_outlined
-                          : Icons.description_outlined,
-                  size: 18,
-                  color: profile.active ? colors.primary : colors.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: profile.active
+                          ? colors.primary.withValues(alpha: 0.16)
+                          : colors.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Icon(
+                      profile.isCustom
+                          ? Icons.code_rounded
+                          : profile.source == 'url'
+                              ? Icons.cloud_outlined
+                              : Icons.description_outlined,
+                      size: 16,
+                      color: profile.active ? colors.primary : colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
                       profile.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontSize: 15,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      [
-                        profile.sourceLabel,
-                        if (profile.format case final fmt?) fmt,
-                        if (profile.core case final core?) core,
-                        if (!profile.isCustom) '${profile.nodes} 个节点',
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                  ),
+                  if (profile.source == 'url')
+                    IconButton(
+                      tooltip: context.tr('刷新订阅', 'Refresh'),
+                      onPressed: onRefresh,
+                      icon: const Icon(Icons.sync_rounded, size: 16),
+                      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                      padding: EdgeInsets.zero,
                     ),
-                  ],
-                ),
+                  PopupMenuButton<String>(
+                    tooltip: context.tr('更多操作', 'More actions'),
+                    icon: const Icon(Icons.more_vert_rounded, size: 17),
+                    iconSize: 17,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                    onSelected: (action) {
+                      switch (action) {
+                        case 'select':
+                          onSelect?.call();
+                        case 'refresh':
+                          onRefresh?.call();
+                        case 'edit':
+                          onEdit?.call();
+                        case 'support':
+                          onCoreSupport?.call();
+                        case 'raw':
+                          onRaw?.call();
+                        case 'details':
+                          onDetails?.call();
+                        case 'remove':
+                          onRemove?.call();
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      PopupMenuItem(
+                        value: 'select',
+                        enabled: onSelect != null && canSwitch,
+                        child: Text(profile.active && canDeselect
+                            ? context.tr('停用', 'Disable')
+                            : context.tr('选用', 'Use')),
+                      ),
+                      if (profile.source == 'url')
+                        PopupMenuItem(
+                          value: 'refresh',
+                          enabled: onRefresh != null,
+                          child: Text(context.tr('刷新订阅', 'Refresh')),
+                        ),
+                      if (profile.source != 'node') ...[
+                        PopupMenuItem(
+                          value: 'edit',
+                          enabled: onEdit != null,
+                          child: Text(context.tr('编辑', 'Edit')),
+                        ),
+                        PopupMenuItem(
+                          value: 'support',
+                          enabled: onCoreSupport != null,
+                          child: Text(context.tr('兼容报告', 'Compatibility')),
+                        ),
+                        PopupMenuItem(
+                          value: 'raw',
+                          enabled: onRaw != null,
+                          child: Text(context.tr('原始配置', 'Raw config')),
+                        ),
+                      ],
+                      PopupMenuItem(
+                        value: 'details',
+                        enabled: onDetails != null,
+                        child: Text(context.tr('详情', 'Details')),
+                      ),
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'remove',
+                        enabled: onRemove != null,
+                        child: Text(
+                          context.tr('删除', 'Delete'),
+                          style: TextStyle(color: colors.error),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              if (profile.active)
-                Tag('已启用', color: colors.primary, icon: Icons.check_rounded),
-            ],
-          ),
-          if (ratio != null) ...[
-            const SizedBox(height: 10),
-            LinearProgressIndicator(
-              value: ratio,
-              minHeight: 4.5,
-              borderRadius: BorderRadius.circular(4),
-              color: ratio >= 0.9
-                  ? colors.error
-                  : ratio >= 0.7
-                      ? context.warning
-                      : colors.primary,
-            ),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 7,
-            runSpacing: 6,
-            children: [
-              FilledButton.tonal(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                ),
-                onPressed: onSelect,
-                child: Text(profile.active && canDeselect ? '停用' : '选用'),
+              const SizedBox(height: 8),
+              Text(
+                metaParts.join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
               ),
-              if (profile.source == 'url')
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                  ),
-                  onPressed: onRefresh,
-                  child: const Text('刷新订阅'),
-                ),
-              if (profile.source != 'node') ...[
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                  ),
-                  onPressed: onEdit,
-                  child: const Text('编辑'),
-                ),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                  ),
-                  onPressed: onCoreSupport,
-                  child: Text(context.tr('兼容报告', 'Compatibility')),
-                ),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                  ),
-                  onPressed: onRaw,
-                  child: const Text('原始配置'),
+              if (ratio != null) ...[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(999),
+                  color: ratio >= 0.9
+                      ? colors.error
+                      : ratio >= 0.7
+                          ? context.warning
+                          : colors.primary,
                 ),
               ],
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 11),
-                ),
-                onPressed: onDetails,
-                child: const Text('详情'),
-              ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  foregroundColor: colors.error,
-                ),
-                onPressed: onRemove,
-                child: const Text('删除'),
-              ),
             ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    profile.autoUpdate && profile.source == 'url'
+                        ? context.tr('自动更新', 'Auto update')
+                        : profile.isCustom
+                            ? context.tr('自写配置', 'Custom profile')
+                            : profile.sourceLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (profile.active && !canDeselect)
+                  Tag(
+                    context.tr('已启用', 'Active'),
+                    background: context.qualityGoodBg,
+                    color: context.qualityGoodFg,
+                    icon: Icons.check_rounded,
+                  )
+                else
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 26),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    onPressed: onSelect,
+                    child: Text(profile.active && canDeselect
+                        ? context.tr('停用', 'Disable')
+                        : context.tr('选用', 'Use')),
+                  ),
+              ],
+            ),
           ),
         ],
       ),

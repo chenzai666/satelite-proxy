@@ -96,6 +96,8 @@ class _NodesPageState extends State<NodesPage> {
   late int _generation;
   List<ProxyNode>? _nodesSnapshot;
   late String _searchText;
+  List<ProxyNode> _latestVisible = const [];
+  List<String> _latestSelected = const [];
 
   PreviewController get controller => widget.controller;
 
@@ -129,6 +131,7 @@ class _NodesPageState extends State<NodesPage> {
     _nodesSnapshot = controller.nodes;
     _searchText = widget.search.text;
     widget.search.addListener(_searchChanged);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
   }
 
   @override
@@ -162,6 +165,7 @@ class _NodesPageState extends State<NodesPage> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     widget.search.removeListener(_searchChanged);
     _pageFocus.dispose();
     super.dispose();
@@ -234,26 +238,22 @@ class _NodesPageState extends State<NodesPage> {
     });
   }
 
-  String? _targetSubscriptionIdForPaste(List<ProxyNode> visible) {
-    final selectedSubs = <String>{};
-    for (final node in visible) {
-      if (_selected.contains(node.id) && node.subscriptionId != null) {
-        selectedSubs.add(node.subscriptionId!);
-      }
-    }
-    if (selectedSubs.length == 1) return selectedSubs.single;
-    final currentSub = controller.currentNode?.subscriptionId;
-    if (currentSub != null && currentSub.isNotEmpty) return currentSub;
-    final allSubs = {
-      for (final node in controller.nodes ?? const <ProxyNode>[])
-        if (node.subscriptionId != null) node.subscriptionId!,
-    };
-    return allSubs.length == 1 ? allSubs.single : null;
-  }
+  Set<String> _selectedSubscriptionIds(List<ProxyNode> visible) => {
+    for (final node in visible)
+      if (_selected.contains(node.id) && node.subscriptionId != null) node.subscriptionId!,
+  };
 
   Future<void> _pasteNodes(List<ProxyNode> visible) async {
     final append = widget.onAppendClipboard;
     if (!_canBatch || append == null) return;
+    final selectedSubs = _selectedSubscriptionIds(visible);
+    if (selectedSubs.length > 1) {
+      _notice(context.tr(
+        '已选节点属于多个配置，请先取消跨配置选择后再粘贴。',
+        'Selected nodes belong to multiple profiles.',
+      ));
+      return;
+    }
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
     if (text == null || text.isEmpty) {
       if (mounted) _notice(context.tr('剪贴板里没有节点分享链接。', 'Clipboard has no node links.'));
@@ -261,58 +261,62 @@ class _NodesPageState extends State<NodesPage> {
     }
     setState(() => _mutating = true);
     try {
-      await append(text, subscriptionId: _targetSubscriptionIdForPaste(visible));
+      await append(text, subscriptionId: selectedSubs.length == 1 ? selectedSubs.single : null);
     } finally {
       if (mounted) setState(() => _mutating = false);
     }
   }
 
-  KeyEventResult _onKeyEvent(
-    KeyEvent event,
-    List<ProxyNode> visible,
-    List<String> selected,
-  ) {
-    if (event is! KeyDownEvent ||
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted ||
+        !TickerMode.of(context) ||
+        (_isMihomo && !_mihomoManageNodes) ||
+        event is! KeyDownEvent ||
         _readOnly ||
         _changing ||
         ModalRoute.of(context)?.isCurrent == false ||
         widget.searchFocus.hasFocus ||
         simpleEditingText()) {
-      return KeyEventResult.ignored;
+      return false;
     }
     final keyboard = HardwareKeyboard.instance;
     final modifier = keyboard.isControlPressed || keyboard.isMetaPressed;
-    if (modifier && event.logicalKey == LogicalKeyboardKey.keyA) {
-      _selectAll(visible);
-      return KeyEventResult.handled;
+    if (modifier &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyA) {
+      _selectAll(_latestVisible);
+      return true;
     }
     if (modifier &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed &&
         event.logicalKey == LogicalKeyboardKey.keyV &&
         widget.onAppendClipboard != null &&
         _canBatch) {
-      unawaited(_pasteNodes(visible));
-      return KeyEventResult.handled;
+      unawaited(_pasteNodes(_latestVisible));
+      return true;
     }
-    if (selected.isEmpty ||
+    if (_latestSelected.isEmpty ||
         !_canBatch ||
         _copying ||
         keyboard.isAltPressed ||
         keyboard.isShiftPressed) {
-      return KeyEventResult.ignored;
+      return false;
     }
     if (modifier &&
         event.logicalKey == LogicalKeyboardKey.keyC &&
         widget.onCopyNodes != null) {
-      unawaited(_copy(selected));
-      return KeyEventResult.handled;
+      unawaited(_copy(_latestSelected));
+      return true;
     }
     if (!modifier &&
         event.logicalKey == LogicalKeyboardKey.delete &&
         widget.onDeleteNodes != null) {
-      unawaited(_delete(selected));
-      return KeyEventResult.handled;
+      unawaited(_delete(_latestSelected));
+      return true;
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   Future<void> _probe(List<String> ids, {required bool ping}) async {
@@ -591,6 +595,8 @@ class _NodesPageState extends State<NodesPage> {
       for (final node in visible)
         if (_selected.contains(node.id)) node.id,
     ];
+    _latestVisible = visible;
+    _latestSelected = selected;
     final useGrid = widget.grid &&
         MediaQuery.sizeOf(context).width >= 680 &&
         MediaQuery.textScalerOf(context).scale(1) <= 1.25;
@@ -598,8 +604,6 @@ class _NodesPageState extends State<NodesPage> {
 
     return Focus(
       focusNode: _pageFocus,
-      autofocus: true,
-      onKeyEvent: (_, event) => _onKeyEvent(event, visible, selected),
       child: CustomScrollView(
         key: const PageStorageKey('nodes'),
         slivers: [
@@ -1605,30 +1609,53 @@ class _ImportDialog extends StatefulWidget {
 class _ImportDialogState extends State<_ImportDialog> {
   final _name = TextEditingController();
   final _text = TextEditingController();
+  late bool _appendToCurrent = (widget.controller.nodes?.isNotEmpty ?? false) &&
+      widget.controller.status.value?.runtimeProfileId == null;
   bool _submitting = false;
   String? _error;
 
+  bool get _hasExistingSubscription =>
+      (widget.controller.nodes?.isNotEmpty ?? false) &&
+      widget.controller.status.value?.runtimeProfileId == null;
+
   Future<void> _submit() async {
     if (_submitting) return;
-    if (_text.text.trim().isEmpty) {
+    final payload = _text.text.trim();
+    if (payload.isEmpty) {
       setState(() => _error = context.tr('请粘贴要导入的节点或配置文本。', 'Paste node links or config text.'));
+      return;
+    }
+    if (!_appendToCurrent && !widget.controller.canImport) {
+      setState(() => _error = context.tr(
+        '新建配置需先停止代理，或切换为“追加到当前订阅”。',
+        'Stop proxy to create a new profile, or choose Append to current.',
+      ));
       return;
     }
     setState(() {
       _submitting = true;
       _error = null;
     });
-    final done = await widget.controller.importText(
-      _text.text,
-      name: _name.text.trim(),
-    );
+    final bool done;
+    if (_appendToCurrent) {
+      done = await widget.controller.appendClipboardNodes(payload) != null;
+    } else {
+      done = await widget.controller.importText(_text.text, name: _name.text.trim());
+    }
     if (!mounted) return;
     if (done) {
       Navigator.of(context).pop();
     } else {
       setState(() {
         _submitting = false;
-        _error = context.tr('导入未完成，请检查文本内容和代理状态。', 'Import failed. Check text and proxy state.');
+        _error = context.tr(
+          _appendToCurrent
+              ? '追加未完成，请检查节点分享链接格式和当前启用订阅。'
+              : '导入未完成，请检查文本内容和代理状态。',
+          _appendToCurrent
+              ? 'Append failed. Check share links and active subscription.'
+              : 'Import failed. Check text and proxy state.',
+        );
       });
     }
   }
@@ -1650,17 +1677,44 @@ class _ImportDialogState extends State<_ImportDialog> {
         constraints: const BoxConstraints(maxWidth: 500, minWidth: 260),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: _name,
-              enabled: !_submitting,
-              maxLength: 96,
-              decoration: InputDecoration(
-                labelText: context.tr('配置名称（可选）', 'Profile name (optional)'),
-                counterText: '',
+            if (_hasExistingSubscription) ...[
+              SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment(
+                    value: true,
+                    icon: const Icon(Icons.playlist_add_rounded, size: 16),
+                    label: Text(context.tr('追加到当前订阅', 'Append to active')),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+                    label: Text(context.tr('新建配置', 'New profile')),
+                  ),
+                ],
+                selected: {_appendToCurrent},
+                onSelectionChanged: _submitting
+                    ? null
+                    : (next) => setState(() {
+                          _appendToCurrent = next.single;
+                          _error = null;
+                        }),
               ),
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
+            ],
+            if (!_appendToCurrent) ...[
+              TextField(
+                controller: _name,
+                enabled: !_submitting,
+                maxLength: 96,
+                decoration: InputDecoration(
+                  labelText: context.tr('配置名称（可选）', 'Profile name (optional)'),
+                  counterText: '',
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             TextField(
               autofocus: true,
               enabled: !_submitting,
@@ -1670,9 +1724,14 @@ class _ImportDialogState extends State<_ImportDialog> {
               minLines: 5,
               maxLines: 10,
               decoration: InputDecoration(
-                labelText: context.tr('节点或配置文本', 'Node links or config'),
-                hintText: context.tr('粘贴节点链接、Clash YAML 或 sing-box JSON',
-                    'Paste share URIs, Clash YAML, or sing-box JSON'),
+                labelText: _appendToCurrent
+                    ? context.tr('节点分享链接', 'Node share links')
+                    : context.tr('节点或配置文本', 'Node links or config'),
+                hintText: _appendToCurrent
+                    ? context.tr('每行一条分享链接（支持 vless/vmess/trojan/ss/hy2 等）',
+                        'One share URI per line (vless/vmess/trojan/ss/hy2, etc.)')
+                    : context.tr('粘贴节点链接、Clash YAML 或 sing-box JSON',
+                        'Paste share URIs, Clash YAML, or sing-box JSON'),
                 alignLabelWithHint: true,
                 errorText: _error,
                 errorMaxLines: 3,
@@ -1690,7 +1749,9 @@ class _ImportDialogState extends State<_ImportDialog> {
           onPressed: _submitting ? null : _submit,
           child: _submitting
               ? const Spinner(label: '正在导入')
-              : Text(context.tr('导入', 'Import')),
+              : Text(_appendToCurrent
+                  ? context.tr('追加节点', 'Append')
+                  : context.tr('导入', 'Import')),
         ),
       ],
     ),

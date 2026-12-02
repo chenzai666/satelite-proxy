@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,13 +147,24 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
 - 重构深色无边框 Tonal 卡片层级与 seed 协调色调（22px 大圆角卡片、`StadiumBorder` 全圆角胶囊按钮与实色高亮分段控件），精简侧栏选中态（柔和底色 + 左侧 3px 主题指示条）。
 - 修复出口 IP 质量标签（`质量 优` 改为独立醒目的语义翠绿、`质量 风险` 改为语义正红，不再随粉/紫等强调色褪色），统一 `IP 信息` 胶囊尺寸并与属性标签对齐；同步优化延迟徽章、速率卡、服务卡与代理状态胶囊配色。
 - 移除常规运行时窗口标题栏的 `· 概览 · <节点数>` 调试后缀，还原简洁的 `Satelite` 标题（仅在 CI 验证环境下保留页面及节点计数以便自动化核对）。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.2 ]]; then
+    cat <<'EOF'
+0.3.2 布局对齐、节点追加与配置卡精简：
+
+- 概览网格等高对齐：所有双列卡片统一按 50% / 50% 中线与行内等高排版，消除左右状态区与服务状态卡、信息卡（如系统连接与配置订阅）以及流量统计与趋势卡的底部高低差。
+- 节点 `Ctrl+V` 与「导入节点」修复：修复切换页面未点击列表时 `Ctrl+V` / `Ctrl+A` / `Ctrl+C` / `Delete` 无响应的问题；顶部「导入节点」弹窗新增「追加到当前订阅 / 新建配置」切换（有节点时默认追加到当前启用订阅，代理运行中即可直接粘贴追加，且追加节点带 `appended_node_ids` 标记，不受订阅刷新覆盖）。
+- 配置页精简重构：精简顶部工具栏为轻量图标与单一主按钮，卡片改用紧凑 3/2/1 列等高排版，常用操作收进卡片右上角菜单，当前已启用配置以翠绿「已启用」胶囊标识。
+- 新增 **设置 → 应用 → 关联 `clash://` 与 `sing-box://` 协议** 一键开关（写入当前用户 `HKCU\Software\Classes` 协议关联）。
 
 EOF
   fi

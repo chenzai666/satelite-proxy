@@ -164,7 +164,7 @@ void main() {
 
     await tester.pumpWidget(_app(request));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('刷新订阅'));
+    await tester.tap(find.byTooltip('刷新订阅'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('选用').last);
     await tester.tap(find.text('选用').last);
@@ -216,7 +216,9 @@ void main() {
       }
     }));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('编辑').first);
+    await tester.tap(find.byTooltip('更多操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('编辑'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();

@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'dashboard_appearance.dart';
+import 'deep_link.dart';
 import 'settings_controls.dart';
 
 class AppSettingsPage extends StatefulWidget {
@@ -43,6 +46,23 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
 
   bool _saving = false;
   String? _error;
+  bool? _protocolRegistered;
+
+  @override
+  void initState() {
+    super.initState();
+    if (WindowsProtocolRegistry.supported) {
+      unawaited(WindowsProtocolRegistry.isRegistered().then((value) {
+        if (mounted) setState(() => _protocolRegistered = value);
+      }));
+    }
+  }
+
+  Future<void> _setProtocolAssociation(bool next) => _apply(() async {
+    await WindowsProtocolRegistry.setRegistered(next);
+    final actual = await WindowsProtocolRegistry.isRegistered();
+    if (mounted) setState(() => _protocolRegistered = actual);
+  });
 
   bool get _english => widget.settings['locale'] == 'en';
   bool get _enabled => !_saving && !widget.busy;
@@ -135,6 +155,19 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
       _toggle('find_process', _tr('解析进程名', 'Resolve process names'),
           _tr('在流量页显示连接的发起程序', 'Show the originating process on the traffic page'),
           fallback: true, generatedOnly: true),
+      if (WindowsProtocolRegistry.supported)
+        SwitchListTile(
+          key: const ValueKey('protocol_association'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(_tr('关联 clash:// 与 sing-box:// 协议',
+              'Register clash:// & sing-box:// protocols')),
+          subtitle: Text(_tr('浏览器一键导入订阅时直接拉起本应用',
+              'Handle browser one-click subscribe links directly')),
+          value: _protocolRegistered ?? false,
+          onChanged: _enabled && _protocolRegistered != null
+              ? _setProtocolAssociation
+              : null,
+        ),
     ],
   );
 

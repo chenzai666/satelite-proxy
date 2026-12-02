@@ -14,7 +14,7 @@ double _minimumRatePairWidth(BuildContext context) =>
 
 bool dashboardUsesTwoColumns(BuildContext context, double contentWidth) =>
     MediaQuery.sizeOf(context).width > 800 &&
-    (contentWidth - dashboardGap) * 10 / 19 >= _minimumRatePairWidth(context);
+    (contentWidth - dashboardGap) / 2 >= _minimumRatePairWidth(context);
 
 class DashboardPanel extends StatelessWidget {
   const DashboardPanel({
@@ -96,46 +96,54 @@ class DashboardRates extends StatelessWidget {
     required this.status,
     required this.samples,
     this.openTraffic,
+    this.maxWidth,
   });
 
   final ProxyStatus? status;
   final List<({int up, int down})> samples;
   final VoidCallback? openTraffic;
+  final double? maxWidth;
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final upload = _RateCard(
-        uploading: true,
-        rate: status?.uploadSpeed,
-        total: status?.uploadTotal,
-        running: status?.running,
-        samples: [for (final sample in samples) sample.up],
-        openTraffic: openTraffic,
-      );
-      final download = _RateCard(
-        uploading: false,
-        rate: status?.downloadSpeed,
-        total: status?.downloadTotal,
-        running: status?.running,
-        samples: [for (final sample in samples) sample.down],
-        openTraffic: openTraffic,
-      );
-      return constraints.maxWidth >= _minimumRatePairWidth(context)
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _layout(BuildContext context, double availableWidth) {
+    final upload = _RateCard(
+      uploading: true,
+      rate: status?.uploadSpeed,
+      total: status?.uploadTotal,
+      running: status?.running,
+      samples: [for (final sample in samples) sample.up],
+      openTraffic: openTraffic,
+    );
+    final download = _RateCard(
+      uploading: false,
+      rate: status?.downloadSpeed,
+      total: status?.downloadTotal,
+      running: status?.running,
+      samples: [for (final sample in samples) sample.down],
+      openTraffic: openTraffic,
+    );
+    return availableWidth >= _minimumRatePairWidth(context)
+        ? IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(child: upload),
                 const SizedBox(width: dashboardGap),
                 Expanded(child: download),
               ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [upload, const SizedBox(height: dashboardGap), download],
-            );
-    },
-  );
+            ),
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [upload, const SizedBox(height: dashboardGap), download],
+          );
+  }
+
+  @override
+  Widget build(BuildContext context) => maxWidth != null
+      ? _layout(context, maxWidth!)
+      : LayoutBuilder(
+          builder: (context, constraints) => _layout(context, constraints.maxWidth),
+        );
 }
 
 class _RateCard extends StatelessWidget {
@@ -284,13 +292,15 @@ class DashboardMetrics extends StatelessWidget {
         activeConnections: activeConnections,
       );
       return dashboardUsesTwoColumns(context, constraints.maxWidth)
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(flex: 115, child: stats),
-                const SizedBox(width: dashboardGap),
-                Expanded(flex: 100, child: trend),
-              ],
+          ? IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: stats),
+                  const SizedBox(width: dashboardGap),
+                  Expanded(child: trend),
+                ],
+              ),
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

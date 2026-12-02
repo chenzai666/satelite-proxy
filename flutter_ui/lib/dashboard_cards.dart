@@ -144,6 +144,11 @@ class DashboardInformation extends StatelessWidget {
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                ),
                 onPressed: copyEnv,
                 child: const Text('复制代理环境变量'),
               ),
@@ -158,12 +163,37 @@ class DashboardInformation extends StatelessWidget {
       final width = constraints.maxWidth;
       final scale = MediaQuery.textScalerOf(context).scale(1);
       final columns = width >= 1000 * scale ? 4 : width >= 440 * scale ? 2 : 1;
-      final cardWidth = (width - (columns - 1) * dashboardGap) / columns;
-      return Wrap(
-        spacing: dashboardGap,
-        runSpacing: dashboardGap,
+      if (columns == 1) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < cards.length; i++) ...[
+              if (i > 0) const SizedBox(height: dashboardGap),
+              cards[i],
+            ],
+          ],
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final card in cards) SizedBox(width: cardWidth, child: card),
+          for (var r = 0; r < cards.length; r += columns) ...[
+            if (r > 0) const SizedBox(height: dashboardGap),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var c = 0; c < columns; c++) ...[
+                    if (c > 0) const SizedBox(width: dashboardGap),
+                    if (r + c < cards.length)
+                      Expanded(child: cards[r + c])
+                    else
+                      const Expanded(child: SizedBox.shrink()),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       );
     });
