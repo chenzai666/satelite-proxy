@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -180,12 +180,23 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.4 ]]; then
+  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
     cat <<'EOF'
 0.3.4 退出体验优化：
 
 - 退出软件时主窗口立即隐藏，代理恢复、内核停止等清理改为后台完成（清理失败才会重新弹出窗口提示），不再出现窗口卡住等待的感觉；关闭到托盘改为先隐藏窗口再暂停界面动画，消除掉帧。
 - Rust 后端连接日志线程改为 25 毫秒粒度可中断等待，退出时不再被最长 500 毫秒的空闲/重连等待拖慢。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.5 ]]; then
+    cat <<'EOF'
+0.3.5 延迟测速流式体验与节点切换文案对齐正式版：
+
+- **非阻塞测速**：将 `test_node` / `test_nodes` / `ping_nodes` / `test_custom_nodes_latency` 与 `smart_switch_now` 迁至 Rust 后台异步任务并移出 Flutter 全局 `_run` 锁，测速或智能切换检测期间不再禁用「启动/停止代理」、切节点或切换路由/接管模式。
+- **逐节点实时回显**：测速结果通过无 `id` 的 `latency_result` IPC 事件实时逐条推送到前端，节点每测完一个立即刷新延迟数字并消隐该节点的加载环，不再干等整批测完。
+- **持久化和状态同步对齐正式版**：同步序列化 `latency_at` 并接入后台智能选点的 `node_latency_changed` 推送，补齐真延迟保护与细分失败原因标签；中途取消或退出软件时自动落盘已测完节点的结果，重启软件后无需反复重测，并在代理启动切换路由时自动检测当前节点延迟。
+- **概览文案对齐正式版**：快捷控制中的 `自动选择`（`关闭 / 内核 / 智能`）同步改为正式版 `节点切换`（`手动 / 自动 / 智能`）。
 
 EOF
   fi

@@ -88,6 +88,8 @@ struct NodeRow<'a> {
     subscription_name: &'a str,
     latency_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    latency_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     latency_method: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latency_error: Option<&'a str>,
@@ -317,6 +319,9 @@ fn serve_requests(
     let mut service_task = BackgroundRequest::default();
     let mut ip_task = BackgroundRequest::default();
     let mut metadata_task = BackgroundRequest::default();
+    let mut batch_latency_task = BackgroundRequest::default();
+    let mut single_latency_task = BackgroundRequest::default();
+    let mut smart_switch_task = BackgroundRequest::default();
     let rebuild_rules = |paths| {
         crate::rule_apply::request_preview_restart(state, runtime.handle(), apply_status, paths);
     };
@@ -331,6 +336,15 @@ fn serve_requests(
                 );
             }
         });
+    let latency_output = Arc::clone(&output);
+    let _latency_sink = crate::state::install_preview_latency_sink(Arc::new(move |changes| {
+        if let Ok(data) = serde_json::to_value(changes) {
+            let _ = write_reply(
+                &latency_output,
+                json!({"event": "node_latency_changed", "data": data}),
+            );
+        }
+    }));
     let mut line = Vec::new();
     while read_request_line(&mut input, &mut line)? {
         let parsed = serde_json::from_slice(&line);
@@ -347,16 +361,29 @@ fn serve_requests(
             }
         };
         let task = match request.method.as_str() {
-            "check_service_status" => Some(&mut service_task),
-            "exit_ip" => Some(&mut ip_task),
-            "ip_metadata" => Some(&mut metadata_task),
+            "check_service_status" => Some((&mut service_task, Some(Duration::from_secs(35)))),
+            "exit_ip" => Some((&mut ip_task, Some(Duration::from_secs(35)))),
+            "ip_metadata" => Some((&mut metadata_task, Some(Duration::from_secs(35)))),
+            "test_nodes" | "ping_nodes" | "test_custom_nodes_latency" => {
+                Some((&mut batch_latency_task, None))
+            }
+            "test_node" => Some((&mut single_latency_task, Some(Duration::from_secs(35)))),
+            "smart_switch_now" => Some((&mut smart_switch_task, Some(Duration::from_secs(45)))),
             _ => None,
         };
-        if let Some(task) = task {
-            if let Err(error) = task.start(state, runtime, &output, &request) {
+        if let Some((task, timeout)) = task {
+            if let Err(error) = task.start(state, runtime, &output, &request, timeout) {
                 write_reply(&output, json!({"id": request.id, "error": error}))?;
             }
             continue;
+        }
+        if request.method == "shutdown" {
+            service_task.abort();
+            ip_task.abort();
+            metadata_task.abort();
+            batch_latency_task.abort();
+            single_latency_task.abort();
+            smart_switch_task.abort();
         }
         let result = crate::flutter_rule_settings::dispatch(
             state,
@@ -427,13 +454,42 @@ struct MetadataRequest {
     ip: String,
 }
 
+fn emit_latency_result(
+    output: &Mutex<impl Write>,
+    result: &crate::services::latency::LatencyResult,
+    custom: bool,
+) {
+    let _ = write_reply(
+        output,
+        json!({
+            "event": "latency_result",
+            "data": {
+                "id": result.id,
+                "name": result.name,
+                "latency_ms": result.latency_ms,
+                "error": result.error,
+                "tested_at": result.tested_at,
+                "method": result.method,
+                "custom": custom,
+            }
+        }),
+    );
+}
+
 impl BackgroundRequest {
+    fn abort(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+
     fn start(
         &mut self,
         state: &Arc<AppState>,
         runtime: &tokio::runtime::Runtime,
         output: &Arc<Mutex<impl Write + Send + 'static>>,
         request: &Request,
+        timeout: Option<Duration>,
     ) -> Result<(), String> {
         if self.0.as_ref().is_some_and(|task| !task.is_finished()) {
             return Err("检测正在进行".into());
@@ -444,7 +500,7 @@ impl BackgroundRequest {
         let state = Arc::clone(state);
         let output = Arc::clone(output);
         self.0 = Some(runtime.spawn(async move {
-            let checked = tokio::time::timeout(Duration::from_secs(35), async {
+            let run = async {
                 match method.as_str() {
                     "check_service_status" => {
                         let ids = service_ids(&params)?;
@@ -463,14 +519,66 @@ impl BackgroundRequest {
                             MetadataRequest::deserialize(params).map_err(|_| "IP 信息参数无效")?;
                         serialize(crate::commands::get_ip_metadata(&state, &input.ip).await?)
                     }
+                    "test_nodes" => {
+                        let ids = crate::flutter_nodes::parse_node_ids(&params)?;
+                        crate::flutter_nodes::test_nodes_streaming(
+                            Arc::clone(&state),
+                            ids,
+                            false,
+                            |result| emit_latency_result(&output, result, false),
+                        )
+                        .await
+                    }
+                    "ping_nodes" => {
+                        let ids = crate::flutter_nodes::parse_node_ids(&params)?;
+                        crate::flutter_nodes::test_nodes_streaming(
+                            Arc::clone(&state),
+                            ids,
+                            true,
+                            |result| emit_latency_result(&output, result, false),
+                        )
+                        .await
+                    }
+                    "test_custom_nodes_latency" => {
+                        let timeout_ms =
+                            crate::flutter_simple::parse_custom_latency_timeout(&params)?;
+                        serialize(
+                            crate::commands::test_custom_nodes_for_state(
+                                &state,
+                                timeout_ms,
+                                |result| emit_latency_result(&output, result, true),
+                            )
+                            .await?,
+                        )
+                    }
+                    "test_node" => {
+                        let node_id = params["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty() && id.len() <= 128)
+                            .ok_or_else(|| "节点标识无效".to_string())?
+                            .to_string();
+                        crate::flutter_nodes::test_single_node_streaming(
+                            Arc::clone(&state),
+                            node_id,
+                            |result| emit_latency_result(&output, result, false),
+                        )
+                        .await
+                    }
+                    "smart_switch_now" => {
+                        serialize(crate::smart_switch::select_best_now(&state).await?)
+                    }
                     _ => Err("检测参数无效".into()),
                 }
-            })
-            .await;
+            };
+            let checked = match timeout {
+                Some(limit) => tokio::time::timeout(limit, run)
+                    .await
+                    .unwrap_or_else(|_| Err("检测超时".into())),
+                None => run.await,
+            };
             let reply = match checked {
-                Ok(Ok(batch)) => json!({"id": id, "result": batch}),
-                Ok(Err(error)) => json!({"id": id, "error": error}),
-                Err(_) => json!({"id": id, "error": "检测超时"}),
+                Ok(batch) => json!({"id": id, "result": batch}),
+                Err(error) => json!({"id": id, "error": error}),
             };
             let _ = write_reply(&output, reply);
         }));
@@ -600,9 +708,6 @@ fn handle_request(
                 .restart_proxy(state.resource_dir.as_deref())
                 .map_err(|error| error.to_string())?,
         ),
-        "smart_switch_now" => {
-            serialize(runtime.block_on(crate::smart_switch::select_best_now(state))?)
-        }
         method
             if method.starts_with("dns_")
                 || method.starts_with("hosts_")
@@ -699,9 +804,7 @@ fn handle_request(
             &request.params,
             rebuild,
         )),
-        "test_nodes"
-        | "ping_nodes"
-        | "append_clipboard_nodes"
+        "append_clipboard_nodes"
         | "copy_nodes"
         | "delete_nodes"
         | "reorder_nodes"
@@ -718,7 +821,6 @@ fn handle_request(
         | "list_node_ids"
         | "list_subscription_nodes"
         | "list_custom_config_nodes"
-        | "test_custom_nodes_latency"
         | "add_subscription_node"
         | "list_mihomo_proxy_groups"
         | "select_mihomo_proxy_group"
@@ -734,17 +836,6 @@ fn handle_request(
         ),
         "traffic_read" | "traffic_close_all" | "traffic_clear_history" => {
             crate::flutter_traffic::dispatch(state, &request.method, &request.params)
-        }
-        "test_node" => {
-            let id = node_id()?.to_string();
-            let result = runtime.block_on(crate::commands::run_latency_test(
-                state,
-                Some(vec![id]),
-                Some(4000),
-                |_| {},
-            ))?;
-            let row = result.results.first().ok_or("未找到节点")?;
-            serialize(row)
         }
         "shutdown" => {
             state.stop_proxy().map_err(|e| e.to_string())?;
@@ -970,6 +1061,7 @@ fn list_nodes(state: &AppState) -> Result<Value, String> {
                         subscription_id: &row.subscription_id,
                         subscription_name: names.get(row.subscription_id.as_str())?,
                         latency_ms: row.node.latency_ms,
+                        latency_at: row.node.latency_at,
                         latency_method: row.latency_method.as_deref(),
                         latency_error: row.latency_error.as_deref(),
                         favorite: store.favorite_nodes.contains(&row.node.id),
@@ -1102,5 +1194,55 @@ mod tests {
         assert_eq!(frame["data"]["total"], 30_000_000);
         assert_eq!(frame["data"]["percent"], 42);
         assert_eq!(frame["data"]["via_proxy"], true);
+    }
+
+    #[test]
+    fn latency_event_frames_have_no_id_and_preserve_fields() {
+        let mut buffer = Vec::new();
+        {
+            let output = Mutex::new(&mut buffer);
+            let result = crate::services::latency::LatencyResult {
+                id: "node-1".into(),
+                name: "HK 01".into(),
+                latency_ms: Some(88),
+                error: None,
+                tested_at: 1_700_000_000,
+                method: "clash_api".into(),
+            };
+            emit_latency_result(&output, &result, false);
+        }
+        let frame: Value = serde_json::from_slice(&buffer).unwrap();
+        assert!(frame.get("id").is_none());
+        assert_eq!(frame["event"], "latency_result");
+        assert_eq!(frame["data"]["id"], "node-1");
+        assert_eq!(frame["data"]["latency_ms"], 88);
+        assert_eq!(frame["data"]["tested_at"], 1_700_000_000);
+        assert_eq!(frame["data"]["method"], "clash_api");
+        assert_eq!(frame["data"]["custom"], false);
+
+        let mut changed_buf = Vec::new();
+        {
+            let output = Mutex::new(&mut changed_buf);
+            let changes = vec![crate::state::NodeLatencyChange {
+                id: "node-2".into(),
+                name: "JP 02".into(),
+                latency_ms: None,
+                latency_at: Some(1_700_000_010),
+                latency_error: Some("timeout: timed out".into()),
+                method: "singbox_http".into(),
+            }];
+            write_reply(
+                &output,
+                json!({"event": "node_latency_changed", "data": serialize(changes).unwrap()}),
+            )
+            .unwrap();
+        }
+        let changed: Value = serde_json::from_slice(&changed_buf).unwrap();
+        assert!(changed.get("id").is_none());
+        assert_eq!(changed["event"], "node_latency_changed");
+        assert_eq!(changed["data"][0]["id"], "node-2");
+        assert_eq!(changed["data"][0]["latency_at"], 1_700_000_010);
+        assert_eq!(changed["data"][0]["latency_error"], "timeout: timed out");
+        assert_eq!(changed["data"][0]["method"], "singbox_http");
     }
 }

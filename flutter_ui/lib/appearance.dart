@@ -395,6 +395,7 @@ class FlLatencyBadge extends StatelessWidget {
     this.hasError = false,
     this.testing = false,
     this.errorHint,
+    this.tooltip,
     this.onTap,
   });
 
@@ -403,6 +404,7 @@ class FlLatencyBadge extends StatelessWidget {
   final bool hasError;
   final bool testing;
   final String? errorHint;
+  final String? tooltip;
   final VoidCallback? onTap;
 
   @override
@@ -453,12 +455,17 @@ class FlLatencyBadge extends StatelessWidget {
         ),
       ),
     );
-    if (onTap == null) return pill;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: pill,
-    );
+    final widget = onTap == null
+        ? pill
+        : InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(999),
+            child: pill,
+          );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: widget);
+    }
+    return widget;
   }
 }
 

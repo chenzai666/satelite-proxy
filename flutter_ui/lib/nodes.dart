@@ -117,12 +117,23 @@ class _NodesPageState extends State<NodesPage> {
 
   bool get _changing => _mutating || _confirming || _editing;
   bool get _canBatch => !_readOnly && controller.canAct && !_changing;
+  bool get _isProbing => _testing.isNotEmpty || controller.probingBatch;
+  int get _probingCount =>
+      _testing.isNotEmpty ? _testing.length : controller.probingNodeIds.length;
+  bool _isNodeTesting(String id) =>
+      _testing.contains(id) ||
+      controller.probingNodeIds.contains(id) ||
+      controller.testingNode == id;
   bool get _canDrag =>
       _canBatch &&
       !_copying &&
-      _testing.isEmpty &&
+      !_isProbing &&
       widget.onReorderNodes != null &&
       widget.groupBy == NodeGroupBy.defaultOrder;
+
+  void _controllerChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -130,6 +141,7 @@ class _NodesPageState extends State<NodesPage> {
     _generation = controller.backendGeneration;
     _nodesSnapshot = controller.nodes;
     _searchText = widget.search.text;
+    controller.addListener(_controllerChanged);
     widget.search.addListener(_searchChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
   }
@@ -142,6 +154,10 @@ class _NodesPageState extends State<NodesPage> {
       widget.search.addListener(_searchChanged);
       _searchText = widget.search.text;
       _selected.clear();
+    }
+    if (!identical(oldWidget.controller, controller)) {
+      oldWidget.controller.removeListener(_controllerChanged);
+      controller.addListener(_controllerChanged);
     }
     if (!identical(oldWidget.controller, controller) ||
         _generation != controller.backendGeneration) {
@@ -165,6 +181,7 @@ class _NodesPageState extends State<NodesPage> {
 
   @override
   void dispose() {
+    controller.removeListener(_controllerChanged);
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     widget.search.removeListener(_searchChanged);
     _pageFocus.dispose();
@@ -190,18 +207,8 @@ class _NodesPageState extends State<NodesPage> {
             node.subscription?.toLowerCase().contains(query) == true);
   });
 
-  LatencyReading? _readingFor(ProxyNode node) {
-    final live = _readings[node.id] ?? controller.readingFor(node.id);
-    if (live != null) return live;
-    if (node.latency != null || node.latencyError != null) {
-      return LatencyReading.fromJson({
-        'latency_ms': node.latency,
-        'method': node.latencyMethod,
-        'error': node.latencyError,
-      });
-    }
-    return null;
-  }
+  LatencyReading? _readingFor(ProxyNode node) =>
+      _readings[node.id] ?? controller.readingFor(node.id);
 
   String _nodeName(String id) {
     for (final node in controller.nodes ?? const <ProxyNode>[]) {
@@ -325,9 +332,15 @@ class _NodesPageState extends State<NodesPage> {
 
   Future<void> _probe(List<String> ids, {required bool ping}) async {
     final run = ping ? widget.onPingNodes : widget.onTestNodes;
-    if (!_canBatch || ids.isEmpty || _testing.isNotEmpty) return;
+    if (!_canBatch || ids.isEmpty || _isProbing) return;
     if (run == null) {
       if (!ping && ids.length == 1) await controller.testNode(ids.single);
+      return;
+    }
+    final usesController =
+        run == controller.testNodes || run == controller.pingNodes;
+    if (usesController) {
+      await run(ids);
       return;
     }
     final generation = _generation;
@@ -662,8 +675,8 @@ class _NodesPageState extends State<NodesPage> {
                 child: _GroupHeader(
                   group: group,
                   collapsed: widget.collapsedGroups.contains(group.key),
-                  testing: group.nodes.any((n) => _testing.contains(n.id)),
-                  canProbe: _canBatch && _testing.isEmpty,
+                  testing: group.nodes.any((n) => _isNodeTesting(n.id)),
+                  canProbe: _canBatch && !_isProbing,
                   onToggle: () => _toggleGroupCollapsed(group.key),
                   onDelayTest: widget.onTestNodes == null
                       ? null
@@ -750,10 +763,10 @@ class _NodesPageState extends State<NodesPage> {
                         minimumSize: const Size(0, 38),
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                       ),
-                      onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
+                      onPressed: _canBatch && !_isProbing && widget.onTestNodes != null
                           ? () => _probe(visibleIds, ping: false)
                           : null,
-                      icon: _testing.isNotEmpty
+                      icon: _isProbing
                           ? const Spinner()
                           : const Icon(Icons.bolt_rounded, size: 17),
                       label: Text(context.tr('测速', 'Test')),
@@ -768,7 +781,7 @@ class _NodesPageState extends State<NodesPage> {
                           minimumSize: const Size(0, 38),
                           padding: const EdgeInsets.symmetric(horizontal: 11),
                         ),
-                        onPressed: _canBatch && _testing.isEmpty
+                        onPressed: _canBatch && !_isProbing
                             ? () => _probe(visibleIds, ping: true)
                             : null,
                         icon: const Icon(Icons.network_ping_rounded, size: 16),
@@ -957,17 +970,17 @@ class _NodesPageState extends State<NodesPage> {
             ),
             OutlinedButton(
               style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
-              onPressed: _canBatch && _testing.isEmpty && widget.onTestNodes != null
+              onPressed: _canBatch && !_isProbing && widget.onTestNodes != null
                   ? () => _probe(selected, ping: false)
                   : null,
-              child: Text(_testing.isEmpty
+              child: Text(!_isProbing
                   ? context.tr('批量测速', 'Test selected')
-                  : context.tr('测速中（${_testing.length}）', 'Testing (${_testing.length})')),
+                  : context.tr('测速中（$_probingCount）', 'Testing ($_probingCount)')),
             ),
             if (widget.onPingNodes != null)
               OutlinedButton(
                 style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
-                onPressed: _canBatch && _testing.isEmpty
+                onPressed: _canBatch && !_isProbing
                     ? () => _probe(selected, ping: true)
                     : null,
                 child: const Text('Ping'),
@@ -1019,13 +1032,13 @@ class _NodesPageState extends State<NodesPage> {
         batchSelected: _selected.contains(node.id),
         showCheckbox: !_readOnly && _batchMode,
         reading: _readingFor(node),
-        testing: _testing.contains(node.id) || controller.testingNode == node.id,
+        testing: _isNodeTesting(node.id),
         canAct: _canBatch,
         canRequest: !_readOnly && !_changing && controller.canRequest,
         onTap: !_readOnly && !_changing ? () => _handleCardTap(node) : null,
         onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
-        onTest: _canBatch && _testing.isEmpty ? () => _probe([node.id], ping: false) : null,
-        onPing: _canBatch && _testing.isEmpty && widget.onPingNodes != null
+        onTest: _canBatch && !_isProbing ? () => _probe([node.id], ping: false) : null,
+        onPing: _canBatch && !_isProbing && widget.onPingNodes != null
             ? () => _probe([node.id], ping: true)
             : null,
         showEdit: !_readOnly && widget.onNodeEditorRequest != null,
@@ -1328,6 +1341,8 @@ class _FlNodeCard extends StatelessWidget {
       milliseconds: reading?.milliseconds ?? node.latency,
       isTcp: reading?.isTcp ?? false,
       hasError: reading?.hasError ?? false,
+      errorHint: reading?.failureLabel(english: context.isEn),
+      tooltip: reading?.errorDetail ?? reading?.failureLabel(english: context.isEn),
       testing: testing,
       onTap: onTest,
     );

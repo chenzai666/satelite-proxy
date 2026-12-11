@@ -60,8 +60,9 @@ class DashboardInformation extends StatelessWidget {
     final lookup = controller.exitLookup;
     final id = status?.currentNodeId;
     final reading = id == null ? null : controller.readingFor(id);
-    final latency = reading == null ? controller.currentNode?.latency : reading.milliseconds;
-    final measuring = id != null && controller.testingNode == id;
+    final latency = reading?.milliseconds;
+    final measuring = id != null &&
+        (controller.testingNode == id || controller.probingNodeIds.contains(id));
     final cards = [
       _InformationCard(
         key: const ValueKey('dashboard-core-card'),
@@ -79,10 +80,11 @@ class DashboardInformation extends StatelessWidget {
         listenable: lookup,
         builder: (context, _) {
           final exit = lookup.info;
-          final delay = switch (latency) {
-            final value? when value >= 0 && reading?.hasError != true =>
+          final delay = switch ((latency, reading?.hasError == true)) {
+            (final value?, false) when value >= 0 =>
               '$value ms${reading?.isTcp == true ? ' · TCP' : ''}',
-            _ => reading != null || latency != null ? '检测失败' : '—',
+            (_, true) => reading?.failureLabel() ?? '检测失败',
+            _ => '—',
           };
           return _InformationCard(
             key: const ValueKey('dashboard-network-card'),

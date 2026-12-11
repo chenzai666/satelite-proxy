@@ -5,11 +5,13 @@ use crate::commands::{
 use crate::domain::{ManualNodeDraft, Protocol, SubscriptionView};
 use crate::error::{AppError, AppResult};
 use crate::services::import::{import_from_node, ImportOutcome};
+use crate::services::latency::LatencyResult;
 use crate::state::AppState;
 use crate::storage::AppStore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +19,7 @@ struct NodeIds {
     ids: Vec<String>,
 }
 
-fn node_ids(params: &Value) -> Result<Vec<String>, String> {
+pub(crate) fn parse_node_ids(params: &Value) -> Result<Vec<String>, String> {
     let NodeIds { ids } = NodeIds::deserialize(params).map_err(|_| "节点批量参数无效")?;
     let mut seen = HashSet::new();
     if ids.is_empty()
@@ -42,7 +44,7 @@ fn require_writable(store: &AppStore) -> AppResult<()> {
 
 pub(crate) fn dispatch(
     state: &AppState,
-    runtime: &tokio::runtime::Runtime,
+    _runtime: &tokio::runtime::Runtime,
     method: &str,
     params: &Value,
     rebuild: &(dyn Fn() + Sync),
@@ -56,7 +58,7 @@ pub(crate) fn dispatch(
     if method == "append_clipboard_nodes" {
         return append_clipboard(state, params, rebuild);
     }
-    let ids = node_ids(params)?;
+    let ids = parse_node_ids(params)?;
     if state.is_core_transitioning() {
         return Err("内核正在切换，请稍候".into());
     }
@@ -64,8 +66,6 @@ pub(crate) fn dispatch(
         .with_store(require_writable)
         .map_err(|e| e.to_string())?;
     match method {
-        "test_nodes" => test_nodes(state, runtime, ids, false),
-        "ping_nodes" => test_nodes(state, runtime, ids, true),
         "copy_nodes" => {
             let links = ids
                 .iter()
@@ -343,17 +343,61 @@ fn append_clipboard(
     }))
 }
 
-fn test_nodes(
-    state: &AppState,
-    runtime: &tokio::runtime::Runtime,
+struct PartialLatencyFlush {
+    state: Arc<AppState>,
+    collected: Arc<Mutex<Vec<LatencyResult>>>,
+    completed: bool,
+}
+
+impl Drop for PartialLatencyFlush {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let rows = {
+            let mut guard = self
+                .collected
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        if !rows.is_empty() {
+            let _ = self.state.try_apply_latency_results(&rows);
+        }
+    }
+}
+
+pub(crate) async fn test_nodes_streaming(
+    state: Arc<AppState>,
     ids: Vec<String>,
     ping_only: bool,
+    on_result: impl Fn(&LatencyResult) + Send + Sync,
 ) -> Result<Value, String> {
-    let batch = if ping_only {
-        runtime.block_on(run_ping_test(state, Some(ids), Some(3000), |_| {}))?
-    } else {
-        runtime.block_on(run_latency_test(state, Some(ids), Some(3000), |_| {}))?
+    if state.is_core_transitioning() {
+        return Err("内核正在切换，请稍候".into());
+    }
+    state
+        .with_store(require_writable)
+        .map_err(|e| e.to_string())?;
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let mut guard = PartialLatencyFlush {
+        state: Arc::clone(&state),
+        collected: Arc::clone(&collected),
+        completed: false,
     };
+    let collect_sink = |result: &LatencyResult| {
+        collected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(result.clone());
+        on_result(result);
+    };
+    let batch = if ping_only {
+        run_ping_test(&state, Some(ids), Some(3000), collect_sink).await?
+    } else {
+        run_latency_test(&state, Some(ids), Some(3000), collect_sink).await?
+    };
+    guard.completed = true;
     let tested: HashSet<&str> = batch.results.iter().map(|row| row.id.as_str()).collect();
     // The store retains real latency when a later probe only measures TCP.
     let readings = state
@@ -366,6 +410,7 @@ fn test_nodes(
                     json!({
                         "id": row.node.id,
                         "latency_ms": row.node.latency_ms,
+                        "latency_at": row.node.latency_at,
                         "method": row.latency_method,
                         "error": row.latency_error,
                     })
@@ -376,6 +421,38 @@ fn test_nodes(
     let mut reply = serde_json::to_value(&batch).map_err(|e| e.to_string())?;
     reply["readings"] = Value::Array(readings);
     Ok(reply)
+}
+
+pub(crate) async fn test_single_node_streaming(
+    state: Arc<AppState>,
+    id: String,
+    on_result: impl Fn(&LatencyResult) + Send + Sync,
+) -> Result<Value, String> {
+    if state.is_core_transitioning() {
+        return Err("内核正在切换，请稍候".into());
+    }
+    let batch = run_latency_test(&state, Some(vec![id.clone()]), Some(3000), |result| {
+        on_result(result);
+    })
+    .await?;
+    let reading = state
+        .with_store(|store| {
+            Ok(store.nodes.iter().find(|row| row.node.id == id).map(|row| {
+                json!({
+                    "id": row.node.id,
+                    "latency_ms": row.node.latency_ms,
+                    "latency_at": row.node.latency_at,
+                    "method": row.latency_method,
+                    "error": row.latency_error,
+                })
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(reading) = reading {
+        return Ok(reading);
+    }
+    let row = batch.results.first().ok_or("未找到节点")?;
+    serde_json::to_value(row).map_err(|e| e.to_string())
 }
 
 fn delete_nodes(
@@ -503,5 +580,72 @@ mod tests {
             editor_reply(Err(err)),
             json!({"ok": false, "code": "storage_error"})
         );
+    }
+
+    #[test]
+    fn partial_latency_flush_persists_incomplete_results_on_drop() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "satelite-partial-latency-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _cleanup = TempDirGuard(root.clone());
+        let state = Arc::new(AppState::load(root, None).unwrap());
+        let node_id = state
+            .with_store_mut(|store| {
+                store.subscriptions.clear();
+                store.nodes.clear();
+                persist_editor_node(store, manual_socks_profile("flush"), None)?;
+                Ok(store.nodes[0].node.id.clone())
+            })
+            .unwrap();
+
+        {
+            let collected = Arc::new(Mutex::new(vec![LatencyResult {
+                id: node_id.clone(),
+                name: "flush".into(),
+                latency_ms: Some(42),
+                error: None,
+                tested_at: 100,
+                method: "tcp".into(),
+            }]));
+            let _guard = PartialLatencyFlush {
+                state: Arc::clone(&state),
+                collected,
+                completed: false,
+            };
+        }
+        let latency = state
+            .with_store(|store| Ok(store.nodes[0].node.latency_ms))
+            .unwrap();
+        assert_eq!(latency, Some(42));
+
+        {
+            let collected = Arc::new(Mutex::new(vec![LatencyResult {
+                id: node_id,
+                name: "flush".into(),
+                latency_ms: Some(99),
+                error: None,
+                tested_at: 200,
+                method: "tcp".into(),
+            }]));
+            let _guard = PartialLatencyFlush {
+                state: Arc::clone(&state),
+                collected,
+                completed: true,
+            };
+        }
+        let latency_after = state
+            .with_store(|store| Ok(store.nodes[0].node.latency_ms))
+            .unwrap();
+        assert_eq!(latency_after, Some(42));
     }
 }

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory)][string]$WorkDir)
 
 . "$PSScriptRoot/Common.ps1"
@@ -75,18 +75,27 @@ function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null,
     $request = @{ id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Depth 64 -Compress
     $Process.StandardInput.WriteLine($request)
     $Process.StandardInput.Flush()
-    $line = $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds($TimeoutSeconds)).GetAwaiter().GetResult()
-    if (-not $line) { throw "后端 IPC $Method 未应答。" }
-    $reply = $line | ConvertFrom-Json -AsHashtable
-    if ($ExpectError) {
-        if ($reply.id -ne $Id -or -not $reply.Contains('error') -or
-            $reply.error -isnot [string] -or $reply.Contains('result')) {
-            throw "后端 IPC $Method 未拒绝无效请求。"
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $deadline = [TimeSpan]::FromSeconds($TimeoutSeconds)
+    while ($true) {
+        $remaining = $deadline - $watch.Elapsed
+        if ($remaining -le [TimeSpan]::Zero) { throw "后端 IPC $Method 超时。" }
+        $line = $Process.StandardOutput.ReadLineAsync().WaitAsync($remaining).GetAwaiter().GetResult()
+        if (-not $line) { throw "后端 IPC $Method 未应答。" }
+        $reply = $line | ConvertFrom-Json -AsHashtable
+        if ($reply.Contains('event') -and -not $reply.Contains('id')) {
+            continue
         }
-        return
+        if ($ExpectError) {
+            if ($reply.id -ne $Id -or -not $reply.Contains('error') -or
+                $reply.error -isnot [string] -or $reply.Contains('result')) {
+                throw "后端 IPC $Method 未拒绝无效请求。"
+            }
+            return
+        }
+        if ($reply.id -ne $Id -or -not $reply.Contains('result')) { throw "后端 IPC $Method 失败：$line" }
+        return ,$reply.result
     }
-    if ($reply.id -ne $Id -or -not $reply.Contains('result')) { throw "后端 IPC $Method 失败：$line" }
-    return ,$reply.result
 }
 
 function Test-Backend {

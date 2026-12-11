@@ -52,7 +52,7 @@ class DashboardSettings {
 }
 
 enum DashboardAutoSelect {
-  off('关闭'), kernel('内核'), smart('智能');
+  off('手动'), kernel('自动'), smart('智能');
 
   const DashboardAutoSelect(this.label);
   final String label;

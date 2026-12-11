@@ -69,7 +69,9 @@ class _SimpleConnectState extends State<SimpleConnect> {
         status?.currentNodeId == null ? controller.nodes?.firstOrNull : null
       );
       final latency = current == null ? null : controller.readingFor(current.id);
-      final milliseconds = latency == null ? current?.latency : latency.milliseconds;
+      final milliseconds = latency?.milliseconds;
+      final testingCurrent = current != null &&
+          (controller.testingNode == current.id || controller.probingNodeIds.contains(current.id));
       final title = custom
           ? context.simpleText('自定义配置 · $customName', 'Custom config · $customName')
           : running && current != null
@@ -77,14 +79,21 @@ class _SimpleConnectState extends State<SimpleConnect> {
               : failed
                   ? context.simpleText('运行异常', 'Core error')
                   : context.simpleText('未连接', 'Disconnected');
+      final latencyText = switch ((testingCurrent, milliseconds, latency?.hasError == true)) {
+        (true, _, _) => '…',
+        (_, final ms?, false) when ms >= 0 => '${latency?.isTcp == true ? 'TCP ' : ''}$ms ms',
+        (_, _, true) => context.simpleText(
+            latency?.failureLabel(english: false) ?? '失败',
+            latency?.failureLabel(english: true) ?? 'Failed',
+          ),
+        _ => '—',
+      };
       final caption = custom
           ? context.simpleText('正在使用自定义配置，节点只读', 'Using a custom configuration. Nodes are read-only.')
           : running
               ? [
                   if (current?.protocol case final protocol?) protocol.toUpperCase(),
-                  if (controller.testingNode == current?.id && current != null) '…'
-                  else if (milliseconds != null && milliseconds >= 0) '$milliseconds ms'
-                  else '—',
+                  latencyText,
                 ].join(' · ')
               : context.simpleText('选择节点，连接代理', 'Choose a server and connect.');
       final profileNames = enabled.map((profile) => textField(profile['name'])).whereType<String>().join(' · ');

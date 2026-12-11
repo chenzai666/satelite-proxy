@@ -43,10 +43,12 @@ class _DashboardPageState extends State<DashboardPage> {
   DashboardSummary? _summary;
   Future<void>? _summaryFlight;
   Object? _route;
+  Object? _autoLatencyRoute;
   (PreviewController, int, String?)? _summaryCore;
   Map<String, Object?>? _lastSettings;
   Duration? _summaryAttempt;
   String? _action;
+  bool _smartProbing = false;
   bool _visible = false;
 
   PreviewController get _controller => widget.controller;
@@ -74,7 +76,9 @@ class _DashboardPageState extends State<DashboardPage> {
     _listen(_controller, add: true);
     _summary = null;
     _summaryCore = null;
+    _autoLatencyRoute = null;
     _action = null;
+    _smartProbing = false;
     _summaryFlight = null;
     _scheduleSummary();
   }
@@ -111,6 +115,21 @@ class _DashboardPageState extends State<DashboardPage> {
       _route = route;
       _summaryAttempt = null;
       if (_activity.value.isNotEmpty) _activity.value = const [];
+    }
+    if (_visible &&
+        status != null &&
+        controller.connected &&
+        status.running &&
+        !status.transitioning &&
+        status.coreType != 'xray' &&
+        status.runtimeProfileId == null) {
+      final currentNodeId = status.currentNodeId;
+      if (currentNodeId != null && _autoLatencyRoute != route) {
+        _autoLatencyRoute = route;
+        unawaited(controller.testNode(currentNodeId, silent: true));
+      }
+    } else if (status == null || !status.running) {
+      _autoLatencyRoute = null;
     }
     if (!_visible || !controller.canAct || _action != null || _summaryFlight != null) return;
     final interval = Duration(seconds: status?.running == true ? 5 : 20);
@@ -208,21 +227,29 @@ class _DashboardPageState extends State<DashboardPage> {
     },
   );
 
-  Future<void> _setAutoSelect(DashboardAutoSelect mode) => _runPageAction(
-    mode == DashboardAutoSelect.smart ? 'smart' : 'auto',
-    '自动选择操作失败，请核对当前模式并查看内核日志。',
-    (controller) async {
-      final generation = controller.backendGeneration;
-      final current = DashboardAutoSelect.parse(controller.status.value?.autoSelect) ??
-          DashboardSettings.fromJson(controller.settings).autoSelect;
-      await controller.requestPage('settings_update', {
-        'patch': {'auto_select': mode.name},
-        'restart': (mode == DashboardAutoSelect.kernel) !=
-            (current == DashboardAutoSelect.kernel),
-      });
-      if (mode == DashboardAutoSelect.smart &&
-          _sameBackend(controller, generation) && controller.canAct) {
-        final result = responseObject(await controller.requestPage('smart_switch_now', const {}));
+  Future<void> _setAutoSelect(DashboardAutoSelect mode) async {
+    final controller = _controller;
+    final generation = controller.backendGeneration;
+    await _runPageAction(
+      'auto',
+      '节点切换设置失败，请核对当前模式并查看内核日志。',
+      (controller) async {
+        final current = DashboardAutoSelect.parse(controller.status.value?.autoSelect) ??
+            DashboardSettings.fromJson(controller.settings).autoSelect;
+        await controller.requestPage('settings_update', {
+          'patch': {'auto_select': mode.name},
+          'restart': (mode == DashboardAutoSelect.kernel) !=
+              (current == DashboardAutoSelect.kernel),
+        });
+      },
+    );
+    if (mode == DashboardAutoSelect.smart &&
+        _sameBackend(controller, generation) &&
+        controller.canAct &&
+        !_smartProbing) {
+      if (mounted) setState(() => _smartProbing = true);
+      try {
+        final result = await controller.triggerSmartSwitch();
         if (!_sameBackend(controller, generation)) return;
         final message = switch (result['message']) {
           'core not running' => '启动代理后会自动检测节点。',
@@ -232,9 +259,17 @@ class _DashboardPageState extends State<DashboardPage> {
           _ => null,
         };
         if (message != null) _notice(message);
+      } on BackendFailure {
+        if (_sameBackend(controller, generation)) {
+          _notice('智能切换检测失败，请检查节点和内核。');
+        }
+      } finally {
+        if (mounted && _controller == controller) {
+          setState(() => _smartProbing = false);
+        }
       }
-    },
-  );
+    }
+  }
 
   Future<void> _copyEnv(int port) async {
     try {
@@ -292,6 +327,7 @@ class _DashboardPageState extends State<DashboardPage> {
         autoSelect: DashboardAutoSelect.parse(status?.autoSelect) ?? settings.autoSelect,
         canAct: canAct,
         action: _action,
+        smartProbing: _smartProbing,
         onAutoSelect: _setAutoSelect,
       );
       return LayoutBuilder(builder: (context, constraints) {
@@ -829,6 +865,7 @@ class _QuickControls extends StatelessWidget {
     required this.autoSelect,
     required this.canAct,
     required this.action,
+    required this.smartProbing,
     required this.onAutoSelect,
   });
 
@@ -838,6 +875,7 @@ class _QuickControls extends StatelessWidget {
   final DashboardAutoSelect? autoSelect;
   final bool canAct;
   final String? action;
+  final bool smartProbing;
   final Future<void> Function(DashboardAutoSelect) onAutoSelect;
 
   @override
@@ -858,16 +896,16 @@ class _QuickControls extends StatelessWidget {
         } : null,
       ),
       _ModeControl<DashboardAutoSelect>(
-        title: '自动选择',
+        title: '节点切换',
         id: 'auto-select',
         options: DashboardAutoSelect.values,
         current: autoSelect?.name,
         label: (mode) => mode.label,
-        busy: switch (action) {
-          'smart' => '正在应用并检测节点',
-          'auto' => '正在应用自动选择',
-          _ => null,
-        },
+        busy: action == 'auto'
+            ? '正在应用节点切换'
+            : smartProbing
+                ? '正在检测节点'
+                : null,
         optionEnabled: (mode) => switch (mode) {
           DashboardAutoSelect.off => true,
           DashboardAutoSelect.kernel => hasNode || autoSelect != DashboardAutoSelect.off,

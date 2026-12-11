@@ -59,6 +59,12 @@ struct TemplateUrl {
     url: String,
 }
 
+pub(crate) fn parse_custom_latency_timeout(params: &Value) -> Result<Option<u64>, String> {
+    let Timeout { timeout_ms } =
+        Timeout::deserialize(params).map_err(|_| "简洁模式请求参数无效".to_string())?;
+    Ok(timeout_ms)
+}
+
 pub(crate) fn dispatch(
     state: &AppState,
     runtime: &tokio::runtime::Runtime,
@@ -73,7 +79,13 @@ pub(crate) fn dispatch(
         serde_json::to_value(value).map_err(|_| "无法编码简洁模式响应".into())
     }
     fn display(node: &ProxyNode) -> Value {
-        json!({ "id": node.id, "name": node.name, "protocol": node.protocol.as_str(), "latency_ms": node.latency_ms })
+        json!({
+            "id": node.id,
+            "name": node.name,
+            "protocol": node.protocol.as_str(),
+            "latency_ms": node.latency_ms,
+            "latency_at": node.latency_at,
+        })
     }
     fn listed(row: commands::ListedNode) -> Value {
         let mut result = display(&row.node);
@@ -117,14 +129,6 @@ pub(crate) fn dispatch(
                 .map(listed)
                 .collect(),
         )),
-        "test_custom_nodes_latency" => {
-            let Timeout { timeout_ms } = read(params)?;
-            serialize(runtime.block_on(commands::test_custom_nodes_for_state(
-                state,
-                timeout_ms,
-                |_| {},
-            ))?)
-        }
         "add_subscription_node" => {
             let Link {
                 name,

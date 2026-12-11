@@ -172,11 +172,23 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
   SimpleNodeSort get _sort => SimpleNodeSort.fromWire(_controller.uiPreferences['simple_server_sort']);
   String? get _customId => widget.status?.runtimeProfileId;
   bool get _custom => _customId != null;
-  bool get _canEdit => _controller.canAct && !_busy && !_loading && !_probing && !_confirming && !widget.importBusy;
+  bool get _isProbing => _probing || _controller.probingBatch;
+  bool get _canEdit => _controller.canAct && !_busy && !_loading && !_confirming && !widget.importBusy;
   Object get _source => (_controller.backendGeneration, _customId, widget.status?.coreType,
     _custom ? null : _controller.nodes, _sort);
   Object? get _policySession => widget.policyManaged && widget.status?.running == true &&
       widget.status?.outboundMode != 'direct' ? widget.status?.routeKey : null;
+
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onControllerChanged);
+    _controller.customLatencyResults.addListener(_onControllerChanged);
+  }
 
   @override
   void didChangeDependencies() {
@@ -189,6 +201,12 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
   @override
   void didUpdateWidget(covariant _SimpleNodeList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, _controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      oldWidget.controller.customLatencyResults.removeListener(_onControllerChanged);
+      _controller.addListener(_onControllerChanged);
+      _controller.customLatencyResults.addListener(_onControllerChanged);
+    }
     if (oldWidget.status?.runtimeProfileId != _customId) {
       _customRows = const [];
       _customReadings.clear();
@@ -202,7 +220,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
   }
 
   void _scheduleLoad() {
-    if (!_visible || !_controller.canRequest || _loading || _busy || _probing ||
+    if (!_visible || !_controller.canRequest || _loading || _busy || _isProbing ||
         widget.importBusy || _pageKey == _source) return;
     final expected = _source;
     _pageKey = expected;
@@ -271,7 +289,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
     if (sort == SimpleNodeSort.defaultOrder) return rows;
     final sorted = rows.indexed.toList();
     int latencyRank(_SimpleNode row) {
-      final reading = _customReadings[row.id];
+      final reading = _controller.customLatencyResults.value[row.id] ?? _customReadings[row.id];
       if (reading == null) return 2;
       return reading.milliseconds == null ? 1 : 0;
     }
@@ -279,8 +297,9 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
       if (sort == SimpleNodeSort.latency) {
         final rank = latencyRank(a.$2).compareTo(latencyRank(b.$2));
         if (rank != 0) return rank;
-        final latency = (_customReadings[a.$2.id]?.milliseconds ?? 0)
-            .compareTo(_customReadings[b.$2.id]?.milliseconds ?? 0);
+        final aMs = (_controller.customLatencyResults.value[a.$2.id] ?? _customReadings[a.$2.id])?.milliseconds ?? 0;
+        final bMs = (_controller.customLatencyResults.value[b.$2.id] ?? _customReadings[b.$2.id])?.milliseconds ?? 0;
+        final latency = aMs.compareTo(bMs);
         if (latency != 0) return latency;
       }
       final name = a.$2.name.toLowerCase().compareTo(b.$2.name.toLowerCase());
@@ -348,7 +367,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
       }) as List).cast<String>();
 
   Future<void> _test({List<String>? ids}) async {
-    if (!_canEdit) return;
+    if (!_canEdit || _isProbing) return;
     final customId = _customId;
     setState(() {
       _probing = true;
@@ -356,13 +375,16 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
     });
     try {
       if (customId != null) {
-        final result = responseObject(await widget.request('test_custom_nodes_latency', {'timeout_ms': 3000}));
+        final customIds = _customRows.isNotEmpty
+            ? _customRows.map((node) => node.id)
+            : _rows.map((node) => node.id);
+        final results = await _controller.testCustomNodes(ids: customIds, timeoutMs: 3000);
         if (!mounted || customId != _customId) return;
-        _customReadings.addEntries(simpleRows(result['results']).map((row) =>
-          MapEntry(row['id'] as String, LatencyReading.fromJson(row))));
+        _customReadings.addAll(results);
       } else {
         final targets = ids ?? await _ids(sorted: true);
         if (!mounted || !_visible || _custom) return;
+        setState(() => _testing = const {});
         await _controller.testNodes(targets);
       }
     } on Object catch (error) {
@@ -508,6 +530,8 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
 
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
+    _controller.customLatencyResults.removeListener(_onControllerChanged);
     _policyTimer?.cancel();
     _scroll.dispose();
     super.dispose();
@@ -548,9 +572,9 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
                   Tooltip(
                     message: coreLabel,
                     child: FilledButton.icon(
-                      onPressed: _canEdit && _total > 0 ? () => unawaited(_test()) : null,
+                      onPressed: _canEdit && !_isProbing && _total > 0 ? () => unawaited(_test()) : null,
                       icon: const Icon(Icons.bolt_rounded, size: 17),
-                      label: Text(_probing ? context.simpleText('测速中…', 'Testing…') : context.simpleText('真实延迟', 'Real latency')),
+                      label: Text(_isProbing ? context.simpleText('测速中…', 'Testing…') : context.simpleText('真实延迟', 'Real latency')),
                     ),
                   ),
                   OutlinedButton(
@@ -564,7 +588,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
                   spacing: 5, runSpacing: 3, crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(context.simpleText('已选 $count 项', '$count selected')),
-                    TextButton(onPressed: _canEdit ? () => unawaited(_test(ids: _selected.toList())) : null,
+                    TextButton(onPressed: _canEdit && !_isProbing ? () => unawaited(_test(ids: _selected.toList())) : null,
                       child: Text(context.simpleText('测速', 'Test'))),
                     TextButton(onPressed: _canEdit ? () => unawaited(_delete(_selected.toList())) : null,
                       child: Text(context.simpleText('删除', 'Delete'), style: TextStyle(color: colors.error))),
@@ -582,7 +606,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
                 Text(sortLabel, style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant)),
                 const SizedBox(width: 8),
                 Expanded(child: SimpleSegments<SimpleNodeSort>(
-                  value: _sort, label: sortLabel, onChanged: _sortSaving || _loading || _probing || _busy ? null : _changeSort,
+                  value: _sort, label: sortLabel, onChanged: _sortSaving || _loading || _isProbing || _busy ? null : _changeSort,
                   options: {
                     SimpleNodeSort.latency: context.simpleText('延迟', 'Latency'),
                     SimpleNodeSort.byName: context.simpleText('名称', 'Name'),
@@ -639,12 +663,20 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
   Widget _row(_SimpleNode node, bool active, List<String> groups) {
     final colors = context.colors;
     final selected = _selected.contains(node.id);
-    final reading = _custom ? _customReadings[node.id] : _controller.readingFor(node.id);
-    final latency = reading != null ? reading.milliseconds : node.latency;
-    final failed = reading?.hasError ?? (node.latencyError != null || (latency ?? 0) < 0);
-    final testing = _testing.contains(node.id);
-    final latencyLabel = failed ? context.simpleText('超时', 'Timeout') : latency == null ? '—'
-        : '${reading?.isTcp == true ? 'TCP ' : ''}$latency ms';
+    final reading = _custom
+        ? (_controller.customLatencyResults.value[node.id] ?? _customReadings[node.id])
+        : (_controller.readingFor(node.id) ?? node.toReading());
+    final latency = reading?.milliseconds;
+    final failed = reading?.hasError ?? false;
+    final testing = _testing.contains(node.id) ||
+        _controller.probingNodeIds.contains(node.id) ||
+        _controller.testingNode == node.id;
+    final latencyLabel = failed
+        ? (reading?.failureLabel(english: context.simpleText('0', '1') == '1') ??
+            context.simpleText('超时', 'Timeout'))
+        : latency == null
+            ? '—'
+            : '${reading?.isTcp == true ? 'TCP ' : ''}$latency ms';
     final testLabel = context.simpleText('测试 ${node.name} 延迟', 'Test ${node.name} latency');
     final selectLabel = context.simpleText('切换到 ${node.name}', 'Switch to ${node.name}');
     final policyLabel = context.simpleText('由策略组选中', 'Selected by policy');
@@ -688,7 +720,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
           Semantics(
             label: testLabel,
             child: TextButton(
-              onPressed: _canEdit && !_custom ? () => unawaited(_test(ids: [node.id])) : null,
+              onPressed: _canEdit && !_custom && !_isProbing ? () => unawaited(_test(ids: [node.id])) : null,
               style: TextButton.styleFrom(minimumSize: const Size(58, 36),
                 padding: const EdgeInsets.symmetric(horizontal: 3), visualDensity: VisualDensity.compact),
               child: testing
@@ -720,11 +752,28 @@ final class _SimpleNode {
         subscriptionId = textField(raw['subscription_id']),
         subscriptionName = textField(raw['subscription_name']),
         latencyError = textField(raw['latency_error']),
+        latencyMethod = textField(raw['latency_method']),
+        latencyAt = integerField(raw['latency_at']),
         latency = integerField(raw['latency_ms']);
 
   final String id, name, protocol;
-  final String? subscriptionId, subscriptionName, latencyError;
-  final int? latency;
+  final String? subscriptionId, subscriptionName, latencyError, latencyMethod;
+  final int? latencyAt, latency;
+
+  LatencyReading? toReading() {
+    if (latency == null &&
+        latencyError == null &&
+        latencyMethod != 'unsupported' &&
+        latencyAt == null) {
+      return null;
+    }
+    return LatencyReading(
+      milliseconds: latency,
+      testedAt: latencyAt,
+      method: latencyMethod,
+      errorCode: latencyError,
+    );
+  }
 }
 
 class _QrPainter extends CustomPainter {

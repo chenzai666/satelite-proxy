@@ -15,7 +15,12 @@ final class PreviewController extends ChangeNotifier {
   final void Function(String) _notice;
   final status = ValueNotifier<ProxyStatus?>(null);
   final coreDownloadProgress = ValueNotifier<CoreDownloadProgress?>(null);
+  final customLatencyResults = ValueNotifier<Map<String, LatencyReading>>(const {});
   final _readings = <String, LatencyReading>{};
+  final _probingBatchIds = <String>{};
+  bool _probingBatchPing = false;
+  bool _latencyNotifyScheduled = false;
+  int _readingEpoch = 0;
   late final serviceStatus = ServiceStatusMonitor(
     check: _checkServices,
     saveSelection: _saveServiceSelection,
@@ -66,7 +71,108 @@ final class PreviewController extends ChangeNotifier {
       forceCanAct || (!_closed && !exiting && !connecting && ready && operation == null);
   bool get canAct => forceCanAct || (canRequest && !status.value!.transitioning);
   bool get canImport => canAct && !status.value!.running;
-  LatencyReading? readingFor(String id) => _readings[id];
+  Set<String> get probingNodeIds => Set.unmodifiable(_probingBatchIds);
+  bool get probingBatch => _probingBatchIds.isNotEmpty;
+  bool get probingBatchPing => _probingBatchPing;
+
+  LatencyReading? readingFor(String id) {
+    final live = _readings[id];
+    if (live != null) return live;
+    final list = nodes;
+    if (list != null) {
+      for (final node in list) {
+        if (node.id == id) return readingFromProxyNode(node);
+      }
+    }
+    return null;
+  }
+
+  void _applyReadings(Map<String, LatencyReading> updates) {
+    if (updates.isEmpty) return;
+    _readingEpoch++;
+    final merged = <String, LatencyReading>{};
+    for (final entry in updates.entries) {
+      final resolved = mergeLatencyReading(readingFor(entry.key), entry.value);
+      _readings[entry.key] = resolved;
+      merged[entry.key] = resolved;
+    }
+    final currentNodes = nodes;
+    if (currentNodes != null) {
+      var changed = false;
+      final nextNodes = <ProxyNode>[
+        for (final node in currentNodes)
+          if (merged[node.id] case final reading?)
+            () {
+              changed = true;
+              return node.withReading(reading);
+            }()
+          else
+            node,
+      ];
+      if (changed) {
+        nodes = List.unmodifiable(nextNodes);
+      }
+    }
+  }
+
+  void _scheduleLatencyNotify() {
+    if (_latencyNotifyScheduled || _closed) return;
+    _latencyNotifyScheduled = true;
+    scheduleMicrotask(() {
+      _latencyNotifyScheduled = false;
+      if (!_closed) _notify();
+    });
+  }
+
+  @visibleForTesting
+  void setProbingNodeIdsForTest(Iterable<String> ids, {bool ping = false}) {
+    _probingBatchIds
+      ..clear()
+      ..addAll(ids);
+    _probingBatchPing = ping;
+    _notify();
+  }
+
+  @visibleForTesting
+  void handleBackendEvent(String event, Object? data) {
+    if (_closed) return;
+    if (event == 'core_download_progress' && data is Map<String, Object?>) {
+      try {
+        coreDownloadProgress.value = CoreDownloadProgress.fromJson(data);
+      } on BackendFailure {
+        // 忽略格式异常的进度推送，不中断主连接。
+      }
+      return;
+    }
+    if (event == 'latency_result' && data is Map<String, Object?>) {
+      final id = textField(data['id']);
+      if (id == null || id.isEmpty) return;
+      final reading = LatencyReading.fromJson(data);
+      _probingBatchIds.remove(id);
+      if (data['custom'] == true) {
+        final next = Map<String, LatencyReading>.from(customLatencyResults.value);
+        next[id] = mergeLatencyReading(next[id], reading);
+        customLatencyResults.value = Map.unmodifiable(next);
+      } else {
+        _applyReadings({id: reading});
+      }
+      _scheduleLatencyNotify();
+      return;
+    }
+    if (event == 'node_latency_changed' && data is List) {
+      final updates = <String, LatencyReading>{};
+      for (final row in data) {
+        if (row is! Map<String, Object?>) continue;
+        final id = textField(row['id']);
+        if (id == null || id.isEmpty) continue;
+        updates[id] = LatencyReading.fromJson(row);
+      }
+      if (updates.isNotEmpty) {
+        _applyReadings(updates);
+        _scheduleLatencyNotify();
+      }
+    }
+  }
 
   ProxyNode? get currentNode {
     final id = status.value?.currentNodeId;
@@ -117,16 +223,14 @@ final class PreviewController extends ChangeNotifier {
       nodes = null;
       nodesError = null;
       _readings.clear();
+      _probingBatchIds.clear();
+      _probingBatchPing = false;
+      testingNode = null;
       coreDownloadProgress.value = null;
+      customLatencyResults.value = const {};
       backend.onEvent = (event, data) {
         if (_closed || !identical(_backend, backend)) return;
-        if (event == 'core_download_progress' && data is Map<String, Object?>) {
-          try {
-            coreDownloadProgress.value = CoreDownloadProgress.fromJson(data);
-          } on BackendFailure {
-            // 忽略格式异常的进度推送，不中断主连接。
-          }
-        }
+        handleBackendEvent(event, data);
       };
       unawaited(backend.disconnected.then((failure) {
         if (_closed || !identical(_backend, backend)) return;
@@ -328,7 +432,11 @@ final class PreviewController extends ChangeNotifier {
     configApplyStatus = null;
     traffic = const [];
     status.value = null;
+    testingNode = null;
+    _probingBatchIds.clear();
+    _probingBatchPing = false;
     coreDownloadProgress.value = null;
+    customLatencyResults.value = const {};
     _notify();
   }
 
@@ -537,13 +645,23 @@ final class PreviewController extends ChangeNotifier {
   }
 
   Future<void> _loadNodes(PreviewBackend backend) async {
+    final epochBefore = _readingEpoch;
     final result = await backend.request('nodes');
     if (result is! List) throw BackendFailure.reply;
     final loaded = result.map((node) {
       return ProxyNode.fromJson(responseObject(node));
     }).toList(growable: false);
     if (_closed) return;
-    nodes = List.unmodifiable(loaded);
+    if (_readingEpoch == epochBefore) {
+      _readings.clear();
+    } else {
+      final validIds = {for (final node in loaded) node.id};
+      _readings.removeWhere((id, _) => !validIds.contains(id));
+    }
+    nodes = List.unmodifiable([
+      for (final node in loaded)
+        if (_readings[node.id] case final reading?) node.withReading(reading) else node,
+    ]);
     nodesError = null;
   }
 
@@ -602,17 +720,38 @@ final class PreviewController extends ChangeNotifier {
     if (!_closed) _setStatus(ProxyStatus.fromJson(responseObject(result)));
   }, refreshAfterFailure: true);
 
-  Future<void> testNode(String id) async {
-    if (!canAct) return;
-    await _run('test_node', '节点检测失败，请稍后重试。', (backend) async {
-      if (status.value?.transitioning == true) return;
+  Future<void> testNode(String id, {bool silent = false}) async {
+    final backend = _backend;
+    if (_closed ||
+        exiting ||
+        !connected ||
+        backend == null ||
+        status.value?.transitioning == true ||
+        testingNode == id) {
+      return;
+    }
+    testingNode = id;
+    _notify();
+    try {
       final result = await backend.request(
         'test_node',
         params: {'id': id},
-        timeout: const Duration(seconds: 45),
+        timeout: const Duration(seconds: 35),
+        disconnectOnTimeout: false,
       );
-      if (!_closed) _readings[id] = LatencyReading.fromJson(responseObject(result));
-    }, nodeId: id);
+      if (!_closed && identical(backend, _backend)) {
+        _applyReadings({id: LatencyReading.fromJson(responseObject(result))});
+      }
+    } on BackendFailure {
+      if (!silent && !_closed && identical(backend, _backend)) {
+        _notice('节点检测失败，请稍后重试。');
+      }
+    } finally {
+      if (testingNode == id) {
+        testingNode = null;
+        _notify();
+      }
+    }
   }
 
   Future<void> toggleFavorite(String id) async {
@@ -650,12 +789,30 @@ final class PreviewController extends ChangeNotifier {
     List<String> ids,
     String failureMessage,
   ) async {
-    if (!canAct || ids.isEmpty) return const {};
+    final backend = _backend;
+    if (_closed ||
+        exiting ||
+        !connected ||
+        backend == null ||
+        status.value?.transitioning == true ||
+        ids.isEmpty ||
+        probingBatch) {
+      return const {};
+    }
     final readings = <String, LatencyReading>{};
-    await _run(method, failureMessage, (backend) async {
+    _probingBatchIds
+      ..clear()
+      ..addAll(ids);
+    _probingBatchPing = method == 'ping_nodes';
+    _notify();
+    try {
       final result = responseObject(await backend.request(
-        method, params: {'ids': ids}, timeout: null,
+        method,
+        params: {'ids': ids},
+        timeout: null,
+        disconnectOnTimeout: false,
       ));
+      if (_closed || !identical(backend, _backend)) return const {};
       final rows = result['readings'];
       if (rows is! List) throw BackendFailure.reply;
       for (final row in rows) {
@@ -663,9 +820,79 @@ final class PreviewController extends ChangeNotifier {
         final id = textField(json['id']);
         if (id != null) readings[id] = LatencyReading.fromJson(json);
       }
-      if (!_closed) _readings.addAll(readings);
-    });
-    return readings;
+      _applyReadings(readings);
+      return readings;
+    } on BackendFailure {
+      if (!_closed && identical(backend, _backend)) {
+        _notice(failureMessage);
+      }
+      return const {};
+    } finally {
+      _probingBatchIds.clear();
+      _probingBatchPing = false;
+      _notify();
+    }
+  }
+
+  Future<Map<String, LatencyReading>> testCustomNodes({
+    Iterable<String> ids = const [],
+    int timeoutMs = 3000,
+  }) async {
+    final backend = _backend;
+    if (_closed ||
+        exiting ||
+        !connected ||
+        backend == null ||
+        status.value?.transitioning == true ||
+        probingBatch) {
+      return const {};
+    }
+    _probingBatchIds
+      ..clear()
+      ..addAll(ids);
+    _probingBatchPing = false;
+    _notify();
+    try {
+      final result = responseObject(await backend.request(
+        'test_custom_nodes_latency',
+        params: {'timeout_ms': timeoutMs},
+        timeout: null,
+        disconnectOnTimeout: false,
+      ));
+      if (_closed || !identical(backend, _backend)) return const {};
+      final rows = result['results'];
+      if (rows is! List) throw BackendFailure.reply;
+      final readings = <String, LatencyReading>{};
+      final merged = Map<String, LatencyReading>.from(customLatencyResults.value);
+      for (final row in rows) {
+        final json = responseObject(row);
+        final id = textField(json['id']);
+        if (id != null) {
+          final resolved = mergeLatencyReading(merged[id], LatencyReading.fromJson(json));
+          readings[id] = resolved;
+          merged[id] = resolved;
+        }
+      }
+      customLatencyResults.value = Map.unmodifiable(merged);
+      return readings;
+    } finally {
+      _probingBatchIds.clear();
+      _probingBatchPing = false;
+      _notify();
+    }
+  }
+
+  Future<Map<String, Object?>> triggerSmartSwitch() async {
+    final backend = _backend;
+    if (_closed || exiting || !connected || backend == null) {
+      throw BackendFailure.unavailable;
+    }
+    return responseObject(await backend.request(
+      'smart_switch_now',
+      params: const {},
+      timeout: const Duration(seconds: 50),
+      disconnectOnTimeout: false,
+    ));
   }
 
   Future<int?> appendClipboardNodes(String content, {String? subscriptionId}) async {
@@ -854,6 +1081,7 @@ final class PreviewController extends ChangeNotifier {
     exitLookup.dispose();
     status.dispose();
     coreDownloadProgress.dispose();
+    customLatencyResults.dispose();
     super.dispose();
   }
 }

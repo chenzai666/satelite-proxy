@@ -3021,6 +3021,28 @@ pub fn set_app_handle(app: tauri::AppHandle) {
     let _ = APP_HANDLE.set(app);
 }
 
+type PreviewLatencySink = std::sync::Arc<dyn Fn(&[NodeLatencyChange]) + Send + Sync>;
+static PREVIEW_LATENCY_SINK: Mutex<Option<PreviewLatencySink>> = Mutex::new(None);
+
+pub(crate) struct PreviewLatencySinkGuard;
+
+impl Drop for PreviewLatencySinkGuard {
+    fn drop(&mut self) {
+        let mut slot = PREVIEW_LATENCY_SINK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+    }
+}
+
+pub(crate) fn install_preview_latency_sink(sink: PreviewLatencySink) -> PreviewLatencySinkGuard {
+    let mut slot = PREVIEW_LATENCY_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(sink);
+    PreviewLatencySinkGuard
+}
+
 pub fn emit_node_latency_changes(changes: &[NodeLatencyChange]) {
     if changes.is_empty() {
         return;
@@ -3028,6 +3050,13 @@ pub fn emit_node_latency_changes(changes: &[NodeLatencyChange]) {
     if let Some(app) = APP_HANDLE.get() {
         use tauri::Emitter;
         let _ = app.emit(NODE_LATENCY_EVENT, changes.to_vec());
+    }
+    let sink = PREVIEW_LATENCY_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(sink) = sink {
+        sink(changes);
     }
 }
 

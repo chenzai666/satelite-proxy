@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.5 预览：测速（`test_node` / `test_nodes` / `ping_nodes` / `test_custom_nodes_latency`）与 `smart_switch_now` 全面改为 Rust `BackgroundRequest` 非阻塞后台任务并移出 Flutter 全局 `_run` 锁，测速不再禁用启停代理与切节点按钮；接入 `latency_result` 与 `node_latency_changed` 推送帧实现逐节点实时刷新及智能切换同步；节点列表补齐 `latency_at` 持久化恢复、`PartialLatencyFlush` 中断落盘、真延迟防降级保护及概览运行后自动探测当前节点；概览 `自动选择`（`关闭 / 内核 / 智能`）同步改为正式版 `节点切换`（`手动 / 自动 / 智能`）。
+
 Flutter 0.3.4 预览：退出时 `WindowsTray.exit()` 先 `windowManager.hide()` 再后台完成 `shutdown()`，`_setWindowVisible(false)` 改为先隐藏再回调可见性；`conn_journal.rs` 新增 25ms 切片的 `pause()` 使连接日志线程在退出时可及时中断，WebSocket 读超时降为 50ms。
 
 Flutter 0.3.3 预览：设置 → 内核移除多余 GeoData 按钮并接入 Rust `core_download_progress` 实时事件帧与确定进度条，同步新增「软件版本」检查更新卡（`core_app_update`，仅匹配 `flutter-preview-v*` 标签并复用本地缓存）；节点页改为左键单击仅选中、左侧圆点切换节点、支持 `onSecondaryTapDown` 右键弹出节点菜单；DNS 诊断卡片重绘为高对比度语义高亮状态卡（过滤 `; EDNS:` 伪记录）且「远程 DNS 服务器」弹窗补齐 DoH 示例占位符与引导文案；NSIS 安装器补齐 `MUI_PAGE_DIRECTORY`、`InstallDirRegKey` 与 `MUI_FINISHPAGE_RUN` 及无 `/D=` 就地升级冒烟断言。

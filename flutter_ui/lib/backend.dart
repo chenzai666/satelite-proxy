@@ -261,6 +261,19 @@ final class ProxyStatus {
 }
 
 final class ProxyNode {
+  const ProxyNode._({
+    required this.id,
+    required this.name,
+    required this.protocol,
+    required this.subscriptionId,
+    required this.subscription,
+    required this.latency,
+    required this.latencyAt,
+    required this.latencyMethod,
+    required this.latencyError,
+    required this.favorite,
+  });
+
   ProxyNode.fromJson(Map<String, Object?> json)
     : id = textField(json['id']) ?? (throw BackendFailure.reply),
       name = textField(json['name']) ?? '未命名节点',
@@ -268,6 +281,7 @@ final class ProxyNode {
       subscriptionId = textField(json['subscription_id']),
       subscription = textField(json['subscription_name']),
       latency = integerField(json['latency_ms']),
+      latencyAt = integerField(json['latency_at']),
       latencyMethod = textField(json['latency_method']),
       latencyError = textField(json['latency_error']),
       favorite = json['favorite'] == true;
@@ -278,22 +292,130 @@ final class ProxyNode {
   final String? subscriptionId;
   final String? subscription;
   final int? latency;
+  final int? latencyAt;
   final String? latencyMethod;
   final String? latencyError;
   final bool favorite;
+
+  ProxyNode withReading(LatencyReading reading) {
+    final ok = reading.milliseconds != null && reading.milliseconds! >= 0;
+    return ProxyNode._(
+      id: id,
+      name: name,
+      protocol: protocol,
+      subscriptionId: subscriptionId,
+      subscription: subscription,
+      latency: reading.milliseconds,
+      latencyAt: reading.testedAt ?? latencyAt,
+      latencyMethod: reading.method ?? latencyMethod,
+      latencyError: ok ? null : reading.errorCode,
+      favorite: favorite,
+    );
+  }
 }
 
 final class LatencyReading {
+  const LatencyReading({
+    this.milliseconds,
+    this.testedAt,
+    this.method,
+    this.errorCode,
+  });
+
   LatencyReading.fromJson(Map<String, Object?> json)
     : milliseconds = integerField(json['latency_ms']),
-      isTcp = textField(json['method'])?.toLowerCase() == 'tcp',
-      hasError = textField(json['error']) != null,
-      errorCode = textField(json['error']);
+      testedAt = integerField(json['tested_at']) ?? integerField(json['latency_at']),
+      method = textField(json['method']) ?? textField(json['latency_method']),
+      errorCode = textField(json['error']) ?? textField(json['latency_error']);
+
+  static final _safeErrorPrefix =
+      RegExp(r'^(timeout|unsupported|config|tls|connection|http|core|missing_core):');
+  static const _legacyQuicPingError =
+      'QUIC-only protocol: no TCP port to ping — use the real-latency test with the core running';
+  static const _legacyNoCoreError =
+      'core not running: start the proxy to test this protocol';
 
   final int? milliseconds;
-  final bool isTcp;
-  final bool hasError;
+  final int? testedAt;
+  final String? method;
   final String? errorCode;
+
+  bool get isTcp => method?.toLowerCase() == 'tcp';
+  bool get isRealMethod => method == 'clash_api' || (method?.endsWith('_http') ?? false);
+  bool get isReachabilityOnly =>
+      method == 'tcp' ||
+      (method == 'unsupported' &&
+          (errorCode == _legacyQuicPingError || errorCode == _legacyNoCoreError));
+
+  String? get failureKind {
+    final ms = milliseconds;
+    if (ms != null && ms >= 0) return null;
+    final error = errorCode;
+    if (error != null) {
+      final match = _safeErrorPrefix.firstMatch(error);
+      if (match != null) return match.group(1);
+      if (error == 'timeout') return 'timeout';
+    }
+    if (method == 'unsupported' && isReachabilityOnly) return 'unsupported';
+    if (error != null) return 'failed';
+    if (method == 'unsupported') return 'unsupported';
+    if (testedAt != null) return 'failed';
+    return null;
+  }
+
+  bool get hasError => failureKind != null;
+
+  String? get errorDetail {
+    final error = errorCode;
+    if (!hasError || error == null) return null;
+    return _safeErrorPrefix.hasMatch(error) ? error : null;
+  }
+
+  String? failureLabel({bool english = false}) => switch (failureKind) {
+    'timeout' => english ? 'Timeout' : '超时',
+    'unsupported' => english ? 'Unsupported' : '不支持',
+    'config' => english ? 'Config error' : '配置错误',
+    'tls' => english ? 'TLS error' : 'TLS 错误',
+    'connection' => english ? 'Connection failed' : '连接失败',
+    'http' => english ? 'HTTP error' : 'HTTP 异常',
+    'core' => english ? 'Core error' : '内核异常',
+    'missing_core' => english ? 'Missing core' : '缺少内核',
+    'failed' => english ? 'Failed' : '失败',
+    _ => null,
+  };
+}
+
+LatencyReading? readingFromProxyNode(ProxyNode node) {
+  if (node.latency == null &&
+      node.latencyError == null &&
+      node.latencyMethod != 'unsupported' &&
+      node.latencyAt == null) {
+    return null;
+  }
+  return LatencyReading(
+    milliseconds: node.latency,
+    testedAt: node.latencyAt,
+    method: node.latencyMethod,
+    errorCode: node.latencyError,
+  );
+}
+
+LatencyReading mergeLatencyReading(LatencyReading? current, LatencyReading incoming) {
+  if (current != null) {
+    if (incoming.isReachabilityOnly && current.isRealMethod) return current;
+    if (incoming.testedAt != null &&
+        current.testedAt != null &&
+        incoming.testedAt! < current.testedAt!) {
+      return current;
+    }
+  }
+  final ok = incoming.milliseconds != null && incoming.milliseconds! >= 0;
+  return LatencyReading(
+    milliseconds: incoming.milliseconds,
+    testedAt: incoming.testedAt ?? current?.testedAt,
+    method: incoming.method ?? current?.method,
+    errorCode: ok ? null : incoming.errorCode,
+  );
 }
 
 final class ExitInfo {
