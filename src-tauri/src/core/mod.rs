@@ -26,6 +26,8 @@ pub use assets::{download_missing_mihomo_geodata, ensure_mihomo_geodata, mihomo_
 pub use kind::CoreKind;
 pub use memory::read_process_rss_bytes;
 
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) use download::preview_download_http_client;
 pub use download::{
     download_latest_core, download_latest_core_with_progress, fetch_latest_app_tag,
     fetch_latest_app_tag_via_redirect, fetch_latest_flutter_preview_tag,

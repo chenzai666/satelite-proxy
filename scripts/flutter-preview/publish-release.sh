@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -180,7 +180,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 0.3.4 退出体验优化：
 
@@ -189,7 +189,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.5 ]]; then
+  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 ]]; then
     cat <<'EOF'
 0.3.5 延迟测速流式体验与节点切换文案对齐正式版：
 
@@ -197,6 +197,15 @@ EOF
 - **逐节点实时回显**：测速结果通过无 `id` 的 `latency_result` IPC 事件实时逐条推送到前端，节点每测完一个立即刷新延迟数字并消隐该节点的加载环，不再干等整批测完。
 - **持久化和状态同步对齐正式版**：同步序列化 `latency_at` 并接入后台智能选点的 `node_latency_changed` 推送，补齐真延迟保护与细分失败原因标签；中途取消或退出软件时自动落盘已测完节点的结果，重启软件后无需反复重测，并在代理启动切换路由时自动检测当前节点延迟。
 - **概览文案对齐正式版**：快捷控制中的 `自动选择`（`关闭 / 内核 / 智能`）同步改为正式版 `节点切换`（`手动 / 自动 / 智能`）。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.6 ]]; then
+    cat <<'EOF'
+0.3.6 软件内一键静默更新：
+
+- **应用内下载与 SHA-256 校验**：设置 → 内核 → 「软件版本」检测到新版本后提供 **一键更新**，自动复用运行中的代理或系统代理拉取对应版本 `SHA256SUMS.txt` 与安装/便携包，推送实时百分比、字节数与 `经代理` 进度条，并强制校验 SHA-256。
+- **安装版 / 便携版自动识别就地静默升级**：安装版通过 `Uninstall.exe` 识别，主程序优雅停代理退出后自动拉起 NSIS 静默升级（保留安装目录与 `preview-data`）；便携版安全解压覆盖文件（跳过 `preview-data` 并校验目录边界），升级完成后均自动重启应用；同时保留 `前往发布页` 备用入口。
 
 EOF
   fi

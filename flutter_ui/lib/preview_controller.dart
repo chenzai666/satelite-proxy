@@ -576,7 +576,8 @@ final class PreviewController extends ChangeNotifier {
       final longAction = const {
         'settings_update', 'regenerate_api_secret', 'enable_uwp_loopback', 'restart_proxy', 'smart_switch_now',
         'core_list', 'core_switch', 'core_download', 'core_restore', 'core_check_update',
-        'core_app_update', 'core_geodata', 'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
+        'core_app_update', 'core_app_download', 'core_app_apply', 'core_geodata',
+        'dns_diagnose', 'dns_test_lookup', 'rules_refresh_remote',
         'rules_remote_items', 'rules_create', 'rules_update', 'rules_geodata', 'chain_diagnose',
         'node_editor_add', 'node_editor_update', 'test_custom_nodes_latency',
         'fetch_mihomo_template', 'save_mihomo_template', 'profiles_core_support',
@@ -631,12 +632,21 @@ final class PreviewController extends ChangeNotifier {
           viaProxy: status.value?.running == true,
         );
       }
+    } else if (method == 'core_app_download') {
+      coreDownloadProgress.value = CoreDownloadProgress(
+        kind: 'app',
+        stage: 'preparing',
+        downloaded: 0,
+        viaProxy: status.value?.running == true,
+      );
     }
     _pageFlight = flight;
     try {
       return await flight;
     } finally {
-      if (method == 'core_download' || method == 'core_restore') {
+      if (method == 'core_download' ||
+          method == 'core_restore' ||
+          method == 'core_app_download') {
         coreDownloadProgress.value = null;
       }
       _pageFlight = null;

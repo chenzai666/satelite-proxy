@@ -428,6 +428,21 @@ fn http_client(proxy_url: Option<&str>) -> AppResult<reqwest::Client> {
     http_client_with_redirect(proxy_url, reqwest::redirect::Policy::default())
 }
 
+#[cfg(all(windows, feature = "flutter-preview"))]
+pub(crate) fn preview_download_http_client(proxy_url: Option<&str>) -> AppResult<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(300))
+        .user_agent("SateliteProxy/0.1 (app-updater)");
+    if let Some(proxy_url) = proxy_url {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy_url)
+                .map_err(|error| AppError::Core(format!("download proxy: {error}")))?,
+        );
+    }
+    builder.build().map_err(|e| AppError::Core(e.to_string()))
+}
+
 fn http_client_with_redirect(
     proxy_url: Option<&str>,
     policy: reqwest::redirect::Policy,

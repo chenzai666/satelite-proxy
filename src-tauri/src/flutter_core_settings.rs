@@ -80,6 +80,19 @@ struct AppUpdateCheck {
     force: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppDownload {
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppApply {
+    version: String,
+    ui_pid: Option<u32>,
+}
+
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     T::deserialize(value).map_err(|_| "设置请求参数无效".into())
 }
@@ -162,10 +175,12 @@ pub(crate) fn dispatch(
                 .map(|kind| get_core_info_for_state(state, resources, kind))
                 .into_iter()
                 .collect::<Result<Vec<_>, _>>()?;
+            let install_mode = resources.map(crate::flutter_app_update::detect_install_mode);
             Ok(json!({
                 "cores": cores,
                 "proxy_available": state.is_core_running(),
                 "app_update_cache": cached_flutter_preview_update(state),
+                "app_install_mode": install_mode,
             }))
         }
         "core_app_update" => {
@@ -179,6 +194,19 @@ pub(crate) fn dispatch(
                 version,
                 args.force.unwrap_or(false),
             ))?)
+        }
+        "core_app_download" => {
+            let args: AppDownload = decode(params)?;
+            let emit = Arc::clone(&progress);
+            runtime.block_on(crate::flutter_app_update::download_and_stage_update(
+                state,
+                &args.version,
+                move |event| emit(event),
+            ))
+        }
+        "core_app_apply" => {
+            let args: AppApply = decode(params)?;
+            crate::flutter_app_update::apply_staged_update(state, &args.version, args.ui_pid)
         }
         "core_check_update" => {
             let args: CoreCheck = decode(params)?;

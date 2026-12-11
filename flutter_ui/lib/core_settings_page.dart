@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform, Process;
+import 'dart:io' show Platform, Process, pid;
 import 'dart:ui' show FontFeature;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import '_settings_page_support.dart';
 import 'backend.dart' show CoreDownloadProgress, displayWindowsPath, responseObject;
 
-const kPreviewAppVersion = '0.3.5';
+const kPreviewAppVersion = '0.3.6';
 const kPreviewReleasesUrl = 'https://github.com/chenzai666/satelite-proxy/releases';
 
 class CoreSettingsPage extends StatefulWidget {
@@ -24,6 +24,7 @@ class CoreSettingsPage extends StatefulWidget {
     this.configApplyStatus,
     this.downloadProgress,
     this.onOpenReleaseUrl,
+    this.onApplyAppUpdateExit,
   });
 
   final SettingsRequest request;
@@ -35,6 +36,7 @@ class CoreSettingsPage extends StatefulWidget {
   final String? configApplyStatus;
   final ValueListenable<CoreDownloadProgress?>? downloadProgress;
   final Future<void> Function(String url)? onOpenReleaseUrl;
+  final Future<void> Function()? onApplyAppUpdateExit;
 
   @override
   State<CoreSettingsPage> createState() => _CoreSettingsPageState();
@@ -85,6 +87,7 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
   final _updates = <String, Map<String, Object?>>{};
   Map<String, Object?>? _appUpdate;
   Map<String, Object?>? _actionSettings;
+  String _appInstallMode = 'installer';
   String? _message;
 
   @override
@@ -124,6 +127,9 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
         final kind = row['kind'] as String;
         if (row['version'] != _cores[kind]?['version']) _updates.remove(kind);
         _cores[kind] = row;
+      }
+      if (data['app_install_mode'] case final String mode when mode.isNotEmpty) {
+        _appInstallMode = mode;
       }
       if (data['app_update_cache'] case final Map<String, Object?> cached) {
         final latest = cached['latest_version'] as String?;
@@ -167,6 +173,20 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
         'force': true,
       }));
       if (mounted) setState(() => _appUpdate = result);
+    });
+  }
+
+  Future<void> _downloadAndApplyAppUpdate(String version) async {
+    await _coreAction('下载并更新软件', () async {
+      await widget.request('core_app_download', {'version': version});
+      await widget.request('core_app_apply', {
+        'version': version,
+        'ui_pid': pid,
+      });
+      if (mounted) {
+        setState(() => _message = '更新包校验通过，正在静默更新并重启…');
+      }
+      await widget.onApplyAppUpdateExit?.call();
     });
   }
 
@@ -323,12 +343,14 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
       ? DateTime.fromMillisecondsSinceEpoch(value * 1000).toLocal().toString().split('.').first
       : '未知';
 
-  static String _stageLabel(String stage) => switch (stage) {
-    'preparing' => '正在准备下载…',
-    'downloading' => '正在下载…',
-    'installing' => '正在安装内核…',
+  static String _stageLabel(String stage, {bool isApp = false}) => switch (stage) {
+    'preparing' => isApp ? '正在准备更新…' : '正在准备下载…',
+    'downloading' => isApp ? '正在下载安装包…' : '正在下载…',
+    'verifying' => '正在校验 SHA-256…',
+    'extracting' => '正在解压更新包…',
+    'installing' => isApp ? '正在启动静默更新并重启…' : '正在安装内核…',
     'assets' => '正在获取运行时资源…',
-    'done' => '安装完成',
+    'done' => isApp ? '更新包已就绪，正在重启…' : '安装完成',
     _ => '正在下载…',
   };
 
@@ -338,8 +360,9 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
 
   Widget _downloadProgressBanner(CoreDownloadProgress progress) {
     final scheme = Theme.of(context).colorScheme;
-    final coreName = _coreNames[progress.kind] ?? progress.kind;
-    final title = '$coreName · ${_stageLabel(progress.stage)}';
+    final isApp = progress.kind == 'app';
+    final name = isApp ? 'Satelite Flutter' : (_coreNames[progress.kind] ?? progress.kind);
+    final title = '$name · ${_stageLabel(progress.stage, isApp: isApp)}';
     final value = progress.percent == null
         ? null
         : progress.percent!.clamp(0, 100) / 100.0;
@@ -417,7 +440,7 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
     );
   }
 
-  Widget _appVersionCard() {
+  Widget _appVersionCard(CoreDownloadProgress? progress) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
@@ -432,6 +455,17 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
         (_cores['mihomo']?['platform'] as String?) ??
         'windows-amd64';
     final monitored = available && !busy;
+    final updatingApp = progress?.kind == 'app';
+    final updateButtonLabel = updatingApp
+        ? switch (progress!.stage) {
+            'preparing' => '准备更新…',
+            'verifying' => '校验中…',
+            'extracting' => '解压中…',
+            'installing' || 'done' => '正在重启…',
+            _ => progress.percent != null ? '下载中 ${progress.percent}%' : '下载中…',
+          }
+        : '一键更新';
+    final installModeLabel = _appInstallMode == 'portable' ? '便携版' : '安装版';
 
     return SettingsSection('软件版本', [
       Row(
@@ -446,7 +480,7 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Flutter · Rust 原生桌面预览',
+                  'Flutter · Rust 原生桌面预览 · $installModeLabel',
                   style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],
@@ -517,15 +551,23 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
         spacing: 8,
         runSpacing: 6,
         children: [
+          if (hasNew && latestRaw != null && latestRaw.isNotEmpty)
+            FilledButton.icon(
+              onPressed: monitored ? () => _downloadAndApplyAppUpdate(latestRaw) : null,
+              icon: updatingApp
+                  ? const Spinner()
+                  : const Icon(Icons.system_update_alt_rounded, size: 17),
+              label: Text(updateButtonLabel),
+            ),
           OutlinedButton(
             onPressed: monitored ? _checkAppUpdate : null,
             child: const Text('检查更新'),
           ),
-          FilledButton.tonal(
+          TextButton(
             onPressed: !busy
                 ? () => _coreAction('打开发布页', () => _openReleaseUrl(releaseUrl))
                 : null,
-            child: Text(hasNew ? '下载新版本' : '前往发布页'),
+            child: const Text('前往发布页'),
           ),
         ],
       ),
@@ -709,7 +751,7 @@ class _CoreSettingsPageState extends State<CoreSettingsPage>
               label: const Text('刷新内核信息'),
             ),
           ),
-          _appVersionCard(),
+          _appVersionCard(progress),
           for (final entry in _coreNames.entries)
             if (_cores.containsKey(entry.key)) _coreCard(entry.key, entry.value, progress),
         ],

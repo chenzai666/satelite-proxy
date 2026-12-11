@@ -28,10 +28,16 @@ enum _Section {
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.controller, this.initialSection});
+  const SettingsPage({
+    super.key,
+    required this.controller,
+    this.initialSection,
+    this.onExitForUpdate,
+  });
 
   final PreviewController controller;
   final String? initialSection;
+  final Future<void> Function()? onExitForUpdate;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -113,6 +119,7 @@ class _SettingsPageState extends State<SettingsPage> {
           sidecarRunning: status?.sidecarRunning ?? false,
           configApplyStatus: controller.configApplyStatus,
           downloadProgress: controller.coreDownloadProgress,
+          onApplyAppUpdateExit: widget.onExitForUpdate,
         ),
       ),
     };

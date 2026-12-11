@@ -432,6 +432,19 @@ class _ShellState extends State<_Shell> {
     return AppExitResponse.cancel;
   }
 
+  Future<void> _exitForUpdate() async {
+    final tray = _tray;
+    if (tray != null) {
+      await tray.exit();
+      return;
+    }
+    if (await _preview.shutdown()) {
+      await windowManager.destroy();
+    } else {
+      _showNotice(shutdownError);
+    }
+  }
+
   void _syncWindowTitle() {
     if (!Platform.isWindows) return;
     final title = formatNativeWindowTitle(
@@ -646,7 +659,11 @@ class _ShellState extends State<_Shell> {
         onReorderNodes: _preview.reorderNodes,
         onAppendClipboard: _preview.appendClipboardNodes,
       ),
-      _Page.settings => SettingsPage(controller: _preview, initialSection: _settingsSection),
+      _Page.settings => SettingsPage(
+        controller: _preview,
+        initialSection: _settingsSection,
+        onExitForUpdate: _exitForUpdate,
+      ),
       _Page.logs => LogsPage(
         key: ValueKey(_preview.backendGeneration),
         request: _preview.requestPage,

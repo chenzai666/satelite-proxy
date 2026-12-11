@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.6 预览：新增软件内一键静默更新（`flutter_app_update.rs` + `core_app_download` / `core_app_apply`），自动区分安装版（`Uninstall.exe` → `setup.exe /S`）与便携版（`portable.zip` 防穿越解压），拉取对应 `SHA256SUMS.txt` 强制校验并通过 `core_download_progress`（`kind: "app"`）推送下载/校验/解压进度，主程序优雅停代理退出后脱离进程树就地覆盖升级（保留 `preview-data`）并自动重启。
+
 Flutter 0.3.5 预览：测速（`test_node` / `test_nodes` / `ping_nodes` / `test_custom_nodes_latency`）与 `smart_switch_now` 全面改为 Rust `BackgroundRequest` 非阻塞后台任务并移出 Flutter 全局 `_run` 锁，测速不再禁用启停代理与切节点按钮；接入 `latency_result` 与 `node_latency_changed` 推送帧实现逐节点实时刷新及智能切换同步；节点列表补齐 `latency_at` 持久化恢复、`PartialLatencyFlush` 中断落盘、真延迟防降级保护及概览运行后自动探测当前节点；概览 `自动选择`（`关闭 / 内核 / 智能`）同步改为正式版 `节点切换`（`手动 / 自动 / 智能`）。
 
 Flutter 0.3.4 预览：退出时 `WindowsTray.exit()` 先 `windowManager.hide()` 再后台完成 `shutdown()`，`_setWindowVisible(false)` 改为先隐藏再回调可见性；`conn_journal.rs` 新增 25ms 切片的 `pause()` 使连接日志线程在退出时可及时中断，WebSocket 读超时降为 50ms。

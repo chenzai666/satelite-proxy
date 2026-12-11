@@ -785,7 +785,7 @@ pub fn get_app_install_path() -> Result<String, String> {
 /// a core update wipes the binary) — otherwise there's no proxy loop yet to
 /// route the download through, so falling straight to "no proxy" would send
 /// GitHub traffic direct even when the user has one configured.
-fn current_download_proxy(state: &AppState) -> Result<Option<String>, String> {
+pub(crate) fn current_download_proxy(state: &AppState) -> Result<Option<String>, String> {
     if state.is_core_running() {
         let mixed_port = state
             .with_store(|store| Ok(store.settings.mixed_port))

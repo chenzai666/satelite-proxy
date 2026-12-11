@@ -155,26 +155,40 @@ void main() {
     final progress = ValueNotifier<CoreDownloadProgress?>(null);
     addTearDown(progress.dispose);
     String? openedUrl;
+    var exitCalled = false;
+    final calls = <String>[];
     await tester.pumpWidget(_host(CoreSettingsPage(
       settings: const {'core_type': 'singbox'},
       downloadProgress: progress,
       onOpenReleaseUrl: (url) async => openedUrl = url,
+      onApplyAppUpdateExit: () async => exitCalled = true,
       request: (method, params) async {
+        calls.add(method);
         if (method == 'core_app_update') {
           expect(params['current_version'], kPreviewAppVersion);
           expect(params['force'], isTrue);
           return {
             'current_version': kPreviewAppVersion,
-            'latest_version': '0.3.4',
+            'latest_version': '0.3.7',
             'update_available': true,
             'cached': false,
             'checked_at': 1796180000,
-            'release_url': 'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.4',
+            'release_url': 'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.7',
             'platform': 'windows-amd64',
           };
         }
+        if (method == 'core_app_download') {
+          expect(params['version'], '0.3.7');
+          return {'version': '0.3.7', 'mode': 'installer', 'sha256': 'a' * 64};
+        }
+        if (method == 'core_app_apply') {
+          expect(params['version'], '0.3.7');
+          expect(params['ui_pid'], isA<int>());
+          return {'launched': true, 'mode': 'installer', 'version': '0.3.7'};
+        }
         expect(method, 'core_list');
         return {
+          'app_install_mode': 'installer',
           'cores': [
             {
               'kind': 'singbox',
@@ -207,6 +221,7 @@ void main() {
 
     expect(find.text('软件版本'), findsOneWidget);
     expect(find.text('v$kPreviewAppVersion'), findsOneWidget);
+    expect(find.textContaining('安装版'), findsOneWidget);
     expect(find.text('sing-box'), findsOneWidget);
     expect(find.text('Xray'), findsOneWidget);
     expect(find.text('mihomo'), findsOneWidget);
@@ -217,13 +232,35 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('发现新版本'), findsOneWidget);
-    expect(find.text('最新版本 v0.3.4'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '下载新版本'));
+    expect(find.text('最新版本 v0.3.7'), findsOneWidget);
+    await tester.tap(find.text('前往发布页'));
     await tester.pumpAndSettle();
     expect(
       openedUrl,
-      'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.4',
+      'https://github.com/chenzai666/satelite-proxy/releases/tag/flutter-preview-v0.3.7',
     );
+
+    progress.value = const CoreDownloadProgress(
+      kind: 'app',
+      stage: 'downloading',
+      downloaded: 15728640,
+      total: 31457280,
+      percent: 50,
+      viaProxy: true,
+    );
+    await tester.pump();
+    expect(find.text('Satelite Flutter · 正在下载安装包…'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.text('15.0 MB / 30.0 MB'), findsOneWidget);
+    expect(find.text('经代理'), findsOneWidget);
+    expect(find.text('下载中 50%'), findsOneWidget);
+    progress.value = null;
+    await tester.pump();
+
+    await tester.tap(find.text('一键更新'));
+    await tester.pumpAndSettle();
+    expect(calls, containsAllInOrder(['core_list', 'core_app_update', 'core_app_download', 'core_app_apply']));
+    expect(exitCalled, isTrue);
 
     progress.value = const CoreDownloadProgress(
       kind: 'singbox',
