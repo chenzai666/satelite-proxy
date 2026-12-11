@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '_settings_page_support.dart';
+import 'appearance.dart' show Spinner;
 import 'backend.dart' show CoreDownloadProgress, displayWindowsPath, responseObject;
 
 const kPreviewAppVersion = '0.3.6';
