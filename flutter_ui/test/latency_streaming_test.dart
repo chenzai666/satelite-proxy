@@ -151,11 +151,16 @@ void main() {
     ));
     await tester.pump();
 
+    final nodeSpinners = find.byWidgetPredicate(
+      (w) =>
+          (w is CircularProgressIndicator && w.semanticsLabel == '正在检测') ||
+          (w is Icon && w.semanticLabel == '正在检测'),
+    );
     expect(controller.canAct, isTrue);
     expect(controller.operation, isNull);
     final powerInkWell = tester.widget<InkWell>(find.byKey(const ValueKey('proxy-power')));
     expect(powerInkWell.onTap, isNotNull);
-    expect(find.bySemanticsLabel('正在检测'), findsNWidgets(2));
+    expect(nodeSpinners, findsNWidgets(2));
     expect(find.text('节点切换'), findsOneWidget);
     for (final mode in DashboardAutoSelect.values) {
       expect(find.text(mode.label), findsOneWidget);
@@ -171,11 +176,12 @@ void main() {
       'custom': false,
     });
     await tester.pump();
+    await tester.pump();
 
     expect(controller.probingNodeIds, {'n2'});
     expect(controller.readingFor('n1')?.milliseconds, 67);
     expect(find.text('67 ms'), findsAtLeastNWidgets(1));
-    expect(find.bySemanticsLabel('正在检测'), findsOneWidget);
+    expect(nodeSpinners, findsOneWidget);
 
     // Background smart_switch event updates n2 live.
     controller.handleBackendEvent('node_latency_changed', [
@@ -187,6 +193,7 @@ void main() {
         'method': 'clash_api',
       },
     ]);
+    await tester.pump();
     await tester.pump();
     expect(controller.readingFor('n2')?.milliseconds, 142);
     expect(controller.nodes?.last.latency, 142);
@@ -201,8 +208,9 @@ void main() {
       'custom': false,
     });
     await tester.pump();
+    await tester.pump();
     expect(controller.probingBatch, isFalse);
-    expect(find.bySemanticsLabel('正在检测'), findsNothing);
+    expect(nodeSpinners, findsNothing);
     expect(find.text('142 ms'), findsOneWidget);
   });
 }
