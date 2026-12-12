@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.8 预览：修复 `flutter_app_update.rs` 脱离更新进程标志冲突（移除与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`，改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并显式定位系统 `powershell.exe`），解决 Windows PowerShell 5.1 启动即静默退出导致未执行安装包就拉起旧窗口的问题；补齐 DLL/`Uninstall.exe` 锁等待、安装失败重试、`app-update.log` 阶段日志与真实 PowerShell 启动单测。
+
 Flutter 0.3.7 预览：修补 Win32 Runner 初始化居中创建并升级 `WindowLayout` 与 `flutter_ui_preferences.rs`（支持可选 `x` / `y` 坐标与正式版 4-token 迁移），补齐 `onWindowResized` / `onWindowMoved` / `onWindowUnmaximize` / `didChangeMetrics` 监听与隐藏托盘、切模式、退出前的 `flush()` 强刷落盘，新增 `screen_retriever` 多显示器标题栏可达与工作区尺寸夹紧校验（不可达时自动居中回退）。
 
 Flutter 0.3.6 预览：新增软件内一键静默更新（`flutter_app_update.rs` + `core_app_download` / `core_app_apply`），自动区分安装版（`Uninstall.exe` → `setup.exe /S`）与便携版（`portable.zip` 防穿越解压），拉取对应 `SHA256SUMS.txt` 强制校验并通过 `core_download_progress`（`kind: "app"`）推送下载/校验/解压进度，主程序优雅停代理退出后脱离进程树就地覆盖升级（保留 `preview-data`）并自动重启。

@@ -18,7 +18,25 @@ const FLUTTER_PREVIEW_TAG_PREFIX: &str = "flutter-preview-v";
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 const MAX_APP_PACKAGE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PORTABLE_UNPACK_BYTES: u64 = 512 * 1024 * 1024;
-const DETACHED_NO_WINDOW: u32 = 0x0800_0000 | 0x0000_0008;
+// CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: allocates a hidden console
+// so Windows PowerShell 5.1 ConsoleHost initializes cleanly without flashing
+// a window, while detaching from the parent process group. Do NOT combine
+// with DETACHED_PROCESS (which overrides CREATE_NO_WINDOW and aborts PS 5.1).
+const UPDATER_CREATION_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
+
+fn powershell_executable() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -345,96 +363,135 @@ pub(crate) fn build_updater_script() -> &'static str {
 )
 $ErrorActionPreference = 'Stop'
 $installRoot = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
-$deadline = [DateTime]::UtcNow.AddSeconds(35)
-$targets = @()
-if ($UiPid -gt 0) { $targets += $UiPid }
-if ($BackendPid -gt 0) { $targets += $BackendPid }
-$exeCandidates = @(
-  (Join-Path $installRoot 'satelite_flutter.exe'),
-  (Join-Path $installRoot 'satelite-proxy.exe'),
-  (Join-Path $installRoot 'resources\bin\windows-amd64\sing-box.exe'),
-  (Join-Path $installRoot 'resources\bin\windows-amd64\xray.exe'),
-  (Join-Path $installRoot 'resources\bin\windows-amd64\mihomo.exe')
-)
-while ([DateTime]::UtcNow -lt $deadline) {
-  $alive = $false
-  foreach ($pidVal in $targets) {
-    if (Get-Process -Id $pidVal -ErrorAction SilentlyContinue) {
-      $alive = $true
-      break
-    }
-  }
-  if (-not $alive) {
-    $locked = $false
-    foreach ($exePath in $exeCandidates) {
-      if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { continue }
-      try {
-        $stream = [System.IO.File]::Open($exePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $stream.Dispose()
-      } catch {
-        $locked = $true
-        break
-      }
-    }
-    if (-not $locked) { break }
-  }
-  Start-Sleep -Milliseconds 250
-}
-
-if ($Mode -eq 'installer') {
-  $regPath = $null
-  try {
-    $regItem = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SateliteFlutterPreview' -Name 'InstallLocation' -ErrorAction Stop
-    if ($regItem.InstallLocation) {
-      $regPath = [System.IO.Path]::GetFullPath($regItem.InstallLocation).TrimEnd('\')
-    }
-  } catch {}
-  $argLine = if ($regPath -and $regPath -ieq $installRoot) { '/S' } else { "/S /D=$installRoot" }
-  $proc = Start-Process -FilePath $StagedPath -ArgumentList $argLine -WorkingDirectory (Split-Path -Parent $StagedPath) -Wait -PassThru
-  if ($proc.ExitCode -ne 0) {
-    Start-Sleep -Seconds 2
-    $proc = Start-Process -FilePath $StagedPath -ArgumentList $argLine -WorkingDirectory (Split-Path -Parent $StagedPath) -Wait -PassThru
-  }
-  if ($proc.ExitCode -eq 0) {
-    Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue
-  } else {
-    exit $proc.ExitCode
-  }
+$logDir = Join-Path $installRoot 'preview-data\logs'
+$logPath = if (Test-Path -LiteralPath $logDir -PathType Container) {
+  Join-Path $logDir 'app-update.log'
 } else {
-  $stagedRoot = [System.IO.Path]::GetFullPath($StagedPath).TrimEnd('\')
-  $files = Get-ChildItem -LiteralPath $stagedRoot -Recurse -File
-  foreach ($file in $files) {
-    $rel = $file.FullName.Substring($stagedRoot.Length).TrimStart('\')
-    if ($rel -match '^(?i)preview-data(\\|$)') { continue }
-    $dest = Join-Path $installRoot $rel
-    $destDir = Split-Path -Parent $dest
-    if (-not (Test-Path -LiteralPath $destDir -PathType Container)) {
-      $null = New-Item -ItemType Directory -Path $destDir -Force
-    }
-    $copied = $false
-    for ($attempt = 0; $attempt -lt 3; $attempt++) {
-      try {
-        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
-        $copied = $true
-        break
-      } catch {
-        Start-Sleep -Milliseconds 700
-      }
-    }
-    if (-not $copied) {
-      Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
-    }
+  Join-Path $env:TEMP 'satelite-flutter-update.log'
+}
+function Write-UpdateLog([string]$Message) {
+  $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') $Message"
+  try {
+    Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 -ErrorAction Stop
+  } catch {
+    try {
+      Add-Content -LiteralPath (Join-Path $env:TEMP 'satelite-flutter-update.log') -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
   }
-  Remove-Item -LiteralPath $stagedRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$appExe = Join-Path $installRoot 'satelite_flutter.exe'
-if (Test-Path -LiteralPath $appExe -PathType Leaf) {
-  Start-Process -FilePath $appExe -WorkingDirectory $installRoot
-}
 $selfPath = $MyInvocation.MyCommand.Path
-if ($selfPath -and (Test-Path -LiteralPath $selfPath -PathType Leaf)) {
-  Remove-Item -LiteralPath $selfPath -Force -ErrorAction SilentlyContinue
+Write-UpdateLog "Updater started: Mode=$Mode InstallRoot=$installRoot StagedPath=$StagedPath BackendPid=$BackendPid UiPid=$UiPid"
+try {
+  $deadline = [DateTime]::UtcNow.AddSeconds(45)
+  $targets = @()
+  if ($UiPid -gt 0) { $targets += $UiPid }
+  if ($BackendPid -gt 0) { $targets += $BackendPid }
+  $exeCandidates = @(
+    (Join-Path $installRoot 'satelite_flutter.exe'),
+    (Join-Path $installRoot 'satelite-proxy.exe'),
+    (Join-Path $installRoot 'Uninstall.exe'),
+    (Join-Path $installRoot 'flutter_windows.dll'),
+    (Join-Path $installRoot 'window_manager_plugin.dll'),
+    (Join-Path $installRoot 'tray_manager_plugin.dll'),
+    (Join-Path $installRoot 'screen_retriever_windows_plugin.dll'),
+    (Join-Path $installRoot 'file_selector_windows_plugin.dll'),
+    (Join-Path $installRoot 'resources\bin\windows-amd64\sing-box.exe'),
+    (Join-Path $installRoot 'resources\bin\windows-amd64\xray.exe'),
+    (Join-Path $installRoot 'resources\bin\windows-amd64\mihomo.exe')
+  )
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $alive = $false
+    foreach ($pidVal in $targets) {
+      if (Get-Process -Id $pidVal -ErrorAction SilentlyContinue) {
+        $alive = $true
+        break
+      }
+    }
+    if (-not $alive) {
+      $locked = $false
+      foreach ($exePath in $exeCandidates) {
+        if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { continue }
+        try {
+          $stream = [System.IO.File]::Open($exePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+          $stream.Dispose()
+        } catch {
+          $locked = $true
+          break
+        }
+      }
+      if (-not $locked) {
+        Start-Sleep -Milliseconds 300
+        break
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+
+  if ($Mode -eq 'installer') {
+    $regPath = $null
+    try {
+      $regItem = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SateliteFlutterPreview' -Name 'InstallLocation' -ErrorAction Stop
+      if ($regItem.InstallLocation) {
+        $regPath = [System.IO.Path]::GetFullPath($regItem.InstallLocation).TrimEnd('\')
+      }
+    } catch {}
+    $argLine = if ($regPath -and $regPath -ieq $installRoot) { '/S' } else { "/S /D=$installRoot" }
+    $exitCode = -1
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      Write-UpdateLog "Running installer attempt ${attempt}: $StagedPath $argLine"
+      $proc = Start-Process -FilePath $StagedPath -ArgumentList $argLine -WorkingDirectory $env:TEMP -Wait -PassThru
+      $exitCode = $proc.ExitCode
+      Write-UpdateLog "Installer attempt $attempt exited with code $exitCode"
+      if ($exitCode -eq 0) { break }
+      Start-Sleep -Seconds 2
+    }
+    if ($exitCode -eq 0) {
+      Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue
+    } else {
+      throw "Installer failed with exit code $exitCode"
+    }
+  } else {
+    $stagedRoot = [System.IO.Path]::GetFullPath($StagedPath).TrimEnd('\')
+    $files = Get-ChildItem -LiteralPath $stagedRoot -Recurse -File
+    foreach ($file in $files) {
+      $rel = $file.FullName.Substring($stagedRoot.Length).TrimStart('\')
+      if ($rel -match '^(?i)preview-data(\\|$)') { continue }
+      $dest = Join-Path $installRoot $rel
+      $destDir = Split-Path -Parent $dest
+      if (-not (Test-Path -LiteralPath $destDir -PathType Container)) {
+        $null = New-Item -ItemType Directory -Path $destDir -Force
+      }
+      $copied = $false
+      for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+          Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+          $copied = $true
+          break
+        } catch {
+          Start-Sleep -Milliseconds 700
+        }
+      }
+      if (-not $copied) {
+        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+      }
+    }
+    Remove-Item -LiteralPath $stagedRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Write-UpdateLog "Portable files applied cleanly"
+  }
+
+  $appExe = Join-Path $installRoot 'satelite_flutter.exe'
+  if (Test-Path -LiteralPath $appExe -PathType Leaf) {
+    Write-UpdateLog "Launching updated app: $appExe"
+    Start-Process -FilePath $appExe -WorkingDirectory $installRoot
+  }
+} catch {
+  Write-UpdateLog "Updater failed: $($_.Exception.Message)"
+  exit 1
+} finally {
+  if ($selfPath -and (Test-Path -LiteralPath $selfPath -PathType Leaf)) {
+    Remove-Item -LiteralPath $selfPath -Force -ErrorAction SilentlyContinue
+  }
 }
 "#
 }
@@ -475,7 +532,7 @@ pub(crate) fn apply_staged_update(
     script_bytes.extend_from_slice(build_updater_script().as_bytes());
     fs::write(&script_path, script_bytes).map_err(|error| format!("写入更新脚本失败：{error}"))?;
 
-    let child = Command::new("powershell.exe")
+    let child = Command::new(powershell_executable())
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-ExecutionPolicy")
@@ -497,7 +554,7 @@ pub(crate) fn apply_staged_update(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(DETACHED_NO_WINDOW)
+        .creation_flags(UPDATER_CREATION_FLAGS)
         .spawn()
         .map_err(|error| format!("启动静默更新进程失败：{error}"))?;
     drop(child);
@@ -622,5 +679,45 @@ mod tests {
         assert!(script.contains("'/S'"));
         assert!(script.contains("preview-data"));
         assert!(script.contains("satelite_flutter.exe"));
+        assert!(script.contains("app-update.log"));
+    }
+
+    #[test]
+    fn spawns_hidden_powershell_script_successfully() {
+        let (dir, _cleanup) = temp_dir("ps-spawn");
+        let script_path = dir.join("probe.ps1");
+        let out_path = dir.join("result.txt");
+        let body = "\
+param(
+  [Parameter(Mandatory = $true)][string]$OutFile,
+  [Parameter(Mandatory = $true)][string]$Payload
+)
+[IO.File]::WriteAllText($OutFile, $Payload, [Text.UTF8Encoding]::new($false))
+";
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(body.as_bytes());
+        fs::write(&script_path, bytes).unwrap();
+
+        let status = Command::new(powershell_executable())
+            .arg("-NoProfile")
+            .arg("-NonInteractive")
+            .arg("-ExecutionPolicy")
+            .arg("Bypass")
+            .arg("-WindowStyle")
+            .arg("Hidden")
+            .arg("-File")
+            .arg(&script_path)
+            .arg("-OutFile")
+            .arg(&out_path)
+            .arg("-Payload")
+            .arg("ok-0.3.8")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(UPDATER_CREATION_FLAGS)
+            .status()
+            .expect("powershell.exe should spawn cleanly");
+        assert!(status.success(), "powershell exited with {status}");
+        assert_eq!(fs::read_to_string(&out_path).unwrap(), "ok-0.3.8");
     }
 }

@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -180,7 +180,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.4 退出体验优化：
 
@@ -189,7 +189,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.5 延迟测速流式体验与节点切换文案对齐正式版：
 
@@ -200,7 +200,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.6 软件内一键静默更新：
 
@@ -209,13 +209,22 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.7 ]]; then
+  if [[ "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
     cat <<'EOF'
 0.3.7 窗口居中启动与尺寸位置持久化对齐正式版：
 
 - **默认屏幕居中启动**：修补 Win32 Runner 初始化默认位置与 `WindowLayout.apply`，消除首次启动在屏幕左上角 `(10, 10)` 打开及首帧跳变的问题；无有效历史坐标时与正式版一致按主屏幕工作区居中打开 `960×720`。
 - **完整记住手动拉伸与拖动位置**：Rust 偏好结构（`flutter_ui_preferences.rs`）与 Flutter `WindowLayout` 同步扩展可选 `x` / `y` 坐标（兼容旧版 `flutter_ui.json` 与正式版 `window_size_*` 迁移）；同时监听 `onWindowResize`、`onWindowResized`、`onWindowMove`、`onWindowMoved`、`onWindowUnmaximize` 及 `didChangeMetrics`，并在隐藏到托盘、切换完整/简洁模式与退出软件前强制即时落盘，确保最后一次手动调整稳定保留。
 - **多屏可达与工作区保护**：恢复坐标前通过 `screen_retriever` 检查所有显示器工作区，标题栏不可达（如外接显示器已拔出）时自动回退居中，并限制窗口不超出当前工作区可用宽高。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.8 ]]; then
+    cat <<'EOF'
+0.3.8 修复软件内一键静默更新进程启动失败：
+
+- **修复脱离控制台标志冲突**：移除 `flutter_app_update.rs` 中与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`（改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并定位系统 `powershell.exe`），解决 Windows PowerShell 5.1 `ConsoleHost` 因无控制台上下文直接静默退出、导致只拉起旧版窗口未安装更新的故障。
+- **升级脚本健壮性与日志**：补全 DLL/Uninstall 文件锁等待列表、安装器工作目录改用临时目录、失败重试 3 次并在 `preview-data/logs/app-update.log` 落盘升级阶段日志，新增真实 `powershell.exe` 后台脚本执行单测回归保护。
 
 EOF
   fi

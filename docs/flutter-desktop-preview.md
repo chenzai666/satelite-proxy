@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.3.8 对照结果
+
+- **软件内一键静默更新修复**：移除 `flutter_app_update.rs` 中与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`（改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`），解决 Windows PowerShell 5.1 `ConsoleHost` 无控制台直接静默退出导致未安装更新就拉起窗口的问题；补齐 DLL 与 `Uninstall.exe` 解锁等待、安装器 3 次重试、`app-update.log` 日志与真实 PowerShell 启动单元测试。
+
 ### 0.3.7 对照结果
 
 - **窗口居中启动与尺寸位置持久化**：Win32 Runner 初始创建改为按主屏工作区居中，`WindowLayout` 补齐 `onWindowResized`/`onWindowMoved`/`onWindowUnmaximize` 监听及隐藏托盘、切换模式、退出前的强制刷盘（`flush()`），并对齐正式版在 Rust 偏好（`flutter_ui_preferences.rs`）与迁移逻辑中扩展可选 `x` / `y` 坐标及多显示器标题栏可达校验，历史坐标不可达时自动回退居中。
