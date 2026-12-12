@@ -1825,6 +1825,7 @@ mod scan_decision_tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         }
     }
 

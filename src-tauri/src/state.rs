@@ -559,6 +559,7 @@ mod kernel_selection_poll_tests {
                         raw: None,
                         latency_ms: None,
                         latency_at: None,
+                        server_dns: None,
                     }],
                 )?;
                 store.settings.core_type = "xray".into();
@@ -711,6 +712,7 @@ mod kernel_selection_poll_tests {
                         raw: None,
                         latency_ms: None,
                         latency_at: None,
+                        server_dns: None,
                     }],
                 )?;
                 store.settings.auto_select = crate::domain::AutoSelectMode::Kernel;
@@ -768,7 +770,7 @@ mod kernel_selection_poll_tests {
                             server: "example.com".into(), port: 443,
                             tls: None, transport: None, udp: None,
                             config: crate::domain::ProtocolConfig::Trojan { password: "test".into() },
-                            source: None, raw: None, latency_ms: None, latency_at: None,
+                            source: None, raw: None, latency_ms: None, latency_at: None, server_dns: None,
                         }],
                     )?;
                     // This regression deliberately exercises the legacy
@@ -837,6 +839,80 @@ mod kernel_selection_poll_tests {
                 let _ = std::fs::remove_dir_all(test_dir);
             }
         }
+    }
+
+    #[test]
+    fn xray_manual_select_with_running_core_requests_restart() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "satelite-xray-restart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let state = AppState::load(test_dir.clone(), None).expect("load test state");
+        state
+            .with_store_mut(|store| {
+                store.upsert_subscription(
+                    crate::domain::Subscription {
+                        id: "sub".into(),
+                        name: "sub".into(),
+                        source: crate::domain::SubscriptionSource::Url {
+                            url: "https://example.com/sub".into(),
+                        },
+                        last_update: 1,
+                        node_count: 0,
+                        enabled: true,
+                        format: None,
+                        skipped_count: 0,
+                        via_proxy: false,
+                        auto_update: false,
+                        auto_update_interval_min: 1440,
+                        traffic: None,
+                        clash_config: None,
+                        user_agent: None,
+                    },
+                    vec![crate::domain::ProxyNode {
+                        id: "node-a".into(),
+                        name: "node-a".into(),
+                        protocol: crate::domain::Protocol::Trojan,
+                        server: "example.com".into(),
+                        port: 443,
+                        tls: None,
+                        transport: None,
+                        udp: None,
+                        config: crate::domain::ProtocolConfig::Trojan {
+                            password: "x".into(),
+                        },
+                        source: None,
+                        raw: None,
+                        latency_ms: None,
+                        latency_at: None,
+                        server_dns: None,
+                    }],
+                )?;
+                store.settings.core_type = "xray".into();
+                Ok(())
+            })
+            .expect("seed xray mode");
+        // Simulate a live core: the liveness probe reads the session state,
+        // and poll() cannot contradict it without a child process.
+        state
+            .lock_runtime()
+            .core
+            .force_state_for_tests(CoreState::Running);
+
+        // Regression: the liveness probe runs before the transition guard —
+        // inside it, is_core_running() always reports false and the Xray
+        // restart flag was silently dropped.
+        let (_, restart_needed, selected_live) = state
+            .select_current_node_serialized("node-a", true, true)
+            .expect("manual pick under running xray must queue a restart");
+        assert!(!selected_live);
+        assert!(restart_needed);
+
+        let _ = std::fs::remove_dir_all(test_dir);
     }
 
     #[test]
@@ -1177,10 +1253,42 @@ fn startup_error_is_bind_race(err: &AppError) -> bool {
             && (message.contains("bind") || message.contains("tcp") || message.contains("address")))
 }
 
+/// Run the v12 store migration (`AppStore::migrate_subscription_server_dns`)
+/// against each subscription's stored raw document, then persist the result.
+/// It re-reads the snapshots a v11 store already has on disk, so nodes of a
+/// private-domain airport start resolving on the first launch after the
+/// upgrade instead of at the next subscription refresh.
+fn backfill_subscription_server_dns(store: &mut AppStore, app_data_dir: &Path, store_path: &Path) {
+    let bodies: std::collections::HashMap<String, String> = store
+        .subscriptions
+        .iter()
+        .filter_map(|sub| {
+            crate::config::read_raw_subscription(app_data_dir, &sub.id)
+                .or_else(|| {
+                    match &sub.source {
+                        // Text/custom profiles may predate the snapshot file.
+                        crate::domain::SubscriptionSource::Text { content }
+                        | crate::domain::SubscriptionSource::Custom { content, .. } => {
+                            Some(content.clone())
+                        }
+                        _ => None,
+                    }
+                })
+                .map(|body| (sub.id.clone(), body))
+        })
+        .collect();
+    if store.migrate_subscription_server_dns(|id| bodies.get(id).cloned()) {
+        if let Err(error) = store.save(store_path) {
+            crate::app_log::warn("storage", format!("v12 迁移结果写入失败: {error}"));
+        }
+    }
+}
+
 impl AppState {
     pub fn load(app_data_dir: PathBuf, resource_dir: Option<PathBuf>) -> AppResult<Self> {
         let store_path = default_store_path(&app_data_dir);
-        let store = AppStore::load(&store_path, resource_dir.as_deref())?;
+        let mut store = AppStore::load(&store_path, resource_dir.as_deref())?;
+        backfill_subscription_server_dns(&mut store, &app_data_dir, &store_path);
         let mut runtime = Runtime::new();
         let status_cache = runtime.status(&store);
         Ok(Self {

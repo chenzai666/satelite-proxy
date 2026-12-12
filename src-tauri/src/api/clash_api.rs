@@ -55,10 +55,36 @@ where
     deserializer.deserialize_any(Stringish)
 }
 
+/// The running core's per-node probe lane: a loopback mixed inbound with one
+/// account per outbound, each routed to that outbound. sing-box's delay API
+/// has no `unified-delay` mode, so through such a core the app measures
+/// unified delay itself over this lane (see `services::unified_delay`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnifiedLane {
+    pub port: u16,
+    /// Password every account of the lane shares; the outbound tag is the
+    /// username.
+    pub secret: String,
+}
+
+/// How latency tests get a unified number out of the running core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnifiedDelay {
+    /// The core's delay API already returns one (mihomo started with
+    /// `unified-delay`): a single call is enough.
+    Core,
+    /// The core's delay API always times a cold request (sing-box): the app
+    /// measures through this lane instead.
+    Lane(UnifiedLane),
+}
+
 #[derive(Debug, Clone)]
 pub struct ClashApi {
     pub base: String,
     pub secret: String,
+    /// Only set for a core whose config the app generated. `None` = unknown,
+    /// i.e. a custom profile: the caller falls back to plain API calls.
+    pub unified: Option<UnifiedDelay>,
     active: Arc<AtomicBool>,
     internal_service_diagnostics: bool,
 }
@@ -103,6 +129,7 @@ impl ClashApi {
         Self {
             base: format!("http://{host}:{port}"),
             secret: secret.to_string(),
+            unified: None,
             active: Arc::new(AtomicBool::new(true)),
             internal_service_diagnostics: false,
         }
@@ -110,6 +137,12 @@ impl ClashApi {
 
     pub fn with_service_diagnostics(mut self, enabled: bool) -> Self {
         self.internal_service_diagnostics = enabled;
+        self
+    }
+
+    /// Record how this core yields unified delay (see [`UnifiedDelay`]).
+    pub fn with_unified_delay(mut self, mode: UnifiedDelay) -> Self {
+        self.unified = Some(mode);
         self
     }
 
@@ -392,6 +425,7 @@ pub fn parse_connections_json(text: &str) -> AppResult<ConnectionsSnapshot> {
         .connections
         .unwrap_or_default()
         .into_iter()
+        .filter(|raw| !raw.is_probe_lane())
         .map(ConnectionInfo::from_raw)
         .collect();
 
@@ -472,6 +506,22 @@ struct RawConnection {
         deserialize_with = "deserialize_stringish"
     )]
     rule_payload: String,
+}
+
+impl RawConnection {
+    /// Whether this is one of the app's own latency probes. Those enter the
+    /// core through the config's probe lane (`config::ProbeLane`) and are
+    /// short-lived with few bytes — just what the connection journal's
+    /// "failed request" heuristic looks for (closed within seconds, under
+    /// 1 KiB). They are not user traffic: letting them through would count
+    /// every speed test against the node it measured.
+    fn is_probe_lane(&self) -> bool {
+        let tag = crate::config::PROBE_INBOUND_TAG;
+        // sing-box names the inbound in `metadata.type` (`mixed/probe-in`)
+        // and spells the matched rule out in `rule`.
+        self.metadata.conn_type.rsplit('/').next() == Some(tag)
+            || self.rule.starts_with(&format!("inbound={tag} "))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -887,5 +937,117 @@ mod parse_tests {
         let snap = parse_connections_json(raw).expect("snap");
         assert!(snap.connections.is_empty());
         assert_eq!(snap.download_total, 1);
+    }
+    // A latency probe goes through the core like any proxied connection, so
+    // the core lists it like one. The journal must never see it: a probe is
+    // closed within seconds carrying little data, which reads as a failed
+    // request and would count against the very node it just measured.
+    #[test]
+    fn probe_lane_connections_are_not_reported() {
+        // Shape as reported by sing-box 1.13 for a probe (captured live).
+        let probe = r#"{
+          "id": "096c0907-5b70-48af-9226-77b44219a92a",
+          "upload": 0,
+          "download": 0,
+          "start": "2026-12-12T17:23:33.5778579+08:00",
+          "chains": ["node-320413b03cbf1d34"],
+          "rule": "inbound=probe-in auth_user=node-320413b03cbf1d34 => route(node-320413b03cbf1d34)",
+          "rulePayload": "",
+          "metadata": {
+            "network": "tcp",
+            "type": "mixed/probe-in",
+            "sourceIP": "127.0.0.1",
+            "destinationIP": "",
+            "sourcePort": 14376,
+            "destinationPort": 443,
+            "host": "www.gstatic.com",
+            "processPath": "C:\\Satelite\\satelite.exe",
+            "process": "satelite"
+          }
+        }"#;
+        let user = r#"
+{
+          "id": "user-1",
+          "upload": 4096,
+          "download": 8192,
+          "start": "2026-12-12T17:23:34.0000000+08:00",
+          "chains": ["node-320413b03cbf1d34"],
+          "rule": "domain_suffix",
+          "rulePayload": "example.com",
+          "metadata": {
+            "network": "tcp",
+            "type": "mixed/mixed-in",
+            "sourceIP": "127.0.0.1",
+            "sourcePort": 14377,
+            "destinationPort": 443,
+            "host": "example.com",
+            "processPath": "C:\\Browser\\browser.exe",
+            "process": "browser"
+          }
+        }"#;
+        let snap = parse_connections_json(&format!(
+            r#"{{"downloadTotal": 10, "uploadTotal": 5, "connections": [{probe}, {user}]}}"#
+        ))
+        .expect("snap");
+
+        assert_eq!(snap.connections.len(), 1, "only the user's connection");
+        assert_eq!(snap.connections[0].id, "user-1");
+        // The core's own totals are untouched by the filtering.
+        assert_eq!((snap.download_total, snap.upload_total), (10, 5));
+    }
+
+    // The rule string alone identifies a probe too, in case a core version
+    // leaves the inbound out of `metadata.type`.
+    #[test]
+    fn probe_lane_connections_are_recognized_by_rule_alone() {
+        let snap = parse_connections_json(
+            r#"{"connections": [{
+                "id": "probe-only-rule", "upload": 0, "download": 0,
+                "start": "2026-12-12T17:23:33.5778579+08:00",
+                "chains": ["node-abc"],
+                "rule": "inbound=probe-in auth_user=node-abc => route(node-abc)",
+                "rulePayload": "",
+                "metadata": {"network": "tcp", "type": "mixed", "host": "www.gstatic.com"}
+            }]}"#,
+        )
+        .expect("snap");
+        assert!(snap.connections.is_empty());
+    }
+
+    #[test]
+    fn dns_query_json_parses_shared_wire_format() {
+        // Shape shared by sing-box and mihomo (`{name, type, TTL, data}` RRs;
+        // sing-box additionally sends a hardcoded "internal" Server field).
+        let raw = r#"{
+          "Status": 0,
+          "Server": "internal",
+          "TC": false, "RD": true, "RA": true, "AD": false, "CD": false,
+          "Question": [{"name": "google.com", "type": 1}],
+          "Answer": [
+            {"name": "google.com", "type": 5, "TTL": 300, "data": "lhr25s34-in-f14.1e100.net"},
+            {"name": "google.com", "type": 1, "TTL": 258, "data": "142.250.72.14"}
+          ]
+        }"#;
+        let parsed = parse_dns_query_json(raw).expect("parse");
+        assert_eq!(parsed.status, 0);
+        assert_eq!(parsed.answers.len(), 2);
+        assert_eq!(parsed.answers[1].rr_type, 1);
+        assert_eq!(parsed.answers[1].ttl, 258);
+        assert_eq!(parsed.answers[1].data, "142.250.72.14");
+    }
+
+    #[test]
+    fn dns_query_json_tolerates_missing_and_null_answer() {
+        // Rejected queries come back with Status != 0 and no Answer section.
+        let refused =
+            r#"{"Status":5,"TC":false,"RD":true,"RA":true,"AD":false,"CD":false,"Question":[]}"#;
+        let parsed = parse_dns_query_json(refused).expect("parse");
+        assert_eq!(parsed.status, 5);
+        assert!(parsed.answers.is_empty());
+
+        let null_answer = r#"{"Status":0,"Answer":null}"#;
+        let parsed = parse_dns_query_json(null_answer).expect("parse");
+        assert_eq!(parsed.status, 0);
+        assert!(parsed.answers.is_empty());
     }
 }

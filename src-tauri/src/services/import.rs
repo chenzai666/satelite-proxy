@@ -812,6 +812,7 @@ mod tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         };
         let parsed = ParseResult {
             clash_config: None,
@@ -863,6 +864,7 @@ mod tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         };
         let build = |name: &str, sub_url: &str| {
             build_outcome(
@@ -1012,6 +1014,7 @@ proxies:
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         };
         let (traffic, real) = split_remark_nodes(vec![
             mk("剩余流量：2.41 TB"),
