@@ -28,14 +28,22 @@ enum GroupBy {
     Country,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowSize {
     width: f64,
     height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
 }
 
 impl WindowSize {
+    fn valid_coord(v: f64) -> bool {
+        v.is_finite() && (-32768.0..=32768.0).contains(&v)
+    }
+
     fn validated(mut self, min_width: f64, min_height: f64) -> Result<Self, String> {
         if !self.width.is_finite()
             || !self.height.is_finite()
@@ -43,6 +51,11 @@ impl WindowSize {
             || self.height <= 0.0
         {
             return Err("窗口尺寸无效".into());
+        }
+        match (self.x, self.y) {
+            (None, None) => {}
+            (Some(x), Some(y)) if Self::valid_coord(x) && Self::valid_coord(y) => {}
+            _ => return Err("窗口位置无效".into()),
         }
         self.width = self.width.clamp(min_width, 8192.0);
         self.height = self.height.clamp(min_height, 8192.0);
@@ -113,9 +126,22 @@ impl Preferences {
         }
         let raw = fs::read_to_string(path).ok()?;
         let mut parts = raw.split_whitespace();
+        let w = parts.next()?.parse().ok()?;
+        let h = parts.next()?.parse().ok()?;
+        let (x, y) = match (
+            parts.next().and_then(|v| v.parse::<f64>().ok()),
+            parts.next().and_then(|v| v.parse::<f64>().ok()),
+        ) {
+            (Some(x), Some(y)) if WindowSize::valid_coord(x) && WindowSize::valid_coord(y) => {
+                (Some(x), Some(y))
+            }
+            _ => (None, None),
+        };
         WindowSize {
-            width: parts.next()?.parse().ok()?,
-            height: parts.next()?.parse().ok()?,
+            width: w,
+            height: h,
+            x,
+            y,
         }
         .validated(width, height)
         .ok()
@@ -176,5 +202,119 @@ impl Preferences {
             return Err(format!("无法保存界面偏好：{error}"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "satelite-ui-prefs-test-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn size_only_and_bounds_round_trip() {
+        let dir = TestDir::new("roundtrip");
+        let legacy = json!({
+            "mode": "simple",
+            "simple_window": { "width": 450, "height": 700 }
+        });
+        let prefs = Preferences::update(dir.path(), &legacy).unwrap();
+        assert_eq!(
+            prefs.simple_window,
+            Some(WindowSize {
+                width: 450.0,
+                height: 700.0,
+                x: None,
+                y: None,
+            })
+        );
+
+        let positioned = json!({
+            "pro_window": { "width": 1168, "height": 788, "x": -120.5, "y": 48.0 }
+        });
+        let updated = Preferences::update(dir.path(), &positioned).unwrap();
+        assert_eq!(
+            updated.pro_window,
+            Some(WindowSize {
+                width: 1168.0,
+                height: 788.0,
+                x: Some(-120.5),
+                y: Some(48.0),
+            })
+        );
+        let reread = Preferences::read(dir.path()).unwrap();
+        assert_eq!(reread.pro_window, updated.pro_window);
+        assert_eq!(reread.simple_window, prefs.simple_window);
+    }
+
+    #[test]
+    fn rejects_partial_or_out_of_range_window_position() {
+        let dir = TestDir::new("invalid");
+        let partial = json!({
+            "pro_window": { "width": 960, "height": 720, "x": 100 }
+        });
+        assert!(Preferences::update(dir.path(), &partial).is_err());
+
+        let too_far = json!({
+            "pro_window": { "width": 960, "height": 720, "x": 50000, "y": 10 }
+        });
+        assert!(Preferences::update(dir.path(), &too_far).is_err());
+    }
+
+    #[test]
+    fn reads_formal_window_size_with_optional_position() {
+        let dir = TestDir::new("formal");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("window_size_simple"), "410 680").unwrap();
+        fs::write(data_dir.join("window_size_pro"), "1200 820 -200 64").unwrap();
+
+        let prefs = Preferences::read(dir.path()).unwrap();
+        assert_eq!(
+            prefs.simple_window,
+            Some(WindowSize {
+                width: 410.0,
+                height: 680.0,
+                x: None,
+                y: None,
+            })
+        );
+        assert_eq!(
+            prefs.pro_window,
+            Some(WindowSize {
+                width: 1200.0,
+                height: 820.0,
+                x: Some(-200.0),
+                y: Some(64.0),
+            })
+        );
     }
 }

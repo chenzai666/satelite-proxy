@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.7 预览：修补 Win32 Runner 初始化居中创建并升级 `WindowLayout` 与 `flutter_ui_preferences.rs`（支持可选 `x` / `y` 坐标与正式版 4-token 迁移），补齐 `onWindowResized` / `onWindowMoved` / `onWindowUnmaximize` / `didChangeMetrics` 监听与隐藏托盘、切模式、退出前的 `flush()` 强刷落盘，新增 `screen_retriever` 多显示器标题栏可达与工作区尺寸夹紧校验（不可达时自动居中回退）。
+
 Flutter 0.3.6 预览：新增软件内一键静默更新（`flutter_app_update.rs` + `core_app_download` / `core_app_apply`），自动区分安装版（`Uninstall.exe` → `setup.exe /S`）与便携版（`portable.zip` 防穿越解压），拉取对应 `SHA256SUMS.txt` 强制校验并通过 `core_download_progress`（`kind: "app"`）推送下载/校验/解压进度，主程序优雅停代理退出后脱离进程树就地覆盖升级（保留 `preview-data`）并自动重启。
 
 Flutter 0.3.5 预览：测速（`test_node` / `test_nodes` / `ping_nodes` / `test_custom_nodes_latency`）与 `smart_switch_now` 全面改为 Rust `BackgroundRequest` 非阻塞后台任务并移出 Flutter 全局 `_run` 锁，测速不再禁用启停代理与切节点按钮；接入 `latency_result` 与 `node_latency_changed` 推送帧实现逐节点实时刷新及智能切换同步；节点列表补齐 `latency_at` 持久化恢复、`PartialLatencyFlush` 中断落盘、真延迟防降级保护及概览运行后自动探测当前节点；概览 `自动选择`（`关闭 / 内核 / 智能`）同步改为正式版 `节点切换`（`手动 / 自动 / 智能`）。

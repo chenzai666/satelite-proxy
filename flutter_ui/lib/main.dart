@@ -236,8 +236,13 @@ class _ShellState extends State<_Shell> {
       onExitRequested: _handleExitRequest,
     );
     if (Platform.isWindows) {
-      _tray = WindowsTray(_preview, windowTitle, _onWindowVisibility, _showNotice)
-        ..start();
+      _tray = WindowsTray(
+        _preview,
+        windowTitle,
+        _onWindowVisibility,
+        _showNotice,
+        beforeHideOrExit: _windowLayout.flush,
+      )..start();
       if (Platform.environment['GITHUB_ACTIONS'] != 'true') {
         unawaited(
           SingleInstanceBridge.start(onWakeup: _handleWakeup).then((bridge) {
@@ -365,6 +370,7 @@ class _ShellState extends State<_Shell> {
     if (mode == _mode || _switchingMode) return;
     _switchingMode = true;
     try {
+      await _windowLayout.flush();
       await _preview.updateUiPreferences({'mode': mode.name});
       try {
         await _windowLayout.apply(mode);
@@ -427,6 +433,7 @@ class _ShellState extends State<_Shell> {
       await tray.requestWindowClose();
       return AppExitResponse.cancel;
     }
+    await _windowLayout.flush();
     if (await _preview.shutdown()) return AppExitResponse.exit;
     _showNotice(shutdownError);
     return AppExitResponse.cancel;
@@ -438,6 +445,7 @@ class _ShellState extends State<_Shell> {
       await tray.exit();
       return;
     }
+    await _windowLayout.flush();
     if (await _preview.shutdown()) {
       await windowManager.destroy();
     } else {

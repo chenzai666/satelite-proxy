@@ -10,7 +10,13 @@ import 'preview_controller.dart';
 const shutdownError = '退出清理未完成。请确认 Windows 授权，检查代理状态后重试退出。';
 
 final class WindowsTray with WindowListener, TrayListener {
-  WindowsTray(this._preview, this._title, this._onVisibility, this._notice);
+  WindowsTray(
+    this._preview,
+    this._title,
+    this._onVisibility,
+    this._notice, {
+    Future<void> Function()? beforeHideOrExit,
+  }) : _beforeHideOrExit = beforeHideOrExit;
 
   static const _icon = 'lib/assets/satelite-tray.ico';
 
@@ -18,6 +24,7 @@ final class WindowsTray with WindowListener, TrayListener {
   final String _title;
   final void Function(bool visible) _onVisibility;
   final void Function(String message) _notice;
+  final Future<void> Function()? _beforeHideOrExit;
 
   Future<void>? _initializing;
   Future<void> _windowChange = Future.value();
@@ -125,6 +132,7 @@ final class WindowsTray with WindowListener, TrayListener {
           _onVisibility(true);
           await windowManager.focus();
         } else {
+          await _flushLayout();
           // Hide before rebuilding the UI so the window disappears without a
           // dropped frame; the visibility callback then pauses animations.
           await windowManager.hide();
@@ -307,10 +315,21 @@ final class WindowsTray with WindowListener, TrayListener {
     return true;
   }
 
+  Future<void> _flushLayout() async {
+    final hook = _beforeHideOrExit;
+    if (hook == null) return;
+    try {
+      await hook().timeout(const Duration(milliseconds: 800), onTimeout: () {});
+    } on Object {
+      // Never block hiding to tray or exiting if flushing window bounds fails.
+    }
+  }
+
   Future<void> exit() async {
     if (_disposed || _exitRequested) return;
     _exitRequested = true;
     try {
+      await _flushLayout();
       // Hide first so quitting feels instant; proxy/core cleanup finishes in
       // the background and the window reappears only if cleanup fails.
       try {

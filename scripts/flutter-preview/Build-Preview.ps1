@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$WorkDir,
     [switch]$DebugBackend,
@@ -143,6 +143,49 @@ $runnerIcon = "$project/windows/runner/resources/app_icon.ico"
 if (Test-Path -LiteralPath $runnerIcon -PathType Leaf) {
     Copy-Item -LiteralPath "$repo/src-tauri/icons/icon.ico" -Destination $runnerIcon -Force
 }
+$runnerMain = "$project/windows/runner/main.cpp"
+if (-not (Test-Path -LiteralPath $runnerMain -PathType Leaf)) {
+    throw "缺少 Flutter Windows runner 入口文件：$runnerMain"
+}
+$runnerSource = Get-Content -LiteralPath $runnerMain -Raw
+$defaultGeometry = "  Win32Window::Point origin(10, 10);`r`n  Win32Window::Size size(1280, 720);"
+$matchedGeometry = if ($runnerSource.Contains($defaultGeometry)) {
+    $defaultGeometry
+} else {
+    $lfGeometry = "  Win32Window::Point origin(10, 10);`n  Win32Window::Size size(1280, 720);"
+    if (-not $runnerSource.Contains($lfGeometry)) {
+        throw "未在 $runnerMain 中找到默认窗口坐标定义，无法对齐居中启动。"
+    }
+    $lfGeometry
+}
+$centeredGeometry = @'
+  constexpr int kInitWidth = 960;
+  constexpr int kInitHeight = 720;
+  int originX = 10;
+  int originY = 10;
+  RECT workArea{};
+  if (::SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+    int dpi = 96;
+    if (HDC hdc = ::GetDC(nullptr)) {
+      const int logPixels = ::GetDeviceCaps(hdc, LOGPIXELSX);
+      if (logPixels > 0) dpi = logPixels;
+      ::ReleaseDC(nullptr, hdc);
+    }
+    const int workLeft = ::MulDiv(workArea.left, 96, dpi);
+    const int workTop = ::MulDiv(workArea.top, 96, dpi);
+    const int workW = ::MulDiv(workArea.right - workArea.left, 96, dpi);
+    const int workH = ::MulDiv(workArea.bottom - workArea.top, 96, dpi);
+    originX = workLeft + (workW > kInitWidth ? (workW - kInitWidth) / 2 : 0);
+    originY = workTop + (workH > kInitHeight ? (workH - kInitHeight) / 2 : 0);
+  }
+  Win32Window::Point origin(originX, originY);
+  Win32Window::Size size(kInitWidth, kInitHeight);
+'@
+$patchedRunner = $runnerSource.Replace($matchedGeometry, $centeredGeometry)
+if ($patchedRunner -ceq $runnerSource) {
+    throw "替换 $runnerMain 默认居中窗口坐标失败。"
+}
+[IO.File]::WriteAllText($runnerMain, $patchedRunner, [Text.UTF8Encoding]::new($false))
 
 Push-Location $project
 try {

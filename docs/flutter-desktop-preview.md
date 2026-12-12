@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.3.7 对照结果
+
+- **窗口居中启动与尺寸位置持久化**：Win32 Runner 初始创建改为按主屏工作区居中，`WindowLayout` 补齐 `onWindowResized`/`onWindowMoved`/`onWindowUnmaximize` 监听及隐藏托盘、切换模式、退出前的强制刷盘（`flush()`），并对齐正式版在 Rust 偏好（`flutter_ui_preferences.rs`）与迁移逻辑中扩展可选 `x` / `y` 坐标及多显示器标题栏可达校验，历史坐标不可达时自动回退居中。
+
 ### 0.3.6 对照结果
 
 - **软件内一键静默更新**：在设置 → 内核「软件版本」卡新增应用内一键更新，自动识别当前为安装版（`Uninstall.exe`）或便携版（ZIP），复用代理实时流式下载并强制校验对应发布标签 `SHA256SUMS.txt`；校验通过并退出清理后，脱离进程树静默执行就地升级（完整保留 `preview-data` 与原安装路径）并自动重启，同时保留「前往发布页」链接作为手动兜底。
