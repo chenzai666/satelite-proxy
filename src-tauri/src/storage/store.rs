@@ -757,6 +757,54 @@ impl AppStore {
         self.schema_version = VERSION;
     }
 
+    /// v12: fold the proxy-server resolvers a Clash subscription declares
+    /// (`dns.proxy-server-nameserver(-policy)` / `hosts`) into nodes stored
+    /// before the parser read them (`ProxyNode::server_dns`). Every node of a
+    /// private-domain airport was dead at dial time — each latency test a
+    /// timeout — until a subscription refresh re-parsed it; this lands the
+    /// fix on existing installs without one. `read_body` yields a
+    /// subscription's stored raw document; without one the nodes wait for
+    /// their next refresh. Returns whether the store changed (the schema
+    /// bump alone counts, so it is persisted and never re-runs).
+    pub fn migrate_subscription_server_dns(
+        &mut self,
+        read_body: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        const VERSION: u32 = 12;
+        if self.schema_version >= VERSION {
+            return false;
+        }
+        self.schema_version = VERSION;
+        let targets: Vec<String> = self
+            .subscriptions
+            .iter()
+            // Only Clash documents declare proxy-server resolvers.
+            .filter(|sub| sub.format.as_deref() == Some("clash_yaml"))
+            .map(|sub| sub.id.clone())
+            .collect();
+        let mut folded = 0;
+        for id in targets {
+            let Some(doc) =
+                read_body(&id).and_then(|body| crate::subscription::extract_server_dns(&body))
+            else {
+                continue;
+            };
+            folded += doc.apply(
+                self.nodes
+                    .iter_mut()
+                    .filter(|node| node.subscription_id == id)
+                    .map(|node| &mut node.node),
+            );
+        }
+        if folded > 0 {
+            crate::app_log::info(
+                "storage",
+                format!("v12 迁移：{folded} 个节点已带上订阅声明的服务器解析器"),
+            );
+        }
+        true
+    }
+
     pub fn save(&self, path: &Path) -> AppResult<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -1691,6 +1739,9 @@ impl AppStore {
         let source = stored.node.source.clone();
         edited.id = stored.node.id.clone();
         edited.source = source;
+        if edited.server_dns.is_none() {
+            edited.server_dns = stored.node.server_dns.clone();
+        }
         edited.latency_ms = None;
         edited.latency_at = None;
         stored.node = edited.clone();
@@ -3174,6 +3225,7 @@ mod tests {
                 raw: None,
                 latency_ms: None,
                 latency_at: None,
+                server_dns: None,
             },
             latency_method: None,
             latency_error: None,
@@ -3226,6 +3278,7 @@ mod tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         };
         store.nodes.push(StoredNode {
             subscription_id: "sub".into(),
@@ -3347,6 +3400,7 @@ mod tests {
                 raw: None,
                 latency_ms: None,
                 latency_at: None,
+                server_dns: None,
             },
             latency_method: None,
             latency_error: None,
@@ -3475,6 +3529,7 @@ mod tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         };
         store.nodes.push(StoredNode {
             subscription_id: "sub".into(),
@@ -3887,6 +3942,7 @@ mod tests {
                 raw: None,
                 latency_ms: None,
                 latency_at: None,
+                server_dns: None,
             },
             latency_method: None,
             latency_error: None,
@@ -4717,6 +4773,7 @@ mod tests {
             raw: None,
             latency_ms: None,
             latency_at: None,
+            server_dns: None,
         }
     }
 
@@ -6005,6 +6062,7 @@ mod tests {
                 raw: None,
                 latency_ms: None,
                 latency_at: None,
+                server_dns: None,
             },
             latency_method: None,
             latency_error: None,
@@ -6742,5 +6800,130 @@ mod tests {
         assert!(err.to_string().contains("不存在的节点"));
         // Original hops must survive a rejected update.
         assert_eq!(store.chains[0].hops.len(), 2);
+    }
+
+    // v12: nodes stored before the parser read a subscription's proxy-server
+    // resolvers get them backfilled from the stored raw document. Without it
+    // every node of a private-domain airport stayed dead (NXDOMAIN at dial
+    // time, "timeout" on every latency test) until the next subscription
+    // refresh.
+    #[test]
+    fn server_dns_backfill_folds_stored_documents_into_their_nodes_once() {
+        let mut store = AppStore::default();
+        let mut clash_sub = sample_url_sub("clash");
+        clash_sub.id = "sub-clash".into();
+        clash_sub.format = Some("clash_yaml".into());
+        let mut uri_sub = sample_url_sub("uri");
+        uri_sub.id = "sub-uri".into();
+        uri_sub.format = Some("uri_list".into());
+        store.subscriptions = vec![clash_sub, uri_sub];
+
+        let mut private_node = stored_node("sub-clash", "n-private");
+        private_node.node.server = "edge.node".into();
+        let mut ip_node = stored_node("sub-clash", "n-ip");
+        ip_node.node.server = "192.0.2.11".into();
+        let mut plain_node = stored_node("sub-clash", "n-plain");
+        plain_node.node.server = "public.example.com".into();
+        let mut uri_node = stored_node("sub-uri", "n-uri");
+        uri_node.node.server = "edge.node".into();
+        store.nodes = vec![private_node, ip_node, plain_node, uri_node];
+        store.schema_version = 11;
+
+        let body = "dns:\n  proxy-server-nameserver: [tcp://1.2.3.4:53]\n  proxy-server-nameserver-policy:\n    edge.node: [tcp://192.0.2.10:39321]\nproxies:\n  - {name: A, type: anytls, server: edge.node, port: 1, password: p}\n";
+        let read = |id: &str| (id == "sub-clash").then(|| body.to_string());
+        assert!(
+            store.migrate_subscription_server_dns(read),
+            "the schema bump alone counts as a change"
+        );
+
+        let hint = |id: &str| {
+            store
+                .nodes
+                .iter()
+                .find(|node| node.node.id == id)
+                .unwrap()
+                .node
+                .server_dns
+                .clone()
+        };
+        assert_eq!(
+            hint("n-private").unwrap().nameservers,
+            vec!["tcp://192.0.2.10:39321".to_string()],
+            "the policy entry for the node's server"
+        );
+        assert_eq!(
+            hint("n-plain").unwrap().nameservers,
+            vec!["tcp://1.2.3.4:53".to_string()],
+            "no policy match → the document-wide list"
+        );
+        assert!(
+            hint("n-ip").is_none(),
+            "IP-literal servers have nothing to resolve"
+        );
+        assert!(
+            hint("n-uri").is_none(),
+            "only Clash documents declare proxy-server resolvers"
+        );
+        assert_eq!(store.schema_version, 12);
+
+        // Already at v12: never re-read, never touched again.
+        assert!(
+            !store.migrate_subscription_server_dns(|_| panic!("must not re-read documents")),
+            "a v12 store is left alone"
+        );
+    }
+
+    #[test]
+    fn server_dns_backfill_tolerates_missing_and_unrelated_documents() {
+        let mut store = AppStore::default();
+        let mut clash_sub = sample_url_sub("clash");
+        clash_sub.id = "sub-clash".into();
+        clash_sub.format = Some("clash_yaml".into());
+        store.subscriptions = vec![clash_sub];
+        let mut node = stored_node("sub-clash", "n1");
+        node.node.server = "edge.node".into();
+        store.nodes = vec![node];
+        store.schema_version = 11;
+
+        // No snapshot on disk (subscription predates them) → the node waits
+        // for its next refresh; the schema marker still lands.
+        assert!(store.migrate_subscription_server_dns(|_| None));
+        assert!(store.nodes[0].node.server_dns.is_none());
+        assert_eq!(store.schema_version, 12);
+
+        // A body that declares nothing usable changes nothing either.
+        let mut store = AppStore::default();
+        let mut clash_sub = sample_url_sub("clash");
+        clash_sub.id = "sub-clash".into();
+        clash_sub.format = Some("clash_yaml".into());
+        store.subscriptions.push(clash_sub);
+        let mut node = stored_node("sub-clash", "n1");
+        node.node.server = "edge.node".into();
+        store.nodes = vec![node];
+        store.schema_version = 11;
+        let body = "dns:\n  proxy-server-nameserver: [system]\nproxies:\n  - {name: A, type: anytls, server: edge.node, port: 1, password: p}\n";
+        assert!(store.migrate_subscription_server_dns(|_| Some(body.to_string())));
+        assert!(store.nodes[0].node.server_dns.is_none());
+    }
+
+    // The edit form has no field for the subscription's server resolvers; an
+    // edited node must keep resolving through them.
+    #[test]
+    fn editing_a_node_keeps_its_server_resolvers() {
+        let mut store = AppStore::default();
+        let mut sub = sample_url_sub("clash");
+        sub.id = "sub-clash".into();
+        store.subscriptions = vec![sub];
+        let mut node = stored_node("sub-clash", "n1");
+        node.node.server_dns =
+            crate::domain::ServerDns::new(vec!["tcp://192.0.2.10:39321".into()], None);
+        let expected = node.node.server_dns.clone();
+        store.nodes = vec![node];
+        let mut edited = store.nodes[0].node.clone();
+        edited.name = "edited".into();
+        edited.server_dns = None;
+
+        let updated = store.update_node("n1", edited).unwrap();
+        assert_eq!(updated.server_dns, expected);
     }
 }

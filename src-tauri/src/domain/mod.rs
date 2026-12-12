@@ -3,6 +3,7 @@ mod dns;
 mod mihomo_profile;
 mod node;
 mod rule;
+mod server_dns;
 mod settings;
 mod subscription;
 mod sudoku;
@@ -21,6 +22,7 @@ pub use rule::{
     RuleType, BUILTIN_REMOTE_RULE_SETS, BUILTIN_SET_ID, BUILTIN_SET_NAME, GENERAL_SET_ID,
     GENERAL_SET_NAME, LEGACY_BUILTIN_REMOTE_IDS, USER_RULE_PRESET_SPECS,
 };
+pub use server_dns::{is_ip_literal, parse_dns_server_url, DnsServerSpec, DnsTransport, ServerDns};
 pub use settings::*;
 pub use subscription::*;
 pub use sudoku::*;

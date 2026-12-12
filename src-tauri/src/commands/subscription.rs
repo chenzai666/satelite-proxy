@@ -984,9 +984,10 @@ pub(crate) fn list_subscription_nodes_for_state(
                 .iter()
                 .filter(|n| n.subscription_id == id)
                 .map(|n| {
-                    // Raw body is generation-only — keep the wire payload lean.
+                    // Generation-only fields — keep the wire payload lean.
                     let mut node = n.node.clone();
                     node.raw = None;
+                    node.server_dns = None;
                     node
                 })
                 .collect())

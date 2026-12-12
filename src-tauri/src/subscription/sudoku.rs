@@ -108,6 +108,7 @@ pub(super) fn parse_uri(uri: &str) -> Result<ProxyNode, String> {
         raw: None,
         latency_ms: None,
         latency_at: None,
+        server_dns: None,
     })
 }
 
