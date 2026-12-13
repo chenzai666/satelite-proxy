@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.9 预览：`node_editor.dart` 新增与 Rust `core_selection.rs` 对齐的 `resolveProtocolDefaultCore` / `resolveEffectiveNodeCore` 解析逻辑，使「优先内核」在添加/编辑节点与切换协议时动态展示 `跟随协议默认（副内核委托 / 协议指定 / 主内核：…）`；`nodes.dart` 节点卡片与列表为命中副内核委托、协议默认或单节点指定的节点展示紧凑内核徽章与来源提示，`simple_import.dart` / `simple_servers.dart` 透传设置并在 `preview_controller.dart` 单节点保存后同步刷新设置。
+
 Flutter 0.3.8 预览：修复 `flutter_app_update.rs` 脱离更新进程标志冲突（移除与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`，改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并显式定位系统 `powershell.exe`），解决 Windows PowerShell 5.1 启动即静默退出导致未执行安装包就拉起旧窗口的问题；补齐 DLL/`Uninstall.exe` 锁等待、安装失败重试、`app-update.log` 阶段日志与真实 PowerShell 启动单测。
 
 Flutter 0.3.7 预览：修补 Win32 Runner 初始化居中创建并升级 `WindowLayout` 与 `flutter_ui_preferences.rs`（支持可选 `x` / `y` 坐标与正式版 4-token 迁移），补齐 `onWindowResized` / `onWindowMoved` / `onWindowUnmaximize` / `didChangeMetrics` 监听与隐藏托盘、切模式、退出前的 `flush()` 强刷落盘，新增 `screen_retriever` 多显示器标题栏可达与工作区尺寸夹紧校验（不可达时自动居中回退）。

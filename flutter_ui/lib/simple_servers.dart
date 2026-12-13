@@ -121,6 +121,7 @@ class _SimpleServersState extends State<SimpleServers> {
         context,
         request: widget.request,
         canWrite: () => widget.controller.canAct,
+        settings: widget.controller.settings,
         url: token == null ? null : widget.importUrl,
         name: token == null ? null : widget.importName,
       );
@@ -482,6 +483,7 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
       case _NodeAction.edit:
         try {
           await showSimpleLocalEditor(context, request: widget.request,
+            settings: _controller.settings,
             canWrite: () => _controller.canAct && !_custom,
             onDelete: (id) => _controller.deleteNodes([id]),
             id: node.id, subscriptionId: node.subscriptionId,

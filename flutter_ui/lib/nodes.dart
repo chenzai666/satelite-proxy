@@ -505,6 +505,7 @@ class _NodesPageState extends State<NodesPage> {
     try {
       final result = await showNodeEditor(
         context,
+        settings: controller.settings,
         nodeId: node?.id,
         nodeName: node?.name,
         subscription: node?.subscription,
@@ -1348,6 +1349,56 @@ class _FlNodeCard extends StatelessWidget {
     );
 
     final proto = (node.protocol ?? 'node').toUpperCase();
+    final customRuntime = controller.status.value?.runtimeProfileId != null;
+    final resolvedCore = customRuntime
+        ? null
+        : resolveEffectiveNodeCore(
+            nodeId: node.id,
+            protocol: node.protocol,
+            settings: controller.settings,
+          );
+    final delegatedCore = resolvedCore != null &&
+            resolvedCore.source != EffectiveCoreSource.mainCore
+        ? resolvedCore
+        : null;
+    final Widget? coreBadge;
+    if (delegatedCore != null) {
+      final tooltip = switch (delegatedCore.source) {
+        EffectiveCoreSource.sidecarDelegation => context.tr(
+            '副内核委托：${delegatedCore.displayName}',
+            'Delegated core: ${delegatedCore.displayName}',
+          ),
+        EffectiveCoreSource.protocolDefault => context.tr(
+            '协议指定内核：${delegatedCore.displayName}',
+            'Protocol default core: ${delegatedCore.displayName}',
+          ),
+        EffectiveCoreSource.nodeOverride => context.tr(
+            '节点指定内核：${delegatedCore.displayName}',
+            'Node core override: ${delegatedCore.displayName}',
+          ),
+        EffectiveCoreSource.mainCore => delegatedCore.displayName,
+      };
+      coreBadge = Tooltip(
+        message: tooltip,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(
+            delegatedCore.displayName,
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: colors.primary,
+            ),
+          ),
+        ),
+      );
+    } else {
+      coreBadge = null;
+    }
 
     return Semantics(
       container: true,
@@ -1450,6 +1501,10 @@ class _FlNodeCard extends StatelessWidget {
                                     ),
                                   ),
                                 ),
+                                if (coreBadge != null) ...[
+                                  const SizedBox(width: 4),
+                                  coreBadge,
+                                ],
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
@@ -1516,6 +1571,10 @@ class _FlNodeCard extends StatelessWidget {
                                           color: colors.onSurfaceVariant,
                                         ),
                                       ),
+                                      if (coreBadge != null) ...[
+                                        const SizedBox(width: 6),
+                                        coreBadge,
+                                      ],
                                       if (node.subscription case final sub?) ...[
                                         Text(' · ',
                                             style: TextStyle(

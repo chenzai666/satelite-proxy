@@ -27,6 +27,7 @@ Future<NodeEditorResult?> showNodeEditor(
   BuildContext context, {
   required NodeEditorRequest request,
   required bool Function() canWrite,
+  Map<String, Object?> settings = const {},
   String? nodeId,
   String? nodeName,
   String? subscription,
@@ -37,6 +38,7 @@ Future<NodeEditorResult?> showNodeEditor(
   builder: (context) => _NodeEditor(
     request: request,
     canWrite: canWrite,
+    settings: settings,
     nodeId: nodeId,
     nodeName: nodeName,
     subscription: subscription,
@@ -44,11 +46,108 @@ Future<NodeEditorResult?> showNodeEditor(
   ),
 );
 
-const _cores = {
-  'auto': '跟随协议默认',
-  'xray': 'Xray',
-  'singbox': 'sing-box',
-  'mihomo': 'Mihomo',
+enum EffectiveCoreSource { nodeOverride, sidecarDelegation, protocolDefault, mainCore }
+
+@immutable
+final class ResolvedNodeCore {
+  const ResolvedNodeCore(this.coreKey, this.source);
+
+  final String coreKey;
+  final EffectiveCoreSource source;
+
+  String get displayName => coreDisplayName(coreKey);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ResolvedNodeCore && other.coreKey == coreKey && other.source == source;
+
+  @override
+  int get hashCode => Object.hash(coreKey, source);
+}
+
+String coreDisplayName(String key) => switch (key) {
+  'xray' => 'Xray',
+  'singbox' => 'sing-box',
+  'mihomo' => 'Mihomo',
+  _ => key,
+};
+
+String? _normalizeCoreKey(Object? raw) => switch (raw) {
+  'singbox' || 'xray' || 'mihomo' => raw as String,
+  _ => null,
+};
+
+String? _matchProtocolCore(Object? rows, String? protocol) {
+  if (rows is! List || protocol == null || protocol.isEmpty) return null;
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final rowProto = row['protocol'];
+    final core = _normalizeCoreKey(row['core']);
+    if (rowProto is String &&
+        rowProto.trim().toLowerCase() == protocol &&
+        core != null) {
+      return core;
+    }
+  }
+  return null;
+}
+
+/// Resolves the effective core for a protocol when the node uses `auto`,
+/// matching Rust `core_selection.rs` precedence.
+ResolvedNodeCore? resolveProtocolDefaultCore(
+  String? protocol,
+  Map<String, Object?> settings,
+) {
+  if (settings.isEmpty) return null;
+  final proto = protocol?.trim().toLowerCase();
+  final mainCore = _normalizeCoreKey(settings['core_type']);
+  if (settings['multi_core_enabled'] == true &&
+      (mainCore == null || mainCore == 'singbox')) {
+    final delegated = _matchProtocolCore(settings['protocol_cores'], proto);
+    if (delegated != null) {
+      return ResolvedNodeCore(delegated, EffectiveCoreSource.sidecarDelegation);
+    }
+  }
+  final protocolDefault = _matchProtocolCore(settings['protocol_core_defaults'], proto);
+  if (protocolDefault != null) {
+    return ResolvedNodeCore(protocolDefault, EffectiveCoreSource.protocolDefault);
+  }
+  final fallback = _normalizeCoreKey(settings['preferred_core_type']) ?? mainCore;
+  if (fallback == null) return null;
+  if (fallback == 'xray' &&
+      const {'hysteria2', 'tuic', 'anytls'}.contains(proto)) {
+    return const ResolvedNodeCore('singbox', EffectiveCoreSource.mainCore);
+  }
+  return ResolvedNodeCore(fallback, EffectiveCoreSource.mainCore);
+}
+
+/// Resolves the effective core for a specific node, checking `node_core_overrides`
+/// before falling back to protocol defaults and main core.
+ResolvedNodeCore? resolveEffectiveNodeCore({
+  required String nodeId,
+  required String? protocol,
+  required Map<String, Object?> settings,
+}) {
+  final overrides = settings['node_core_overrides'];
+  if (overrides is Map) {
+    final pinned = _normalizeCoreKey(overrides[nodeId]);
+    if (pinned != null) {
+      return ResolvedNodeCore(pinned, EffectiveCoreSource.nodeOverride);
+    }
+  }
+  return resolveProtocolDefaultCore(protocol, settings);
+}
+
+String formatFollowProtocolCoreLabel(ResolvedNodeCore? resolved) => switch (resolved) {
+  null => '跟随协议默认',
+  ResolvedNodeCore(:final displayName, source: EffectiveCoreSource.sidecarDelegation) =>
+    '跟随协议默认（副内核委托：$displayName）',
+  ResolvedNodeCore(:final displayName, source: EffectiveCoreSource.protocolDefault) =>
+    '跟随协议默认（协议指定：$displayName）',
+  ResolvedNodeCore(:final displayName, source: EffectiveCoreSource.mainCore) =>
+    '跟随协议默认（主内核：$displayName）',
+  ResolvedNodeCore(:final displayName, source: EffectiveCoreSource.nodeOverride) =>
+    '跟随协议默认（$displayName）',
 };
 
 const _ssMethods = {
@@ -96,6 +195,7 @@ class _NodeEditor extends StatefulWidget {
   const _NodeEditor({
     required this.request,
     required this.canWrite,
+    this.settings = const {},
     this.nodeId,
     this.nodeName,
     this.subscription,
@@ -104,6 +204,7 @@ class _NodeEditor extends StatefulWidget {
 
   final NodeEditorRequest request;
   final bool Function() canWrite;
+  final Map<String, Object?> settings;
   final String? nodeId;
   final String? nodeName;
   final String? subscription;
@@ -368,7 +469,10 @@ class _NodeEditorState extends State<_NodeEditor> {
           isExpanded: true,
           items: [
             for (final entry in options.entries)
-              DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+              DropdownMenuItem(
+                value: entry.key,
+                child: Text(entry.value, overflow: TextOverflow.ellipsis),
+              ),
             if (!options.containsKey(value))
               DropdownMenuItem(
                 value: value,
@@ -494,11 +598,21 @@ class _NodeEditorState extends State<_NodeEditor> {
     _ => [],
   };
 
-  List<Widget> _fields(NodeEditorDraft draft) => [
-    _text('name', '节点名称', controller: _name),
-    _select('protocol', '协议', nodeProtocols, fallback: 'vless',
-      onChanged: draft.setProtocol),
-    _select('preferredCore', '优先内核', _cores, fallback: 'auto'),
+  List<Widget> _fields(NodeEditorDraft draft) {
+    final followLabel = formatFollowProtocolCoreLabel(
+      resolveProtocolDefaultCore(draft.protocol, widget.settings),
+    );
+    final coreOptions = {
+      'auto': followLabel,
+      'xray': 'Xray',
+      'singbox': 'sing-box',
+      'mihomo': 'Mihomo',
+    };
+    return [
+      _text('name', '节点名称', controller: _name),
+      _select('protocol', '协议', nodeProtocols, fallback: 'vless',
+        onChanged: draft.setProtocol),
+      _select('preferredCore', '优先内核', coreOptions, fallback: 'auto'),
     if (draft.needsServer) ...[
       _text('server', '服务器地址', hint: 'example.com'),
       _text('port', '端口', numeric: true),
@@ -537,7 +651,8 @@ class _NodeEditorState extends State<_NodeEditor> {
       ],
       if (draft.text('network') == 'grpc') _text('serviceName', 'Service Name'),
     ],
-  ];
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {

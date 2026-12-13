@@ -43,6 +43,7 @@ Future<void> _enter(
 Future<void> _open(
   WidgetTester tester,
   NodeEditorRequest request, {
+  Map<String, Object?> settings = const {},
   String? id,
   bool Function()? canWrite,
   Future<bool> Function()? onDelete,
@@ -56,6 +57,7 @@ Future<void> _open(
             context,
             request: request,
             canWrite: canWrite ?? () => true,
+            settings: settings,
             nodeId: id,
             subscription: id == null ? null : '测试订阅',
             onDelete: onDelete,
@@ -269,6 +271,133 @@ void main() {
     expect(tester.widget<PopupMenuButton<String>>(
       find.byType(PopupMenuButton<String>),
     ).enabled, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    preview.dispose();
+    search.dispose();
+    focus.dispose();
+  });
+
+  test('resolves effective node core across sidecar, protocol default, override and xray fallback', () {
+    const baseSettings = <String, Object?>{
+      'core_type': 'singbox',
+      'preferred_core_type': 'singbox',
+      'multi_core_enabled': true,
+      'protocol_cores': [
+        {'protocol': 'vless', 'core': 'mihomo'},
+      ],
+      'protocol_core_defaults': [
+        {'protocol': 'vless', 'core': 'xray'},
+        {'protocol': 'trojan', 'core': 'xray'},
+      ],
+      'node_core_overrides': {
+        'node-1': 'singbox',
+      },
+    };
+
+    final sidecar = resolveProtocolDefaultCore('vless', baseSettings);
+    expect(sidecar, const ResolvedNodeCore('mihomo', EffectiveCoreSource.sidecarDelegation));
+    expect(formatFollowProtocolCoreLabel(sidecar), '跟随协议默认（副内核委托：Mihomo）');
+
+    final protoDefault = resolveProtocolDefaultCore('trojan', baseSettings);
+    expect(protoDefault, const ResolvedNodeCore('xray', EffectiveCoreSource.protocolDefault));
+    expect(formatFollowProtocolCoreLabel(protoDefault), '跟随协议默认（协议指定：Xray）');
+
+    final disabledMulti = resolveProtocolDefaultCore('vless', {
+      ...baseSettings,
+      'multi_core_enabled': false,
+    });
+    expect(disabledMulti, const ResolvedNodeCore('xray', EffectiveCoreSource.protocolDefault));
+
+    final nodeOverride = resolveEffectiveNodeCore(
+      nodeId: 'node-1',
+      protocol: 'vless',
+      settings: baseSettings,
+    );
+    expect(nodeOverride, const ResolvedNodeCore('singbox', EffectiveCoreSource.nodeOverride));
+
+    final xrayFallback = resolveProtocolDefaultCore('hysteria2', const {
+      'core_type': 'xray',
+      'preferred_core_type': 'xray',
+    });
+    expect(xrayFallback, const ResolvedNodeCore('singbox', EffectiveCoreSource.mainCore));
+    expect(formatFollowProtocolCoreLabel(xrayFallback), '跟随协议默认（主内核：sing-box）');
+  });
+
+  testWidgets('editor follow-protocol label updates live when switching protocol', (tester) async {
+    await _open(
+      tester,
+      (_, __) async => {'ok': true},
+      settings: const {
+        'core_type': 'xray',
+        'preferred_core_type': 'xray',
+        'protocol_core_defaults': [
+          {'protocol': 'vless', 'core': 'xray'},
+        ],
+      },
+    );
+    expect(find.text('跟随协议默认（协议指定：Xray）'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('node-editor-select-protocol')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hysteria2').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('跟随协议默认（主内核：sing-box）'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('nodes page renders delegated and protocol core badges in grid and list without overflow', (tester) async {
+    final preview = PreviewController((_) {})
+      ..settings = {
+        'core_type': 'singbox',
+        'multi_core_enabled': true,
+        'protocol_cores': [
+          {'protocol': 'vless', 'core': 'xray'},
+        ],
+        'protocol_core_defaults': [
+          {'protocol': 'trojan', 'core': 'mihomo'},
+        ],
+      }
+      ..nodes = [
+        ProxyNode.fromJson({
+          'id': 'n1',
+          'name': 'HK VLESS Node With Long Title',
+          'protocol': 'vless',
+          'subscription_name': 'Long Subscription Name',
+        }),
+        ProxyNode.fromJson({
+          'id': 'n2',
+          'name': 'JP Trojan Node',
+          'protocol': 'trojan',
+          'subscription_name': 'Sub B',
+        }),
+      ];
+    final search = TextEditingController();
+    final focus = FocusNode();
+
+    for (final useGrid in [true, false]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: NodesPage(
+            controller: preview,
+            search: search,
+            searchFocus: focus,
+            favoritesOnly: false,
+            onFavoritesChanged: (_) {},
+            sort: NodeSort.original,
+            onSort: (_) {},
+            grid: useGrid,
+            onGrid: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Xray'), findsOneWidget);
+      expect(find.text('Mihomo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
     await tester.pumpWidget(const SizedBox());
     preview.dispose();
     search.dispose();

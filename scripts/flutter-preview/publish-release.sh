@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -180,7 +180,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.4 退出体验优化：
 
@@ -189,7 +189,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.5 延迟测速流式体验与节点切换文案对齐正式版：
 
@@ -200,7 +200,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.6 软件内一键静默更新：
 
@@ -209,7 +209,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.7 || "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.7 窗口居中启动与尺寸位置持久化对齐正式版：
 
@@ -219,12 +219,21 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.8 ]]; then
+  if [[ "$version" == 0.3.8 || "$version" == 0.3.9 ]]; then
     cat <<'EOF'
 0.3.8 修复软件内一键静默更新进程启动失败：
 
 - **修复脱离控制台标志冲突**：移除 `flutter_app_update.rs` 中与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`（改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并定位系统 `powershell.exe`），解决 Windows PowerShell 5.1 `ConsoleHost` 因无控制台上下文直接静默退出、导致只拉起旧版窗口未安装更新的故障。
 - **升级脚本健壮性与日志**：补全 DLL/Uninstall 文件锁等待列表、安装器工作目录改用临时目录、失败重试 3 次并在 `preview-data/logs/app-update.log` 落盘升级阶段日志，新增真实 `powershell.exe` 后台脚本执行单测回归保护。
+
+EOF
+  fi
+  if [[ "$version" == 0.3.9 ]]; then
+    cat <<'EOF'
+0.3.9 节点列表与编辑器清晰显示多内核 / 协议实际生效内核：
+
+- **节点编辑器实时解析生效内核**：添加/编辑单节点及切换协议时，「优先内核」的默认项从笼统的 `跟随协议默认` 升级为 `跟随协议默认（副内核委托：Xray）` / `跟随协议默认（协议指定：Xray）` / `跟随协议默认（主内核：sing-box）`，与 Rust `core_selection.rs` 优先级完全对齐（底层仍保留 `'auto'`）。
+- **节点列表 / 卡片展示生效内核徽章**：对齐正式版，非自写配置下凡命中副内核委托、协议指定默认或节点单独指定的节点，均在协议标签旁展示紧凑内核徽章（附来源提示），并在保存单节点修改后同步刷新设置缓存。
 
 EOF
   fi

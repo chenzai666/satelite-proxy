@@ -604,7 +604,9 @@ final class PreviewController extends ChangeNotifier {
           if (!_closed) nodesError = '配置已保存，节点列表刷新失败。';
         }
         await _readStatus(backend);
-        if (mutatesProfiles) _acceptSettings(await backend.request('settings_get'));
+        if (mutatesProfiles || nodeSaved) {
+          _acceptSettings(await backend.request('settings_get'));
+        }
         _notify();
       }
       if (!_closed && identical(backend, _backend) && (settingsSnapshot || coreChanged)) {

@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.3.9 对照结果
+
+- **多内核 / 协议生效内核可见性对齐正式版**：节点编辑器「优先内核」在选为默认时实时解析并展示 `跟随协议默认（副内核委托 / 协议指定 / 主内核：…）`，且节点卡片与列表在命中副内核委托、协议默认内核或节点单独覆盖时紧邻协议标签渲染紧凑内核徽章，保存单节点后同步刷新设置状态。
+
 ### 0.3.8 对照结果
 
 - **软件内一键静默更新修复**：移除 `flutter_app_update.rs` 中与 `CREATE_NO_WINDOW` 互斥的 `DETACHED_PROCESS`（改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`），解决 Windows PowerShell 5.1 `ConsoleHost` 无控制台直接静默退出导致未安装更新就拉起窗口的问题；补齐 DLL 与 `Uninstall.exe` 解锁等待、安装器 3 次重试、`app-update.log` 日志与真实 PowerShell 启动单元测试。

@@ -12,6 +12,7 @@ Future<void> showSimpleImport(
   BuildContext context, {
   required SimpleRequest request,
   required SimpleCanWrite canWrite,
+  Map<String, Object?> settings = const {},
   String? url,
   String? name,
 }) async {
@@ -26,7 +27,12 @@ Future<void> showSimpleImport(
     ),
   );
   if (handoff != true || !context.mounted || !canWrite()) return;
-  await showNodeEditor(context, canWrite: canWrite, request: (method, params) => request(method.wireName, params));
+  await showNodeEditor(
+    context,
+    settings: settings,
+    canWrite: canWrite,
+    request: (method, params) => request(method.wireName, params),
+  );
 }
 
 enum _ImportKind { url, file, text, link, manual, custom }
@@ -267,9 +273,11 @@ Future<void> showSimpleLocalEditor(
   required String? subscriptionId,
   required String? subscriptionName,
   required String name,
+  Map<String, Object?> settings = const {},
 }) async {
   if (subscriptionId == null) {
     await showNodeEditor(context, request: (method, params) => request(method.wireName, params),
+      settings: settings,
       canWrite: canWrite, nodeId: id, nodeName: name, subscription: subscriptionName,
       onDelete: () => onDelete(id));
     return;
@@ -283,6 +291,7 @@ Future<void> showSimpleLocalEditor(
       child: _SimpleLocalEditor(
         request: request, canWrite: canWrite, onDelete: onDelete,
         id: id, subscriptionId: subscriptionId, subscriptionName: subscriptionName,
+        settings: settings,
       ),
     ),
   );
@@ -292,6 +301,7 @@ class _SimpleLocalEditor extends StatefulWidget {
   const _SimpleLocalEditor({
     required this.request, required this.canWrite, required this.onDelete,
     required this.id, required this.subscriptionId, required this.subscriptionName,
+    this.settings = const {},
   });
 
   final SimpleRequest request;
@@ -299,6 +309,7 @@ class _SimpleLocalEditor extends StatefulWidget {
   final Future<bool> Function(String id) onDelete;
   final String id, subscriptionId;
   final String? subscriptionName;
+  final Map<String, Object?> settings;
 
   @override
   State<_SimpleLocalEditor> createState() => _SimpleLocalEditorState();
@@ -339,6 +350,7 @@ class _SimpleLocalEditorState extends State<_SimpleLocalEditor> {
     setState(() => _editing = true);
     try {
       await showNodeEditor(context, request: (method, params) => widget.request(method.wireName, params),
+        settings: widget.settings,
         canWrite: widget.canWrite, nodeId: id, nodeName: textField(row?['name']),
         subscription: widget.subscriptionName, onDelete: () => widget.onDelete(id));
       if (mounted) await _load();
