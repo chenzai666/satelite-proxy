@@ -43,6 +43,7 @@ import { TrafficStatsCard } from "../components/TrafficStatsCard";
 import { SimpleTrafficSpark } from "../ui/simple/SimpleTrafficSpark";
 import { applyLatencyResult, applyNodeLatencyChange } from "../nodeLatencyState";
 import { createIpLookupCache } from "../ipLookupCache";
+import { subLabel } from "../nodeTooltip";
 import "./DashboardPage.css";
 const exitIpCache = createIpLookupCache<ExitIpInfo>(30_000, 8);
 import type {
@@ -834,6 +835,14 @@ function coreDisplayName(kind: string | null | undefined): string {
             .join(" · ")
         : t("dashboard.desc");
 
+  // Owning subscription of the node in use — the same inline
+  // `名字(id:末4位)` format as the node hover card and group headers, so
+  // same-name subscriptions stay apart. Absent for custom configs and for
+  // nodes without a subscription.
+  const currentNodeSub =
+    running && !customRuntime && currentNode
+      ? subLabel(currentNode.subscription_name, currentNode.subscription_id)
+      : undefined;
   async function onCopyEnv() {
     const proxyUrl = `http://127.0.0.1:${mixedPort}`;
     const isWindows = /Windows/i.test(navigator.userAgent);
@@ -1042,7 +1051,16 @@ function coreDisplayName(kind: string | null | undefined): string {
           <IpInfoPanel exitIp={exitIp} sessionKey={autoProbeKey} />
           <div className="dashboard-node-context">
           <div className="dashboard-uptime"><span className="dashboard-status-key">{t("dashboard.uptime")}</span><strong>{running ? fmtUptime(proxy?.core_started_at) : "—"}</strong></div>
-          <h2 className="dash-hero-title" title={heroTitle ?? undefined}>
+          <h2
+            className="dash-hero-title"
+            title={
+              customRuntime
+                ? proxy?.runtime_profile_id || heroTitle || undefined
+                : currentNodeSub
+                  ? `${heroTitle}\n${currentNodeSub}`
+                  : heroTitle ?? undefined
+            }
+          >
             {heroTitle == null ? (
               <span className="skel skel-inline skel-w-40" aria-hidden />
             ) : (
@@ -1056,6 +1074,14 @@ function coreDisplayName(kind: string | null | undefined): string {
               heroSub
             )}
           </p>
+          {currentNodeSub && (
+            <p
+              className="dash-hero-sub"
+              title={t("dashboard.currentNodeSub", { name: currentNodeSub })}
+            >
+              {t("dashboard.currentNodeSub", { name: currentNodeSub })}
+            </p>
+          )}
           </div>
 
           <div className="dash-hero-actions">

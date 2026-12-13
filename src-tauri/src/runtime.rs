@@ -2640,6 +2640,7 @@ pub(crate) fn build_options(store: &AppStore, api_secret: String) -> BuildOption
         rules: store.enabled_rules_sorted(),
         rule_sets: store.enabled_rule_sets(),
         mihomo_configs: store.enabled_clash_configs(),
+        node_subscriptions: store.enabled_node_subscriptions(),
         tun_enabled: store.settings.tun_enabled,
         tun_stack: store.settings.tun_stack.clone(),
         dns: store.dns.clone(),
