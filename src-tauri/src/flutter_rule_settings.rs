@@ -52,6 +52,8 @@ struct SetRoute {
     smart_include: Option<Vec<String>>,
     smart_exclude: Option<Vec<String>>,
     chain_id: Option<String>,
+    #[serde(default)]
+    subscription_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +68,8 @@ struct CreateSet {
     smart_include: Option<Vec<String>>,
     smart_exclude: Option<Vec<String>>,
     chain_id: Option<String>,
+    #[serde(default)]
+    subscription_id: Option<String>,
     dns_strategy: Option<RuleSetDnsStrategy>,
 }
 
@@ -260,6 +264,7 @@ fn dispatch_action(
                 p.smart_include,
                 p.smart_exclude,
                 p.chain_id,
+                p.subscription_id,
                 p.dns_strategy,
             )?;
             Ok(json!({ "id": set.id }))
@@ -295,6 +300,7 @@ fn dispatch_action(
                 p.smart_include,
                 p.smart_exclude,
                 p.chain_id,
+                p.subscription_id,
                 rebuild,
             )?;
             Ok(Value::Null)
@@ -334,7 +340,7 @@ fn dispatch_action(
                 return Err("请选择规则集".into());
             }
             let rule = commands::save_rule_for_state(state, input, rebuild)?;
-            if matches!(rule.target, RuleTarget::Smart) && rule.enabled {
+            if rule.target.is_pool() && rule.enabled && commands::rule_owns_its_pool(state, &rule) {
                 let state = Arc::clone(state);
                 let rule = rule.clone();
                 runtime.spawn(async move {

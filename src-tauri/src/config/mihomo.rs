@@ -12,9 +12,7 @@
 //! that group. The three system sets map onto GEOSITE/GEOIP matchers
 //! (MetaCubeX `.mrs`/mmdb geodata lives in the mihomo home dir).
 
-use crate::config::builder::{
-    explicit_set_pool_tags, outbound_tag, resolve_selected_tag, BuildOptions,
-};
+use crate::config::builder::{outbound_tag, resolve_selected_tag, set_pool_tags, BuildOptions};
 use crate::config::punycode::to_ascii_domain;
 use crate::config::server_dns::{mihomo_resolver_url, server_hostname};
 use crate::core::kind::CoreKind;
@@ -253,11 +251,12 @@ pub fn build_mihomo_config(
                 groups.push(select_group(MAIN_GROUP, main_members, Some(main_default)));
                 groups.push(url_test_group(AUTO_GROUP, tags.clone(), &probe_url));
 
-                let (policy_groups, policy_tags) = build_remote_policy_groups(
+                let (policy_groups, policy_tags) = build_remote_policy_groups_with_subs(
                     &opts.rule_sets,
                     &remote_provider_tags,
                     &supported,
                     &tags,
+                    &opts.node_subscriptions,
                 );
                 groups.extend(policy_groups);
                 policy_tags
@@ -1045,11 +1044,22 @@ fn build_source_rules(
 /// Build one Clash selector for every enabled remote rule category that can
 /// contribute a matcher. Local RuleSet rows belong to the sing-box editor and
 /// are intentionally absent in mihomo mode.
+#[cfg(test)]
 fn build_remote_policy_groups(
     sets: &[RuleSet],
     provider_tags: &std::collections::HashMap<String, String>,
     nodes: &[ProxyNode],
     node_tags: &[String],
+) -> (Vec<Mapping>, std::collections::HashMap<String, String>) {
+    build_remote_policy_groups_with_subs(sets, provider_tags, nodes, node_tags, &Default::default())
+}
+
+fn build_remote_policy_groups_with_subs(
+    sets: &[RuleSet],
+    provider_tags: &std::collections::HashMap<String, String>,
+    nodes: &[ProxyNode],
+    node_tags: &[String],
+    node_subscriptions: &std::collections::HashMap<String, String>,
 ) -> (Vec<Mapping>, std::collections::HashMap<String, String>) {
     let mut groups = Vec::new();
     let mut tags = std::collections::HashMap::new();
@@ -1065,7 +1075,7 @@ fn build_remote_policy_groups(
     used.extend(node_tags.iter().cloned());
     used.extend(
         sets.iter()
-            .filter(|set| set.enabled && set.remote.is_some() && set.is_node_pool())
+            .filter(|set| set.enabled && set.remote.is_some() && set.is_pool())
             .map(RuleSet::smart_set_outbound_tag),
     );
 
@@ -1089,13 +1099,13 @@ fn build_remote_policy_groups(
             "REJECT".into(),
         ];
         members.extend(node_tags.iter().cloned());
-        let pool_members = explicit_set_pool_tags(set, nodes, node_tags);
-        let default = if set.is_node_pool() && !pool_members.is_empty() {
+        let pool_members = set_pool_tags(set, nodes, node_tags, node_subscriptions);
+        let default = if set.is_pool() && !pool_members.is_empty() {
             let pool_tag = set.smart_set_outbound_tag();
             groups.push(select_group(&pool_tag, pool_members, None));
             members.push(pool_tag.clone());
             pool_tag
-        } else if set.is_node_pool() {
+        } else if set.is_pool() {
             MAIN_GROUP.into()
         } else {
             remote_policy_default(set, nodes, node_tags)
@@ -2318,6 +2328,7 @@ mod tests {
 
     fn default_opts() -> BuildOptions {
         BuildOptions {
+            node_subscriptions: std::collections::HashMap::new(),
             mixed_port: 2080,
             allow_lan: false,
             api_port: 19090,
@@ -3959,6 +3970,93 @@ rules:
 
         crate::core::manager::CoreManager::check_config(CoreKind::Mihomo, &bin, &config)
             .expect("mihomo -t accepts the generated config");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Subscription pools against the real core: a whole-set pool and a
+    /// per-rule pool inside a Mixed set, both as `smart-*` select groups.
+    /// `cargo test --lib config::mihomo::tests::live_subscription_pool_config_validates -- --ignored`
+    #[test]
+    #[ignore = "needs the bundled dev mihomo binary"]
+    fn live_subscription_pool_config_validates() {
+        let bin = crate::core::find_bundled_core(None, CoreKind::Mihomo)
+            .expect("bundled mihomo binary — run the fetch-bundled-mihomo script");
+        // Loopback servers, one port per node so the computed ids stay apart.
+        let pool_node = |name: &str, port: u16| {
+            let mut node = plain_node(name);
+            node.server = "127.0.0.1".into();
+            node.port = port;
+            node.with_computed_id()
+        };
+        let a = pool_node("A-1", 443);
+        let b = pool_node("A-2", 8443);
+        let c = pool_node("B-1", 9443);
+        let mut per_rule = Rule::new(
+            RuleType::DomainSuffix,
+            "tv.com".into(),
+            RuleTarget::Subscription,
+            10,
+        );
+        per_rule.subscription_id = Some("sub-b".into());
+        let mut mixed = RuleSet::new_user("mixed", vec![per_rule.clone()]);
+        mixed.strategy = RuleSetStrategy::Smart;
+        // The whole-set pool is keyword-narrowed (compound subscription +
+        // whitelist).
+        let mut set = subscription_set("sub", "stream.tv");
+        set.smart_include = vec!["A-".into()];
+        let whole_set = set.smart_set_outbound_tag();
+        // A builtin remote set (geodata matcher) rides the same path.
+        let mut builtin =
+            crate::domain::build_builtin_remote_set(&crate::domain::BUILTIN_REMOTE_RULE_SETS[0]);
+        builtin.strategy = RuleSetStrategy::Subscription;
+        builtin.subscription_id = Some("sub-a".into());
+        let builtin_group = builtin.smart_set_outbound_tag();
+        let mut opts = default_opts();
+        opts.rule_sets = vec![set, mixed, builtin];
+        opts.node_subscriptions = sub_map(&[(&a, "sub-a"), (&b, "sub-a"), (&c, "sub-b")]);
+        let built = build_mihomo_config(&[a, b, c], &opts).expect("build");
+        let doc = parse(&built);
+        // Both pool groups exist (pool_group panics on a missing one).
+        assert_eq!(
+            pool_group(&doc, &whole_set)["type"].as_str(),
+            Some("select")
+        );
+        assert_eq!(
+            pool_group(&doc, &per_rule.smart_outbound_tag())["type"].as_str(),
+            Some("select")
+        );
+        assert!(rules_of(&doc).contains(&format!("GEOSITE,geolocation-!cn,{builtin_group}")));
+        assert_eq!(
+            pool_group(&doc, &builtin_group)["type"].as_str(),
+            Some("select")
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "satelite-mihomo-subpool-live-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config_dir = tmp.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config = config_dir.join("active.yaml");
+        std::fs::write(&config, &built.yaml).unwrap();
+        // Stage the bundled geodata pair like the app does, so the check
+        // never depends on mihomo's own auto-download.
+        let home = tmp.join("mihomo");
+        let _ = std::fs::create_dir_all(&home);
+        if let Some(parent) = bin.parent() {
+            for file in ["Country.mmdb", "GeoSite.dat"] {
+                let src = parent.join("mihomo-geodata").join(file);
+                if src.is_file() {
+                    let _ = std::fs::copy(&src, home.join(file));
+                }
+            }
+        }
+
+        crate::core::manager::CoreManager::check_config(CoreKind::Mihomo, &bin, &config)
+            .expect("mihomo -t accepts the subscription pools");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

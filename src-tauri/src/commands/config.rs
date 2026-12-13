@@ -1262,6 +1262,7 @@ pub async fn generate_singbox_config(
         dns,
         chains,
         auto_candidates,
+        node_subscriptions,
     ) = state
         .with_store(|store| {
             Ok((
@@ -1277,6 +1278,7 @@ pub async fn generate_singbox_config(
                 } else {
                     Vec::new()
                 },
+                store.enabled_node_subscriptions(),
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -1306,6 +1308,7 @@ pub async fn generate_singbox_config(
             rules,
             rule_sets: remote_rule_sets,
             mihomo_configs,
+            node_subscriptions,
             tun_enabled: settings.tun_enabled,
             tun_stack: settings.tun_stack.clone(),
             dns,
@@ -1418,7 +1421,16 @@ pub async fn preview_singbox_config(
 pub(crate) async fn preview_config_for_state(
     state: &AppState,
 ) -> Result<GenerateConfigResult, String> {
-    let (mut nodes, settings, rules, remote_rule_sets, mihomo_configs, dns, chains) = state
+    let (
+        mut nodes,
+        settings,
+        rules,
+        remote_rule_sets,
+        mihomo_configs,
+        dns,
+        chains,
+        node_subscriptions,
+    ) = state
         .with_store(|store| {
             Ok((
                 store.enabled_nodes(),
@@ -1428,6 +1440,7 @@ pub(crate) async fn preview_config_for_state(
                 store.enabled_clash_configs(),
                 store.dns.clone(),
                 store.chains.clone(),
+                store.enabled_node_subscriptions(),
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -1458,6 +1471,7 @@ pub(crate) async fn preview_config_for_state(
             rules,
             rule_sets: remote_rule_sets,
             mihomo_configs,
+            node_subscriptions,
             tun_enabled: settings.tun_enabled,
             tun_stack: settings.tun_stack.clone(),
             dns,
