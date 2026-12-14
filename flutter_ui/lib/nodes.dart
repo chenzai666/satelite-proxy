@@ -85,7 +85,7 @@ class NodesPage extends StatefulWidget {
 class _NodesPageState extends State<NodesPage> {
   final _pageFocus = FocusNode(debugLabel: '节点页');
   final _scrollController = ScrollController();
-  final _nodeKeys = <String, GlobalKey>{};
+  GlobalKey? _locateKey;
   String? _pendingLocateId;
   String? _flashNodeId;
   Timer? _locateFlashTimer;
@@ -174,6 +174,10 @@ class _NodesPageState extends State<NodesPage> {
       _selected.clear();
       if (_readOnly) _batchMode = false;
     }
+    if (oldWidget.grid != widget.grid || oldWidget.groupBy != widget.groupBy) {
+      _pendingLocateId = null;
+      _locateKey = null;
+    }
     if (!identical(_nodesSnapshot, controller.nodes)) {
       _nodesSnapshot = controller.nodes;
       final nodes = _nodesSnapshot ?? const <ProxyNode>[];
@@ -181,7 +185,10 @@ class _NodesPageState extends State<NodesPage> {
       final allIds = nodes.map((node) => node.id).toSet();
       _selected.removeWhere((id) => !ids.contains(id));
       _readings.removeWhere((id, _) => !allIds.contains(id));
-      _nodeKeys.removeWhere((id, _) => !allIds.contains(id));
+      if (_pendingLocateId != null && !allIds.contains(_pendingLocateId)) {
+        _pendingLocateId = null;
+        _locateKey = null;
+      }
     }
   }
 
@@ -195,8 +202,6 @@ class _NodesPageState extends State<NodesPage> {
     _pageFocus.dispose();
     super.dispose();
   }
-
-  GlobalKey _nodeKeyFor(String id) => _nodeKeys.putIfAbsent(id, GlobalKey.new);
 
   Future<void> _locateCurrentNode() async {
     final currentId = controller.status.value?.currentNodeId;
@@ -226,7 +231,10 @@ class _NodesPageState extends State<NodesPage> {
         }
       }
     }
-    setState(() => _pendingLocateId = currentId);
+    setState(() {
+      _pendingLocateId = currentId;
+      _locateKey = GlobalKey();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _performLocate(currentId, attempt: 0));
   }
 
@@ -267,11 +275,12 @@ class _NodesPageState extends State<NodesPage> {
 
   void _performLocate(String id, {required int attempt}) {
     if (!mounted || _pendingLocateId != id) return;
-    final ctx = _nodeKeys[id]?.currentContext;
+    final ctx = _locateKey?.currentContext;
     if (ctx != null) {
       _locateFlashTimer?.cancel();
       setState(() {
         _pendingLocateId = null;
+        _locateKey = null;
         _flashNodeId = id;
       });
       _locateFlashTimer = Timer(const Duration(milliseconds: 1600), () {
@@ -296,7 +305,10 @@ class _NodesPageState extends State<NodesPage> {
       );
       return;
     }
-    setState(() => _pendingLocateId = null);
+    setState(() {
+      _pendingLocateId = null;
+      _locateKey = null;
+    });
   }
 
   void _searchChanged() {
@@ -1152,10 +1164,11 @@ class _NodesPageState extends State<NodesPage> {
 
   Widget _nodeItem(List<ProxyNode> nodes, int index, {required bool useGrid}) {
     final node = nodes[index];
-    return KeyedSubtree(
-      key: _nodeKeyFor(node.id),
-      child: NodeDropTarget(
-        id: node.id,
+    return NodeDropTarget(
+      key: _pendingLocateId == node.id && _locateKey != null
+          ? _locateKey
+          : ValueKey(node.id),
+      id: node.id,
         axis: useGrid ? Axis.horizontal : Axis.vertical,
         enabled: _canDrag,
         onDrop: (id, after) => _reorder(nodes, id, node.id, after),
@@ -1190,7 +1203,6 @@ class _NodesPageState extends State<NodesPage> {
             ? null
             : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
         controller: controller,
-        ),
       ),
     );
   }
