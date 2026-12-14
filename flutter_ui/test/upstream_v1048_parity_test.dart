@@ -80,7 +80,7 @@ void main() {
       home: Scaffold(
         body: SimpleConnect(
           controller: controller,
-          request: (_, _) async => <String, Object?>{'profiles': <Object?>[]},
+          request: (_, __) async => <String, Object?>{'profiles': <Object?>[]},
           onServers: () {},
           onTraffic: () {},
         ),
@@ -124,7 +124,7 @@ void main() {
                     calls.add((method, params));
                     return {'id': 'set-new'};
                   },
-                  onSaved: (_, _) {},
+                  onSaved: (_, __) {},
                 ),
               );
             },
