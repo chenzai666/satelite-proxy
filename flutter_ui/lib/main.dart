@@ -185,6 +185,9 @@ class _ShellState extends State<_Shell> {
   WindowsTray? _tray;
   SingleInstanceBridge? _singleInstance;
   bool _windowVisible = true;
+  bool _windowRevealed = !Platform.isWindows;
+  Timer? _revealFailsafe;
+  bool? _nativeDark;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
   NodeSort _nodeSort = NodeSort.original;
@@ -259,14 +262,49 @@ class _ShellState extends State<_Shell> {
       _pendingDeepLink = deep;
     }
     _updateVisibility(WidgetsBinding.instance.lifecycleState);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (Platform.isWindows) {
+      _revealFailsafe = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(_revealWindow()),
+      );
+    }
+    scheduleMicrotask(() {
       if (mounted) unawaited(_launch());
     });
   }
 
+  Future<void> _revealWindow() async {
+    if (_windowRevealed || !mounted) return;
+    _windowRevealed = true;
+    _revealFailsafe?.cancel();
+    _revealFailsafe = null;
+    if (!Platform.isWindows) return;
+    try {
+      await windowManager.show();
+      _onWindowVisibility(true);
+      await windowManager.focus();
+    } on Exception {
+      // Fall back to keeping state revealed so UI listeners remain active.
+    }
+  }
+
+  Future<void> _syncWindowBrightness() async {
+    if (!Platform.isWindows || !_preview.ready) return;
+    final dark = _preview.appearance.dark;
+    if (_nativeDark == dark) return;
+    _nativeDark = dark;
+    try {
+      await windowManager.setBrightness(dark ? Brightness.dark : Brightness.light);
+    } on Exception {
+      // Unsupported Windows builds keep their default titlebar appearance.
+    }
+  }
+
   void _handleWakeup(ImportPrefill? deepLink) {
     if (!mounted) return;
-    if (_tray != null) {
+    if (!_windowRevealed) {
+      unawaited(_revealWindow());
+    } else if (_tray != null) {
       unawaited(_tray!.showWindow());
     }
     if (deepLink != null) {
@@ -291,20 +329,42 @@ class _ShellState extends State<_Shell> {
   }
 
   Future<void> _launch() async {
-    if (Platform.isWindows && Platform.environment['GITHUB_ACTIONS'] != 'true') {
-      await _offerMigration();
-    }
-    if (!mounted) return;
-    await _preview.connect();
-    if (!mounted || !_preview.ready) return;
-    await _restoreLayout();
-    if (!mounted) return;
-    if (_pendingDeepLink case final pending?) {
-      _acceptDeepLink(pending);
-    }
-    if (_preview.settings['silent_start'] == true) await _tray?.hideAtStartup();
-    if (mounted && _preview.settings['auto_start_proxy'] == true) {
-      await _preview.setProxyRunning(true);
+    try {
+      if (Platform.isWindows &&
+          Platform.environment['GITHUB_ACTIONS'] != 'true' &&
+          shouldCheckLegacyMigration(
+            envDataDir: Platform.environment['SATELITE_PREVIEW_DATA_DIR'],
+            executablePath: Platform.resolvedExecutable,
+          )) {
+        await _offerMigration();
+      }
+      if (!mounted) return;
+      await _preview.connect();
+      if (!mounted || !_preview.ready) return;
+      await _restoreLayout();
+      if (!mounted) return;
+      if (_pendingDeepLink case final pending?) {
+        _acceptDeepLink(pending);
+      }
+      if (_preview.settings['silent_start'] == true) {
+        _windowRevealed = true;
+        _revealFailsafe?.cancel();
+        _revealFailsafe = null;
+        await _tray?.hideAtStartup();
+      } else {
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 200),
+          onTimeout: () {},
+        );
+        await _revealWindow();
+      }
+      if (mounted && _preview.settings['auto_start_proxy'] == true) {
+        await _preview.setProxyRunning(true);
+      }
+    } finally {
+      if (mounted && !_windowRevealed && _preview.settings['silent_start'] != true) {
+        await _revealWindow();
+      }
     }
   }
 
@@ -313,7 +373,11 @@ class _ShellState extends State<_Shell> {
     try {
       final process = helper = await PreviewBackend.open(migration: true);
       if (!mounted) return;
-      await LegacyMigrationDialog.show(context, request: process.request);
+      await LegacyMigrationDialog.show(
+        context,
+        request: process.request,
+        onBeforeShow: _revealWindow,
+      );
     } on Object {
       if (mounted) _showNotice('无法检查旧版迁移状态，将打开当前预览资料。');
     } finally {
@@ -355,6 +419,7 @@ class _ShellState extends State<_Shell> {
       };
     });
     _preview.setDashboardVisible(mode == DesktopMode.pro && _page == _Page.dashboard);
+    await _syncWindowBrightness();
     _syncWindowTitle();
   }
 
@@ -468,6 +533,7 @@ class _ShellState extends State<_Shell> {
   }
 
   void _syncRootPrefs() {
+    unawaited(_syncWindowBrightness());
     final motion = _preview.appearance.motion;
     final english = _preview.english;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -505,6 +571,7 @@ class _ShellState extends State<_Shell> {
 
   @override
   void dispose() {
+    _revealFailsafe?.cancel();
     _frontendErrorSink.remove(_archiveError);
     unawaited(_singleInstance?.dispose());
     _windowLayout.dispose();

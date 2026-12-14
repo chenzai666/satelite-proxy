@@ -187,6 +187,30 @@ if ($patchedRunner -ceq $runnerSource) {
 }
 [IO.File]::WriteAllText($runnerMain, $patchedRunner, [Text.UTF8Encoding]::new($false))
 
+$runnerWindow = "$project/windows/runner/flutter_window.cpp"
+if (-not (Test-Path -LiteralPath $runnerWindow -PathType Leaf)) {
+    throw "缺少 Flutter Windows runner 窗口实现：$runnerWindow"
+}
+$windowSource = Get-Content -LiteralPath $runnerWindow -Raw
+$crlfShowHook = "  flutter_controller_->engine()->SetNextFrameCallback([&]() {`r`n    this->Show();`r`n  });"
+$lfShowHook = "  flutter_controller_->engine()->SetNextFrameCallback([&]() {`n    this->Show();`n  });"
+$matchedShowHook = if ($windowSource.Contains($crlfShowHook)) {
+    $crlfShowHook
+} elseif ($windowSource.Contains($lfShowHook)) {
+    $lfShowHook
+} else {
+    throw "未在 $runnerWindow 中找到 SetNextFrameCallback Show 钩子。"
+}
+$hiddenStartHook = @'
+  // Defer initial Show() to Dart (`window_manager`) after theme, layout, and
+  // window placement settle, preventing startup theme/geometry flashes.
+'@
+$patchedWindow = $windowSource.Replace($matchedShowHook, $hiddenStartHook)
+if ($patchedWindow -ceq $windowSource) {
+    throw "移除 $runnerWindow 首帧自动 Show 钩子失败。"
+}
+[IO.File]::WriteAllText($runnerWindow, $patchedWindow, [Text.UTF8Encoding]::new($false))
+
 Push-Location $project
 try {
     $pubArgs = @('pub','get')

@@ -38,6 +38,28 @@ const _exportScript = r'''
 })()
 ''';
 
+/// Returns true only when `preview-data` (or `SATELITE_PREVIEW_DATA_DIR`) is missing or empty,
+/// avoiding spawning the migration helper subprocess on normal warm starts.
+bool shouldCheckLegacyMigration({
+  String? envDataDir,
+  required String executablePath,
+}) {
+  try {
+    final trimmed = envDataDir?.trim();
+    final Directory dir;
+    if (trimmed != null && trimmed.isNotEmpty) {
+      dir = Directory(trimmed);
+    } else {
+      final path = File(executablePath).parent.uri.resolve('preview-data').toFilePath();
+      dir = Directory(path);
+    }
+    if (!dir.existsSync()) return true;
+    return dir.listSync(followLinks: false).isEmpty;
+  } on FileSystemException {
+    return true;
+  }
+}
+
 /// Run before the normal preview backend opens its application store.
 class LegacyMigrationDialog extends StatefulWidget {
   const LegacyMigrationDialog({
@@ -56,11 +78,14 @@ class LegacyMigrationDialog extends StatefulWidget {
   static Future<bool> show(
     BuildContext context, {
     required LegacyMigrationRequest request,
+    Future<void> Function()? onBeforeShow,
   }) async {
     final status = await request('migration_status');
     if (!context.mounted || status is! Map || status['available'] != true) {
       return false;
     }
+    await onBeforeShow?.call();
+    if (!context.mounted) return false;
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,

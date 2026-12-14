@@ -197,7 +197,7 @@ final class WindowLayout with WindowListener, WidgetsBindingObserver {
         await windowManager.center();
       }
     } finally {
-      _suppressUntil = DateTime.now().add(const Duration(milliseconds: 250));
+      _suppressUntil = DateTime.now().add(const Duration(milliseconds: 400));
       _applying = false;
     }
   }

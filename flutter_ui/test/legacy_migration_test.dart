@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,5 +91,43 @@ void main() {
     expect(calls, hasLength(2));
     expect(find.text('预览资料已就绪。'), findsOneWidget);
     expect(find.text('进入预览'), findsOneWidget);
+  });
+
+  test('shouldCheckLegacyMigration skips helper when preview-data already has files', () {
+    final root = Directory.systemTemp.createTempSync('satelite_migration_probe_');
+    try {
+      final exePath = '${root.path}${Platform.pathSeparator}satelite_flutter.exe';
+      expect(shouldCheckLegacyMigration(executablePath: exePath), isTrue);
+
+      final previewData = Directory('${root.path}${Platform.pathSeparator}preview-data')
+        ..createSync();
+      expect(shouldCheckLegacyMigration(executablePath: exePath), isTrue);
+
+      final store = File(
+        '${previewData.path}${Platform.pathSeparator}data${Platform.pathSeparator}store.json',
+      )..createSync(recursive: true);
+      expect(store.existsSync(), isTrue);
+      expect(shouldCheckLegacyMigration(executablePath: exePath), isFalse);
+
+      final override = Directory('${root.path}${Platform.pathSeparator}custom-empty')
+        ..createSync();
+      expect(
+        shouldCheckLegacyMigration(
+          envDataDir: override.path,
+          executablePath: exePath,
+        ),
+        isTrue,
+      );
+      File('${override.path}${Platform.pathSeparator}marker').createSync();
+      expect(
+        shouldCheckLegacyMigration(
+          envDataDir: override.path,
+          executablePath: exePath,
+        ),
+        isFalse,
+      );
+    } finally {
+      root.deleteSync(recursive: true);
+    }
   });
 }
