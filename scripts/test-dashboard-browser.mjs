@@ -317,7 +317,15 @@ async function structure(locale) {
     assert.equal(await page.locator(`[data-traffic-row="${id}"]`).isVisible(), true, `分类 ${id} 可见`);
   }
   assert.equal(await page.locator("main").getByRole("button", { name: words[locale].stop, exact: true }).isEnabled(), true);
-  assert.equal(await page.locator("h2.dash-hero-title").getAttribute("title"), await page.evaluate(() => window.dashboardFixture.nodes[0].name));
+  assert.equal(
+    await page.locator("h2.dash-hero-title").getAttribute("title"),
+    await page.evaluate(() => {
+      const n = window.dashboardFixture.nodes[0];
+      const tail = (n.subscription_id ?? "").slice(-4).toLowerCase();
+      const sub = n.subscription_name ? (tail ? `${n.subscription_name}(id:${tail})` : n.subscription_name) : n.subscription_id;
+      return sub ? `${n.name}\n${sub}` : n.name;
+    }),
+  );
   await page.waitForFunction(() => [...document.querySelectorAll(".dashboard-details-grid .kv-v")].some(el => el.textContent.includes(window.dashboardFixture.ipv6)));
   const coreKinds = await page.evaluate(() => window.dashboardFixture.commands.filter(c => c.command === "get_core_info").map(c => c.payload.kind));
   assert.deepEqual([...new Set(coreKinds)].sort(), ["mihomo", "singbox", "xray"]);
