@@ -255,6 +255,7 @@ fn test_node(protocol: Protocol, port: u16, insecure: bool) -> ProxyNode {
         config,
         source: None,
         raw: None,
+        server_dns: Default::default(),
         latency_ms: None,
         latency_at: None,
     }
