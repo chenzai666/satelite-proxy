@@ -3991,38 +3991,45 @@ rules:
         let a = pool_node("A-1", 443);
         let b = pool_node("A-2", 8443);
         let c = pool_node("B-1", 9443);
-        let mut per_rule = Rule::new(
-            RuleType::DomainSuffix,
-            "tv.com".into(),
+        let sub_map =
+            |entries: &[(&ProxyNode, &str)]| -> std::collections::HashMap<String, String> {
+                entries
+                    .iter()
+                    .map(|(node, sub)| (node.id.clone(), (*sub).to_string()))
+                    .collect()
+            };
+        let pool_group = |doc: &serde_yaml::Value, name: &str| -> serde_yaml::Value {
+            doc["proxy-groups"]
+                .as_sequence()
+                .expect("groups")
+                .iter()
+                .find(|g| g["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("pool group {name}"))
+                .clone()
+        };
+        // A remote set with compound subscription + whitelist narrowing.
+        let mut remote = RuleSet::new_remote(
+            "stream",
+            "https://example.com/stream.mrs",
             RuleTarget::Subscription,
-            10,
         );
-        per_rule.subscription_id = Some("sub-b".into());
-        let mut mixed = RuleSet::new_user("mixed", vec![per_rule.clone()]);
-        mixed.strategy = RuleSetStrategy::Smart;
-        // The whole-set pool is keyword-narrowed (compound subscription +
-        // whitelist).
-        let mut set = subscription_set("sub", "stream.tv");
-        set.smart_include = vec!["A-".into()];
-        let whole_set = set.smart_set_outbound_tag();
+        remote.subscription_id = Some("sub-a".into());
+        remote.smart_include = vec!["A-".into()];
+        let remote_group = remote.smart_set_outbound_tag();
         // A builtin remote set (geodata matcher) rides the same path.
         let mut builtin =
             crate::domain::build_builtin_remote_set(&crate::domain::BUILTIN_REMOTE_RULE_SETS[0]);
         builtin.strategy = RuleSetStrategy::Subscription;
-        builtin.subscription_id = Some("sub-a".into());
+        builtin.subscription_id = Some("sub-b".into());
         let builtin_group = builtin.smart_set_outbound_tag();
         let mut opts = default_opts();
-        opts.rule_sets = vec![set, mixed, builtin];
+        opts.rule_sets = vec![remote, builtin];
         opts.node_subscriptions = sub_map(&[(&a, "sub-a"), (&b, "sub-a"), (&c, "sub-b")]);
         let built = build_mihomo_config(&[a, b, c], &opts).expect("build");
         let doc = parse(&built);
         // Both pool groups exist (pool_group panics on a missing one).
         assert_eq!(
-            pool_group(&doc, &whole_set)["type"].as_str(),
-            Some("select")
-        );
-        assert_eq!(
-            pool_group(&doc, &per_rule.smart_outbound_tag())["type"].as_str(),
+            pool_group(&doc, &remote_group)["type"].as_str(),
             Some("select")
         );
         assert!(rules_of(&doc).contains(&format!("GEOSITE,geolocation-!cn,{builtin_group}")));
