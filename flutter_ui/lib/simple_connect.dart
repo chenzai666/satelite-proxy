@@ -129,19 +129,17 @@ class _SimpleConnectState extends State<SimpleConnect> {
                   style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 3),
                 Text(caption, textAlign: TextAlign.center, style: TextStyle(color: colors.onSurfaceVariant)),
-                if (running && !custom && current?.subscriptionDisplay != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    context.simpleText(
-                      '所属订阅：${current!.subscriptionDisplay!}',
-                      'Sub: ${current!.subscriptionDisplay!}',
+                if (running && !custom)
+                  if (current?.subscriptionDisplay case final sub?) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      context.simpleText('所属订阅：$sub', 'Sub: $sub'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
-                  ),
-                ],
+                  ],
                 const SizedBox(height: 11),
                 if (running)
                   TextButton(

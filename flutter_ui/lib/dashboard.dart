@@ -538,14 +538,14 @@ class _ConnectionCard extends StatelessWidget {
                 Text(node!.protocol!.toUpperCase(), style: _detail(context)),
               if (!custom && node?.latency != null)
                 Text('${node!.latency} ms', style: _detail(context)),
-              if (!custom && node?.subscriptionDisplay != null)
-                Text(
-                  running
-                      ? context.tr('所属订阅：${node!.subscriptionDisplay!}',
-                          'Sub: ${node!.subscriptionDisplay!}')
-                      : node!.subscriptionDisplay!,
-                  style: _detail(context),
-                ),
+              if (!custom)
+                if (node?.subscriptionDisplay case final sub?)
+                  Text(
+                    running
+                        ? context.tr('所属订阅：$sub', 'Sub: $sub')
+                        : sub,
+                    style: _detail(context),
+                  ),
               if (uptime != '—') Text('运行 $uptime', style: _detail(context)),
             ],
           ),
