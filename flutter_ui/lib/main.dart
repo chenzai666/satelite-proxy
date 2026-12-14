@@ -24,6 +24,7 @@ import 'profiles_page.dart';
 import 'settings_page.dart';
 import 'simple_shell.dart';
 import 'single_instance.dart';
+import 'startup_theme.dart';
 import 'traffic_page.dart';
 import 'ui_motion.dart';
 import 'window_layout.dart';
@@ -73,6 +74,7 @@ Future<void> main(List<String> args) async {
     return false;
   };
 
+  var startupHint = const StartupThemeHint();
   if (Platform.isWindows) {
     final isCi = Platform.environment['GITHUB_ACTIONS'] == 'true';
     if (!isCi) {
@@ -80,26 +82,46 @@ Future<void> main(List<String> args) async {
         exit(0);
       }
     }
+    startupHint = StartupThemeHint.load(
+      envDataDir: Platform.environment['SATELITE_PREVIEW_DATA_DIR'],
+      executablePath: Platform.resolvedExecutable,
+    );
     await windowManager.ensureInitialized();
     await windowManager.setTitle(isCi ? ciWindowTitle : windowTitle);
     await windowManager.setPreventClose(true);
+    try {
+      await windowManager.setBrightness(
+        startupHint.appearance.dark ? Brightness.dark : Brightness.light,
+      );
+      await windowManager.setBackgroundColor(startupHint.backdropColor);
+    } on Exception {
+      // Older Windows builds or headless runners keep default window styling.
+    }
   }
 
-  runApp(SateliteApp(initialDeepLink: parseImportDeepLinks(args)));
+  runApp(SateliteApp(
+    initialDeepLink: parseImportDeepLinks(args),
+    startupHint: startupHint,
+  ));
 }
 
 class SateliteApp extends StatefulWidget {
-  const SateliteApp({super.key, this.initialDeepLink});
+  const SateliteApp({
+    super.key,
+    this.initialDeepLink,
+    this.startupHint = const StartupThemeHint(),
+  });
 
   final ImportPrefill? initialDeepLink;
+  final StartupThemeHint startupHint;
 
   @override
   State<SateliteApp> createState() => _SateliteAppState();
 }
 
 class _SateliteAppState extends State<SateliteApp> {
-  UiMotion _motion = UiMotion.standard;
-  bool _english = false;
+  late UiMotion _motion = widget.startupHint.appearance.motion;
+  late bool _english = widget.startupHint.english;
 
   void _setMotion(UiMotion motion) {
     if (_motion != motion) setState(() => _motion = motion);
@@ -121,7 +143,13 @@ class _SateliteAppState extends State<SateliteApp> {
         locale: _english ? const Locale('en') : const Locale('zh', 'CN'),
         supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        theme: previewTheme(dark: false).copyWith(
+        theme: previewTheme(
+          dark: widget.startupHint.appearance.dark,
+          accent: widget.startupHint.appearance.accent,
+          glow: widget.startupHint.appearance.glow,
+          frost: widget.startupHint.appearance.frost,
+          pureBlack: widget.startupHint.pureBlack,
+        ).copyWith(
           pageTransitionsTheme: PageTransitionsTheme(builders: {
             TargetPlatform.windows: PreviewPageTransitionsBuilder(reduced: reduced),
           }),
@@ -135,6 +163,7 @@ class _SateliteAppState extends State<SateliteApp> {
           onMotion: _setMotion,
           onEnglish: _setEnglish,
           initialDeepLink: widget.initialDeepLink,
+          startupHint: widget.startupHint,
         ),
       ),
     );
@@ -164,11 +193,13 @@ class _Shell extends StatefulWidget {
   const _Shell({
     required this.onMotion,
     required this.onEnglish,
+    required this.startupHint,
     this.initialDeepLink,
   });
 
   final ValueChanged<UiMotion> onMotion;
   final ValueChanged<bool> onEnglish;
+  final StartupThemeHint startupHint;
   final ImportPrefill? initialDeepLink;
 
   @override
@@ -187,7 +218,8 @@ class _ShellState extends State<_Shell> {
   bool _windowVisible = true;
   bool _windowRevealed = !Platform.isWindows;
   Timer? _revealFailsafe;
-  bool? _nativeDark;
+  late bool? _nativeDark = Platform.isWindows ? widget.startupHint.appearance.dark : null;
+  late Color? _nativeBackdrop = Platform.isWindows ? widget.startupHint.backdropColor : null;
   _Page _page = _Page.dashboard;
   bool _favorites = false;
   NodeSort _nodeSort = NodeSort.original;
@@ -196,7 +228,7 @@ class _ShellState extends State<_Shell> {
   Set<String> _collapsedGroups = const {};
   String? _lastRuleSetId;
   bool _sidebarCollapsed = false;
-  DesktopMode _mode = DesktopMode.pro;
+  late DesktopMode _mode = widget.startupHint.mode;
   bool _switchingMode = false;
   String? _settingsSection;
   String? _logsSource;
@@ -229,7 +261,11 @@ class _ShellState extends State<_Shell> {
   @override
   void initState() {
     super.initState();
-    _preview = PreviewController(_showNotice);
+    _preview = PreviewController(
+      _showNotice,
+      initialAppearance: widget.startupHint.appearance,
+      initialPureBlack: widget.startupHint.pureBlack,
+    );
     _frontendErrorSink.add(_archiveError);
     _windowLayout = WindowLayout(_preview, () => _mode);
     _preview.addListener(_syncWindowTitle);
@@ -288,16 +324,34 @@ class _ShellState extends State<_Shell> {
     }
   }
 
-  Future<void> _syncWindowBrightness() async {
+  Future<void> _syncWindowSurface() async {
     if (!Platform.isWindows || !_preview.ready) return;
-    final dark = _preview.appearance.dark;
-    if (_nativeDark == dark) return;
-    _nativeDark = dark;
-    try {
-      await windowManager.setBrightness(dark ? Brightness.dark : Brightness.light);
-    } on Exception {
-      // Unsupported Windows builds keep their default titlebar appearance.
+    final appearance = _preview.appearance;
+    final dark = appearance.dark;
+    final backdrop = _themeFor(appearance, _preview.pureBlack).scaffoldBackgroundColor;
+    if (_nativeDark != dark) {
+      _nativeDark = dark;
+      try {
+        await windowManager.setBrightness(dark ? Brightness.dark : Brightness.light);
+      } on Exception {
+        // Unsupported Windows builds keep their default titlebar appearance.
+      }
     }
+    if (_nativeBackdrop != backdrop) {
+      _nativeBackdrop = backdrop;
+      try {
+        await windowManager.setBackgroundColor(backdrop);
+      } on Exception {
+        // Unsupported platforms keep their default window brush.
+      }
+    }
+  }
+
+  Future<void> _waitForRenderedFrames() async {
+    Future<void> waitFrame() => WidgetsBinding.instance.endOfFrame
+        .timeout(const Duration(milliseconds: 100), onTimeout: () {});
+    await waitFrame();
+    await waitFrame();
   }
 
   void _handleWakeup(ImportPrefill? deepLink) {
@@ -352,10 +406,7 @@ class _ShellState extends State<_Shell> {
         _revealFailsafe = null;
         await _tray?.hideAtStartup();
       } else {
-        await WidgetsBinding.instance.endOfFrame.timeout(
-          const Duration(milliseconds: 200),
-          onTimeout: () {},
-        );
+        await _waitForRenderedFrames();
         await _revealWindow();
       }
       if (mounted && _preview.settings['auto_start_proxy'] == true) {
@@ -419,7 +470,7 @@ class _ShellState extends State<_Shell> {
       };
     });
     _preview.setDashboardVisible(mode == DesktopMode.pro && _page == _Page.dashboard);
-    await _syncWindowBrightness();
+    await _syncWindowSurface();
     _syncWindowTitle();
   }
 
@@ -533,7 +584,7 @@ class _ShellState extends State<_Shell> {
   }
 
   void _syncRootPrefs() {
-    unawaited(_syncWindowBrightness());
+    unawaited(_syncWindowSurface());
     final motion = _preview.appearance.motion;
     final english = _preview.english;
     WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -10,9 +10,15 @@ import 'exit_lookup.dart';
 import 'service_status.dart';
 
 final class PreviewController extends ChangeNotifier {
-  PreviewController(this._notice);
+  PreviewController(
+    this._notice, {
+    DashboardAppearance initialAppearance = const DashboardAppearance(),
+    bool initialPureBlack = false,
+  })  : appearance = initialAppearance,
+        _initialPureBlack = initialPureBlack;
 
   final void Function(String) _notice;
+  final bool _initialPureBlack;
   final status = ValueNotifier<ProxyStatus?>(null);
   final coreDownloadProgress = ValueNotifier<CoreDownloadProgress?>(null);
   final customLatencyResults = ValueNotifier<Map<String, LatencyReading>>(const {});
@@ -64,7 +70,10 @@ final class PreviewController extends ChangeNotifier {
   int get backendGeneration => _backendGeneration;
   bool get ready => connected && status.value != null;
   bool get english => settings['locale'] == 'en';
-  bool get pureBlack => uiPreferences['pure_black'] == true;
+  bool get pureBlack =>
+      uiPreferences.containsKey('pure_black')
+          ? uiPreferences['pure_black'] == true
+          : _initialPureBlack;
   bool get canConnect =>
       !_closed && !exiting && !connecting && !connected && operation == null;
   bool get canRequest =>

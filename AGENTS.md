@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.3.11 预览：新增 `startup_theme.dart`（`StartupThemeHint.load`）在 `runApp()` 前同步预读 `store.json` / `flutter_ui.json` 的主题、纯黑、语言、动效与窗口模式，`main.dart` 首帧前同步 `windowManager.setBrightness` 与 `setBackgroundColor` 并用真实主题构造 `MaterialApp` 与 `PreviewController`，`Build-Preview.ps1` 修补 `win32_window.cpp` 拦截 `WM_ERASEBKGND` 使用 `GCLP_HBRBACKGROUND` 填充，配合显窗前双帧等待彻底消除深色启动首帧白闪。
+
 Flutter 0.3.10 预览：`Build-Preview.ps1` 移除 `flutter_window.cpp` 首帧自动 `Show()`，`main.dart` 改在窗口隐藏阶段通过 `scheduleMicrotask` 连接后端、应用保存模式与尺寸位置、同步深浅主题与 `windowManager.setBrightness`（原生 DWM 标题栏），待首帧完成再一次性显窗（静默启动直接不显窗，并保留 3 秒显窗兜底定时器）；`legacy_migration.dart` 新增 `shouldCheckLegacyMigration` 在 `preview-data` 已非空时跳过 `--flutter-migrate` 子进程；`window_layout.dart` 将 `apply()` 防抖屏蔽期放宽到 400ms。
 
 Flutter 0.3.9 预览：`node_editor.dart` 新增与 Rust `core_selection.rs` 对齐的 `resolveProtocolDefaultCore` / `resolveEffectiveNodeCore` 解析逻辑，使「优先内核」在添加/编辑节点与切换协议时动态展示 `跟随协议默认（副内核委托 / 协议指定 / 主内核：…）`；`nodes.dart` 节点卡片与列表为命中副内核委托、协议默认或单节点指定的节点展示紧凑内核徽章与来源提示，`simple_import.dart` / `simple_servers.dart` 透传设置并在 `preview_controller.dart` 单节点保存后同步刷新设置。

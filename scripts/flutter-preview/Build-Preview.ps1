@@ -211,6 +211,39 @@ if ($patchedWindow -ceq $windowSource) {
 }
 [IO.File]::WriteAllText($runnerWindow, $patchedWindow, [Text.UTF8Encoding]::new($false))
 
+$runnerWin32 = "$project/windows/runner/win32_window.cpp"
+if (-not (Test-Path -LiteralPath $runnerWin32 -PathType Leaf)) {
+    throw "缺少 Flutter Windows runner 基础窗口实现：$runnerWin32"
+}
+$win32Source = Get-Content -LiteralPath $runnerWin32 -Raw
+$crlfSwitch = "  switch (message) {`r`n    case WM_DESTROY:"
+$lfSwitch = "  switch (message) {`n    case WM_DESTROY:"
+$matchedSwitch = if ($win32Source.Contains($crlfSwitch)) {
+    $crlfSwitch
+} elseif ($win32Source.Contains($lfSwitch)) {
+    $lfSwitch
+} else {
+    throw "未在 $runnerWin32 中找到 MessageHandler switch 锚点。"
+}
+$eraseHandler = @'
+  switch (message) {
+    case WM_ERASEBKGND: {
+      RECT rect;
+      if (::GetClientRect(hwnd, &rect)) {
+        HBRUSH brush = reinterpret_cast<HBRUSH>(::GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND));
+        ::FillRect(reinterpret_cast<HDC>(wparam), &rect,
+                   brush != nullptr ? brush : static_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
+      }
+      return 1;
+    }
+    case WM_DESTROY:
+'@
+$patchedWin32 = $win32Source.Replace($matchedSwitch, $eraseHandler.TrimEnd())
+if ($patchedWin32 -ceq $win32Source) {
+    throw "修补 $runnerWin32 WM_ERASEBKGND 处理失败。"
+}
+[IO.File]::WriteAllText($runnerWin32, $patchedWin32, [Text.UTF8Encoding]::new($false))
+
 Push-Location $project
 try {
     $pubArgs = @('pub','get')

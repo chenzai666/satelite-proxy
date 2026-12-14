@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.3.11 对照结果
+
+- **彻底根治深色启动首帧白闪**：新增 `StartupThemeHint` 在 `runApp()` 前同步读取 `store.json` 与 `flutter_ui.json` 的深浅主题、纯黑模式与窗口模式，消除亮色首帧；同步设置 `windowManager.setBackgroundColor` / `setBrightness`，并由 `Build-Preview.ps1` 修补 `win32_window.cpp` 拦截 `WM_ERASEBKGND` 使用当前画刷填充，杜绝 Win32 映射瞬间白闪。
+
 ### 0.3.10 对照结果
 
 - **冷启动零闪烁一次成型**：`Build-Preview.ps1` 禁用 `flutter_window.cpp` 首帧提前 `Show()`，`main.dart` 在隐藏状态下完成真实后端连接、保存尺寸位置恢复、界面深浅主题及 Windows DWM 原生标题栏明暗同步后再显窗（静默启动 0 闪烁，并配备 3 秒显窗兜底）；已有 `preview-data` 数据时自动跳过 `--flutter-migrate` 子进程检查，大幅缩短冷启动耗时。
