@@ -6,7 +6,7 @@ on:
     branches:
       - main
     tags:
-      - "v1.0.46"
+      - "v1.0.48"
 
 permissions:
   contents: read
