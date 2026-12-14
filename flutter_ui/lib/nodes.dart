@@ -84,6 +84,11 @@ class NodesPage extends StatefulWidget {
 
 class _NodesPageState extends State<NodesPage> {
   final _pageFocus = FocusNode(debugLabel: '节点页');
+  final _scrollController = ScrollController();
+  final _nodeKeys = <String, GlobalKey>{};
+  String? _pendingLocateId;
+  String? _flashNodeId;
+  Timer? _locateFlashTimer;
   final _selected = <String>{};
   final _readings = <String, LatencyReading>{};
   Set<String> _testing = const {};
@@ -176,16 +181,122 @@ class _NodesPageState extends State<NodesPage> {
       final allIds = nodes.map((node) => node.id).toSet();
       _selected.removeWhere((id) => !ids.contains(id));
       _readings.removeWhere((id, _) => !allIds.contains(id));
+      _nodeKeys.removeWhere((id, _) => !allIds.contains(id));
     }
   }
 
   @override
   void dispose() {
+    _locateFlashTimer?.cancel();
+    _scrollController.dispose();
     controller.removeListener(_controllerChanged);
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     widget.search.removeListener(_searchChanged);
     _pageFocus.dispose();
     super.dispose();
+  }
+
+  GlobalKey _nodeKeyFor(String id) => _nodeKeys.putIfAbsent(id, GlobalKey.new);
+
+  Future<void> _locateCurrentNode() async {
+    final currentId = controller.status.value?.currentNodeId;
+    if (currentId == null || currentId.isEmpty) {
+      _notice(context.tr('当前未选择节点。', 'No current node selected.'));
+      return;
+    }
+    final allNodes = controller.nodes ?? const <ProxyNode>[];
+    if (!allNodes.any((node) => node.id == currentId)) {
+      _notice(context.tr('当前节点不在列表中。', 'Current node is not in the list.'));
+      return;
+    }
+    if (widget.search.text.isNotEmpty) {
+      widget.search.clear();
+    }
+    if (widget.favoritesOnly) {
+      widget.onFavoritesChanged(false);
+    }
+    if (widget.groupBy != NodeGroupBy.defaultOrder) {
+      final groups = groupNodes(allNodes, widget.groupBy, english: context.isEn);
+      for (final group in groups) {
+        if (group.nodes.any((node) => node.id == currentId) &&
+            widget.collapsedGroups.contains(group.key)) {
+          final next = Set<String>.of(widget.collapsedGroups)..remove(group.key);
+          widget.onCollapsedGroups?.call(next);
+          break;
+        }
+      }
+    }
+    setState(() => _pendingLocateId = currentId);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _performLocate(currentId, attempt: 0));
+  }
+
+  double _estimateNodeScrollOffset(String id) {
+    final allNodes = controller.nodes ?? const <ProxyNode>[];
+    final list = _sortVisible(_matchingNodes(allNodes).toList(growable: false));
+    final useGrid = widget.grid &&
+        MediaQuery.sizeOf(context).width >= 680 &&
+        MediaQuery.textScalerOf(context).scale(1) <= 1.25;
+    final columns = useGrid
+        ? ((MediaQuery.sizeOf(context).width - 240) / 248).floor().clamp(1, 5)
+        : 1;
+    double offset = 120.0;
+    if (widget.groupBy == NodeGroupBy.defaultOrder) {
+      final index = list.indexWhere((n) => n.id == id);
+      if (index > 0) {
+        offset += useGrid ? (index ~/ columns) * 102.0 : index * 78.0;
+      }
+      return offset;
+    }
+    final groups = groupNodes(list, widget.groupBy, english: context.isEn);
+    for (final group in groups) {
+      offset += 42.0;
+      final index = group.nodes.indexWhere((n) => n.id == id);
+      if (index >= 0) {
+        if (index > 0) {
+          offset += useGrid ? (index ~/ columns) * 102.0 : index * 78.0;
+        }
+        return offset;
+      }
+      if (!widget.collapsedGroups.contains(group.key)) {
+        final rows = useGrid ? ((group.nodes.length + columns - 1) ~/ columns) : group.nodes.length;
+        offset += (useGrid ? rows * 102.0 : rows * 78.0) + 10.0;
+      }
+    }
+    return offset;
+  }
+
+  void _performLocate(String id, {required int attempt}) {
+    if (!mounted || _pendingLocateId != id) return;
+    final ctx = _nodeKeys[id]?.currentContext;
+    if (ctx != null) {
+      _locateFlashTimer?.cancel();
+      setState(() {
+        _pendingLocateId = null;
+        _flashNodeId = id;
+      });
+      _locateFlashTimer = Timer(const Duration(milliseconds: 1600), () {
+        if (mounted && _flashNodeId == id) {
+          setState(() => _flashNodeId = null);
+        }
+      });
+      unawaited(Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.4,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+      return;
+    }
+    if (_scrollController.hasClients && attempt < 2) {
+      final target = _estimateNodeScrollOffset(id)
+          .clamp(0.0, _scrollController.position.maxScrollExtent);
+      _scrollController.jumpTo(target);
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _performLocate(id, attempt: attempt + 1),
+      );
+      return;
+    }
+    setState(() => _pendingLocateId = null);
   }
 
   void _searchChanged() {
@@ -568,6 +679,26 @@ class _NodesPageState extends State<NodesPage> {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
   }
 
+  List<ProxyNode> _sortVisible(List<ProxyNode> list) {
+    if (widget.sort != NodeSort.original) {
+      list.sort((a, b) {
+        if (widget.sort == NodeSort.latency) {
+          final first = _readingFor(a);
+          final second = _readingFor(b);
+          final aMs = first?.milliseconds;
+          final bMs = second?.milliseconds;
+          final order = aMs == null
+              ? (bMs == null ? 0 : 1)
+              : (bMs == null ? -1 : aMs.compareTo(bMs));
+          if (order != 0) return order;
+        }
+        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return byName == 0 ? a.id.compareTo(b.id) : byName;
+      });
+    }
+    return list;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isMihomo = _isMihomo;
@@ -592,23 +723,7 @@ class _NodesPageState extends State<NodesPage> {
     }
 
     final nodes = controller.nodes;
-    final visible = _matchingNodes(nodes ?? const []).toList(growable: false);
-    if (widget.sort != NodeSort.original) {
-      visible.sort((a, b) {
-        if (widget.sort == NodeSort.latency) {
-          final first = _readingFor(a);
-          final second = _readingFor(b);
-          final aMs = first?.milliseconds;
-          final bMs = second?.milliseconds;
-          final order = aMs == null
-              ? (bMs == null ? 0 : 1)
-              : (bMs == null ? -1 : aMs.compareTo(bMs));
-          if (order != 0) return order;
-        }
-        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        return byName == 0 ? a.id.compareTo(b.id) : byName;
-      });
-    }
+    final visible = _sortVisible(_matchingNodes(nodes ?? const []).toList(growable: false));
     final selected = <String>[
       for (final node in visible)
         if (_selected.contains(node.id)) node.id,
@@ -624,6 +739,7 @@ class _NodesPageState extends State<NodesPage> {
       focusNode: _pageFocus,
       child: CustomScrollView(
         key: const PageStorageKey('nodes'),
+        controller: _scrollController,
         slivers: [
           if (isMihomo)
             SliverToBoxAdapter(
@@ -756,6 +872,22 @@ class _NodesPageState extends State<NodesPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (!_readOnly) ...[
+                  Tooltip(
+                    message: context.tr('定位当前节点', 'Locate current node'),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('locate-current-node'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      onPressed: _changing ? null : () => unawaited(_locateCurrentNode()),
+                      icon: const Icon(Icons.my_location_rounded, size: 16),
+                      label: Text(context.tr('定位当前', 'Locate')),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 if (!_readOnly && visible.isNotEmpty) ...[
                   Tooltip(
                     message: context.tr('延迟测速（经内核/真实链路）', 'URL latency test'),
@@ -1020,17 +1152,19 @@ class _NodesPageState extends State<NodesPage> {
 
   Widget _nodeItem(List<ProxyNode> nodes, int index, {required bool useGrid}) {
     final node = nodes[index];
-    return NodeDropTarget(
-      key: ValueKey(node.id),
-      id: node.id,
-      axis: useGrid ? Axis.horizontal : Axis.vertical,
-      enabled: _canDrag,
-      onDrop: (id, after) => _reorder(nodes, id, node.id, after),
-      child: _FlNodeCard(
-        node: node,
-        compact: useGrid,
-        active: controller.status.value?.currentNodeId == node.id,
-        batchSelected: _selected.contains(node.id),
+    return KeyedSubtree(
+      key: _nodeKeyFor(node.id),
+      child: NodeDropTarget(
+        id: node.id,
+        axis: useGrid ? Axis.horizontal : Axis.vertical,
+        enabled: _canDrag,
+        onDrop: (id, after) => _reorder(nodes, id, node.id, after),
+        child: _FlNodeCard(
+          node: node,
+          compact: useGrid,
+          active: controller.status.value?.currentNodeId == node.id,
+          locateHighlight: _flashNodeId == node.id,
+          batchSelected: _selected.contains(node.id),
         showCheckbox: !_readOnly && _batchMode,
         reading: _readingFor(node),
         testing: _isNodeTesting(node.id),
@@ -1163,6 +1297,7 @@ class _FlNodeCard extends StatelessWidget {
     required this.node,
     required this.compact,
     required this.active,
+    this.locateHighlight = false,
     required this.batchSelected,
     required this.showCheckbox,
     required this.reading,
@@ -1184,6 +1319,7 @@ class _FlNodeCard extends StatelessWidget {
   final ProxyNode node;
   final bool compact;
   final bool active;
+  final bool locateHighlight;
   final bool batchSelected;
   final bool showCheckbox;
   final LatencyReading? reading;
@@ -1293,7 +1429,7 @@ class _FlNodeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final highlighted = active || batchSelected;
+    final highlighted = active || batchSelected || locateHighlight;
     final fill = active
         ? Color.alphaBlend(
             colors.primary.withValues(alpha: colors.brightness == Brightness.dark ? 0.17 : 0.10),
@@ -1305,11 +1441,13 @@ class _FlNodeCard extends StatelessWidget {
                 Theme.of(context).cardColor,
               )
             : Theme.of(context).cardColor;
-    final border = batchSelected
-        ? colors.secondary
-        : active
-            ? colors.primary.withValues(alpha: 0.65)
-            : context.hairline;
+    final border = locateHighlight
+        ? colors.primary
+        : batchSelected
+            ? colors.secondary
+            : active
+                ? colors.primary.withValues(alpha: 0.65)
+                : context.hairline;
 
     final menu = PopupMenuButton<String>(
       tooltip: context.tr('节点操作', 'Node actions'),
@@ -1407,7 +1545,7 @@ class _FlNodeCard extends StatelessWidget {
         color: fill,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: border, width: highlighted ? 1.35 : 1),
+          side: BorderSide(color: border, width: locateHighlight ? 2 : (highlighted ? 1.35 : 1)),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(

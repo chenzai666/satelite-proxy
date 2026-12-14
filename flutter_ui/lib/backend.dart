@@ -297,6 +297,9 @@ final class ProxyNode {
   final String? latencyError;
   final bool favorite;
 
+  String? get subscriptionDisplay =>
+      formatSubscriptionLabel(subscription, subscriptionId);
+
   ProxyNode withReading(LatencyReading reading) {
     final ok = reading.milliseconds != null && reading.milliseconds! >= 0;
     return ProxyNode._(
@@ -312,6 +315,19 @@ final class ProxyNode {
       favorite: favorite,
     );
   }
+}
+
+String? formatSubscriptionLabel(String? name, String? id) {
+  final cleanName = textField(name);
+  final cleanId = textField(id);
+  if (cleanName == null && cleanId == null) return null;
+  if (cleanName == null) return cleanId;
+  final tail = cleanId != null
+      ? (cleanId.length > 4
+          ? cleanId.substring(cleanId.length - 4)
+          : cleanId).toLowerCase()
+      : '';
+  return tail.isNotEmpty ? '$cleanName(id:$tail)' : cleanName;
 }
 
 final class LatencyReading {

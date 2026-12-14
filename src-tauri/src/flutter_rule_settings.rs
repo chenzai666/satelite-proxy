@@ -247,6 +247,20 @@ fn dispatch_action(
             let Empty {} = read(params)?;
             reply(commands::list_rule_sets_for_state(state)?)
         }
+        "rules_subscriptions" => {
+            let Empty {} = read(params)?;
+            reply(
+                state
+                    .with_store(|store| {
+                        Ok(store
+                            .subscriptions
+                            .iter()
+                            .map(|sub| sub.to_view())
+                            .collect::<Vec<_>>())
+                    })
+                    .map_err(|e| e.to_string())?,
+            )
+        }
         "rules_items" => {
             let RuleSetId { set_id } = read(params)?;
             reply(commands::list_rules_for_state(state, Some(set_id))?)

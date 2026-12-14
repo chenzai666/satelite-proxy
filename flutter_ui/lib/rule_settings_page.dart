@@ -178,16 +178,23 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
     _run(_loadDetails);
   }
 
-  Future<(List<RouteJson>, List<RouteJson>)> _choices() async {
+  Future<(List<RouteJson>, List<RouteJson>, List<RouteJson>)> _choices() async {
     final nodes = routeRows(await widget.request('nodes', {}));
-    if (!mounted) return (nodes, const <RouteJson>[]);
+    if (!mounted) return (nodes, const <RouteJson>[], const <RouteJson>[]);
     final chains = responseObject(await widget.request('chain_list', {}));
-    return (nodes, routeRows(chains['chains']));
+    if (!mounted) return (nodes, routeRows(chains['chains']), const <RouteJson>[]);
+    List<RouteJson> subs = const [];
+    try {
+      subs = routeRows(await widget.request('rules_subscriptions', {}));
+    } catch (_) {
+      subs = const [];
+    }
+    return (nodes, routeRows(chains['chains']), subs);
   }
 
   Future<void> _editSet([RouteJson? set]) async {
     await _run(() async {
-      final (nodes, chains) = await _choices();
+      final (nodes, chains, subs) = await _choices();
       if (!mounted) return;
       String? editedId;
       var refreshRemote = false;
@@ -198,6 +205,7 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
           set: set,
           nodes: nodes,
           chains: chains,
+          subscriptions: subs,
           request: widget.request,
           onSaved: (id, refresh) {
             editedId = id;
@@ -219,7 +227,7 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
 
   Future<void> _editRule(RouteJson set, [RouteJson? rule]) async {
     await _run(() async {
-      final (nodes, chains) = await _choices();
+      final (nodes, chains, subs) = await _choices();
       if (!mounted) return;
       await showDialog<bool>(
         context: context,
@@ -229,6 +237,7 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
           rule: rule,
           nodes: nodes,
           chains: chains,
+          subscriptions: subs,
           request: widget.request,
         ),
       );
@@ -387,6 +396,14 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
       subtitle: Text([
         set['remote'] == null ? '本地' : '远程',
         ruleTargetLabel(routeText(set['strategy']), wholeSet: true),
+        if (set['strategy'] == 'subscription')
+          [
+            textField(set['subscription_name']) ?? '已删除订阅',
+            ...[
+              ...routeStrings(set['smart_include']).map((k) => '+$k'),
+              ...routeStrings(set['smart_exclude']).map((k) => '-$k'),
+            ],
+          ].join(' '),
         if (set['strategy'] != 'block') ruleDnsLabel(routeText(set['dns_strategy'])),
         if (set['rule_count'] case final int count) '$count 条',
       ].join(' · ')),
@@ -514,8 +531,16 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
           subtitle: Text([
             ruleTypeLabel(routeText(rule['type'])),
             ruleTargetLabel(routeText(rule['target'])),
-            if (textField(rule['node_name'] ?? rule['chain_name']) case final name?)
+            if (textField(rule['node_name'] ?? rule['chain_name'] ?? rule['subscription_name'])
+                case final name?)
               name,
+            if (rule['target'] == 'subscription' &&
+                (routeStrings(rule['smart_include']).isNotEmpty ||
+                    routeStrings(rule['smart_exclude']).isNotEmpty))
+              [
+                ...routeStrings(rule['smart_include']).map((k) => '+$k'),
+                ...routeStrings(rule['smart_exclude']).map((k) => '-$k'),
+              ].join(' '),
           ].join(' · ')),
           onTap: _busy ? null : () => _editRule(set, rule),
           trailing: Row(

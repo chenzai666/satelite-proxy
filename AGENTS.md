@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.4.0 预览：整合正式版 `v1.0.47`–`v1.0.48` 全部上游改动（`6308c3e`、`52b43bc`、`81a29f6`，核心版本对齐 `1.0.48`）。适配 `commands/rules.rs` `*_for_state` 与 `flutter_rule_settings.rs`（`SetRoute`/`CreateSet` 新增 `subscription_id`，新增 `"rules_subscriptions"` 桥接接口，`rule_owns_its_pool` 统一支持 `RuleTarget::Subscription`）；Flutter 端 `_rule_settings_editors.dart` / `rule_settings_page.dart` 补齐 `订阅` 分流目标、禁/空订阅提示与可选黑白名单关键字复合收窄，`nodes.dart` 工具栏新增「定位当前」按钮（清除筛选、展开所在分组并滚动高亮），`backend.dart` / `dashboard.dart` / `simple_connect.dart` 按 `名字(id:末4位)` 展示所属订阅并保持概览 `(486, 148)` 启停坐标不变，新增 `upstream_v1048_parity_test.dart`。保留 `Build-Preview.ps1` `cff1205` 基线、`0.3.5` 流式测速及 `0.3.7`–`0.3.11` 全部改进。
+
 Flutter 0.3.11 预览：新增 `startup_theme.dart`（`StartupThemeHint.load`）在 `runApp()` 前同步预读 `store.json` / `flutter_ui.json` 的主题、纯黑、语言、动效与窗口模式，`main.dart` 首帧前同步 `windowManager.setBrightness` 与 `setBackgroundColor` 并用真实主题构造 `MaterialApp` 与 `PreviewController`，`Build-Preview.ps1` 修补 `win32_window.cpp` 拦截 `WM_ERASEBKGND` 使用 `GCLP_HBRBACKGROUND` 填充，配合显窗前双帧等待彻底消除深色启动首帧白闪。
 
 Flutter 0.3.10 预览：`Build-Preview.ps1` 移除 `flutter_window.cpp` 首帧自动 `Show()`，`main.dart` 改在窗口隐藏阶段通过 `scheduleMicrotask` 连接后端、应用保存模式与尺寸位置、同步深浅主题与 `windowManager.setBrightness`（原生 DWM 标题栏），待首帧完成再一次性显窗（静默启动直接不显窗，并保留 3 秒显窗兜底定时器）；`legacy_migration.dart` 新增 `shouldCheckLegacyMigration` 在 `preview-data` 已非空时跳过 `--flutter-migrate` 子进程；`window_layout.dart` 将 `apply()` 防抖屏蔽期放宽到 400ms。

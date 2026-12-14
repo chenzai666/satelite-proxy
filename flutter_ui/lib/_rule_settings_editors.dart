@@ -20,6 +20,7 @@ const _targets = <String, String>{
   'block': '拦截',
   'node': '指定节点',
   'smart': '关键字筛选',
+  'subscription': '订阅',
   'chain': '代理链路',
 };
 
@@ -60,6 +61,7 @@ class _TargetInput {
     required this.target,
     this.nodeIds = const [],
     this.chainId = '',
+    this.subscriptionId = '',
     this.include = '',
     this.exclude = '',
   });
@@ -67,6 +69,7 @@ class _TargetInput {
   String target;
   List<String> nodeIds;
   String chainId;
+  String subscriptionId;
   String include;
   String exclude;
 
@@ -77,7 +80,11 @@ class _TargetInput {
     if (target == 'chain' && chainId.isEmpty) {
       throw const FormatException('请选择代理链路。');
     }
-    if (target == 'smart' && _hasKeywordOverlap(include, exclude)) {
+    if (target == 'subscription' && subscriptionId.isEmpty) {
+      throw const FormatException('请选择订阅。');
+    }
+    if ((target == 'smart' || target == 'subscription') &&
+        _hasKeywordOverlap(include, exclude)) {
       throw const FormatException('白名单与黑名单不能含有相同关键字。');
     }
   }
@@ -86,8 +93,11 @@ class _TargetInput {
     'target': target,
     if (target == 'node' && nodeIds.isNotEmpty) 'node_id': nodeIds.first,
     if (target == 'chain') 'chain_id': chainId,
-    if (target == 'smart') 'smart_include': routeKeywords(include),
-    if (target == 'smart') 'smart_exclude': routeKeywords(exclude),
+    if (target == 'subscription') 'subscription_id': subscriptionId,
+    if (target == 'smart' || target == 'subscription')
+      'smart_include': routeKeywords(include),
+    if (target == 'smart' || target == 'subscription')
+      'smart_exclude': routeKeywords(exclude),
   };
 
   RouteJson get setParams => {
@@ -102,6 +112,7 @@ class _TargetFields extends StatelessWidget {
     required this.options,
     required this.nodes,
     required this.chains,
+    this.subscriptions = const [],
     required this.onChanged,
     this.multipleNodes = false,
   });
@@ -110,6 +121,7 @@ class _TargetFields extends StatelessWidget {
   final Map<String, String> options;
   final List<RouteJson> nodes;
   final List<RouteJson> chains;
+  final List<RouteJson> subscriptions;
   final VoidCallback onChanged;
   final bool multipleNodes;
 
@@ -177,22 +189,160 @@ class _TargetFields extends StatelessWidget {
                 : routeRowName(chains, input.chainId)),
           ),
         ),
-      if (input.target == 'smart') ...[
+      if (input.target == 'subscription') _buildSubscriptionSection(context),
+      if (input.target == 'smart' ||
+          (input.target == 'subscription' && input.subscriptionId.isNotEmpty)) ...[
+        if (input.target == 'subscription')
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 2),
+            child: Text(
+              '可选：用关键字继续收窄所选订阅内的节点（留空则使用整条订阅）',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
         TextFormField(
           key: const ValueKey('rule-include'),
           initialValue: input.include,
           decoration: const InputDecoration(labelText: '白名单关键字（空白分隔）'),
-          onChanged: (value) => input.include = value,
+          onChanged: (value) {
+            input.include = value;
+            onChanged();
+          },
         ),
         TextFormField(
           key: const ValueKey('rule-exclude'),
           initialValue: input.exclude,
           decoration: const InputDecoration(labelText: '黑名单关键字（空白分隔）'),
-          onChanged: (value) => input.exclude = value,
+          onChanged: (value) {
+            input.exclude = value;
+            onChanged();
+          },
         ),
+        if (input.target == 'subscription' &&
+            (_hasKeywordOverlap(input.include, input.exclude) ||
+                routeKeywords(input.include).isNotEmpty ||
+                routeKeywords(input.exclude).isNotEmpty))
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: _hasKeywordOverlap(input.include, input.exclude)
+                ? Text(
+                    '白名单与黑名单不能含有相同关键字。',
+                    style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                  )
+                : Builder(builder: (context) {
+                    final filtered = _countSubscriptionMatches(
+                      nodes,
+                      input.subscriptionId,
+                      input.include,
+                      input.exclude,
+                    );
+                    return Text(
+                      '关键字收窄后匹配：$filtered 个节点',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: filtered == 0 ? Theme.of(context).colorScheme.error : null,
+                      ),
+                    );
+                  }),
+          ),
       ],
     ],
   );
+
+  static int _countSubscriptionMatches(
+    List<RouteJson> nodes,
+    String subscriptionId,
+    String include,
+    String exclude,
+  ) {
+    final inc = routeKeywords(include.toLowerCase());
+    final exc = routeKeywords(exclude.toLowerCase());
+    return nodes.where((node) {
+      if (routeText(node['subscription_id']) != subscriptionId) return false;
+      final name = routeText(node['name']).toLowerCase();
+      final okInc = inc.isEmpty || inc.any(name.contains);
+      final okExc = exc.every((word) => !name.contains(word));
+      return okInc && okExc;
+    }).length;
+  }
+
+  Widget _buildSubscriptionSection(BuildContext context) {
+    final nodeSubs = subscriptions
+        .where((sub) => routeText(sub['source_kind']) != 'custom')
+        .toList(growable: false);
+    final selectedId = input.subscriptionId;
+    RouteJson? picked;
+    for (final sub in nodeSubs) {
+      if (routeText(sub['id']) == selectedId) {
+        picked = sub;
+        break;
+      }
+    }
+    final stale = selectedId.isNotEmpty && picked == null;
+    final subCount = selectedId.isEmpty
+        ? 0
+        : nodes.where((node) => routeText(node['subscription_id']) == selectedId).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 6),
+        DropdownButtonFormField<String>(
+          key: ValueKey(('sub', selectedId)),
+          initialValue: selectedId,
+          decoration: const InputDecoration(labelText: '选择订阅'),
+          items: [
+            const DropdownMenuItem(value: '', child: Text('请选择订阅')),
+            if (stale)
+              DropdownMenuItem(
+                value: selectedId,
+                child: Text('已删除订阅 ($selectedId)'),
+              ),
+            for (final sub in nodeSubs)
+              DropdownMenuItem(
+                value: routeText(sub['id']),
+                child: Text(
+                  (formatSubscriptionLabel(routeText(sub['name']), textField(sub['id'])) ??
+                          routeText(sub['id'])) +
+                      (sub['enabled'] == true ? '' : '（已禁用）'),
+                ),
+              ),
+          ],
+          onChanged: (next) {
+            if (next == null) return;
+            input.subscriptionId = next;
+            onChanged();
+          },
+        ),
+        if (stale)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '原订阅已不存在，请重新选择或改用其他目标；未修改前将回退到默认代理。',
+              style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+            ),
+          )
+        else if (picked != null && picked['enabled'] != true)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '该订阅当前已禁用，节点池为空时会回退到默认代理。',
+              style: TextStyle(fontSize: 12),
+            ),
+          )
+        else if (picked != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '订阅内可用节点：$subCount 个',
+              style: TextStyle(
+                fontSize: 12,
+                color: subCount == 0 ? Theme.of(context).colorScheme.error : null,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _RuleSelect extends StatelessWidget {
@@ -229,6 +379,7 @@ class RuleSetEditor extends StatefulWidget {
     required this.set,
     required this.nodes,
     required this.chains,
+    this.subscriptions = const [],
     required this.request,
     required this.onSaved,
   });
@@ -236,6 +387,7 @@ class RuleSetEditor extends StatefulWidget {
   final RouteJson? set;
   final List<RouteJson> nodes;
   final List<RouteJson> chains;
+  final List<RouteJson> subscriptions;
   final RouteSettingsRequest request;
   final void Function(String id, bool refreshRemote) onSaved;
 
@@ -279,6 +431,7 @@ class _RuleSetEditorState extends State<RuleSetEditor> {
       target: _previousTarget,
       nodeIds: _previousNodes,
       chainId: routeText(set?['chain_id']),
+      subscriptionId: routeText(set?['subscription_id']),
       include: routeStrings(set?['smart_include']).join(' '),
       exclude: routeStrings(set?['smart_exclude']).join(' '),
     );
@@ -291,6 +444,12 @@ class _RuleSetEditorState extends State<RuleSetEditor> {
     return switch (_route.target) {
       'node' => !setEquals(_route.nodeIds.toSet(), _previousNodes.toSet()),
       'chain' => _route.chainId != routeText(set?['chain_id']),
+      'subscription' =>
+        _route.subscriptionId != routeText(set?['subscription_id']) ||
+            !setEquals(routeKeywords(_route.include.toLowerCase()).toSet(),
+                routeStrings(set?['smart_include']).map((word) => word.toLowerCase()).toSet()) ||
+            !setEquals(routeKeywords(_route.exclude.toLowerCase()).toSet(),
+                routeStrings(set?['smart_exclude']).map((word) => word.toLowerCase()).toSet()),
       'smart' =>
         !setEquals(routeKeywords(_route.include.toLowerCase()).toSet(),
             routeStrings(set?['smart_include']).map((word) => word.toLowerCase()).toSet()) ||
@@ -390,6 +549,7 @@ class _RuleSetEditorState extends State<RuleSetEditor> {
           },
           nodes: widget.nodes,
           chains: widget.chains,
+          subscriptions: widget.subscriptions,
           multipleNodes: true,
           onChanged: () => setState(() {
             if (widget.set == null && !_dnsTouched) {
@@ -424,6 +584,7 @@ class RuleItemEditor extends StatefulWidget {
     required this.rule,
     required this.nodes,
     required this.chains,
+    this.subscriptions = const [],
     required this.request,
   });
 
@@ -431,6 +592,7 @@ class RuleItemEditor extends StatefulWidget {
   final RouteJson? rule;
   final List<RouteJson> nodes;
   final List<RouteJson> chains;
+  final List<RouteJson> subscriptions;
   final RouteSettingsRequest request;
 
   @override
@@ -461,6 +623,7 @@ class _RuleItemEditorState extends State<RuleItemEditor> {
       target: _targets.containsKey(target) ? target : (_uniform ?? 'proxy'),
       nodeIds: node == null ? [] : [node],
       chainId: routeText(rule?['chain_id'] ?? (rule == null ? widget.set['chain_id'] : null)),
+      subscriptionId: routeText(rule?['subscription_id'] ?? (rule == null ? widget.set['subscription_id'] : null)),
       include: routeStrings(rule?['smart_include']).join(' '),
       exclude: routeStrings(rule?['smart_exclude']).join(' '),
     );
@@ -481,7 +644,8 @@ class _RuleItemEditorState extends State<RuleItemEditor> {
           'proxy': _targets['proxy']!,
           'direct': _targets['direct']!,
           'block': _targets['block']!,
-          if (_uniform case 'node' || 'smart' || 'chain') _uniform!: _targets[_uniform]!,
+          if (_uniform case 'node' || 'smart' || 'chain' || 'subscription')
+            _uniform!: _targets[_uniform]!,
         };
 
   bool get _diverged => _uniform != null && _route.target != _uniform;
@@ -564,6 +728,7 @@ class _RuleItemEditorState extends State<RuleItemEditor> {
             options: _targetOptions,
             nodes: widget.nodes,
             chains: widget.chains,
+            subscriptions: widget.subscriptions,
             onChanged: () => setState(() {}),
           ),
           if (_uniform != null)

@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.4.0 对照结果
+
+- **同步上游 `v1.0.47`–`v1.0.48` 全量内核与界面对齐**：同步 Rust 核心层统一延迟、节点服务器 DNS 解析、`probe-in` 过滤及订阅池规则分流（支持白/黑名单关键字复合收窄）；Flutter UI 补齐规则页订阅目标选择、实时匹配计数与复合关键字输入，节点页新增「定位当前」按钮（自动清筛选、展开折叠分组并滚动高亮），概览与简洁连接页以 `名字(id:末4位)` 格式展示当前节点所属订阅，底层核心版本同步至 `1.0.48`。
+
 ### 0.3.11 对照结果
 
 - **彻底根治深色启动首帧白闪**：新增 `StartupThemeHint` 在 `runApp()` 前同步读取 `store.json` 与 `flutter_ui.json` 的深浅主题、纯黑模式与窗口模式，消除亮色首帧；同步设置 `windowManager.setBackgroundColor` / `setBrightness`，并由 `Build-Preview.ps1` 修补 `win32_window.cpp` 拦截 `WM_ERASEBKGND` 使用当前画刷填充，杜绝 Win32 映射瞬间白闪。
