@@ -1190,6 +1190,7 @@ class _NodesPageState extends State<NodesPage> {
             ? null
             : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
         controller: controller,
+        ),
       ),
     );
   }
