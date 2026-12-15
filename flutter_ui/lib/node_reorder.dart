@@ -117,15 +117,15 @@ class _SlopDraggable<T extends Object> extends Draggable<T> {
   @override
   MultiDragGestureRecognizer createRecognizer(GestureMultiDragStartCallback onStart) {
     return _SlopMultiDragGestureRecognizer(
+      debugOwner: this,
       allowedButtonsFilter: allowedButtonsFilter,
-      supportedDevices: supportedDevices,
     )..onStart = onStart;
   }
 }
 
 class _SlopMultiDragGestureRecognizer extends MultiDragGestureRecognizer {
   _SlopMultiDragGestureRecognizer({
-    super.supportedDevices,
+    required super.debugOwner,
     super.allowedButtonsFilter,
   });
 
