@@ -303,8 +303,7 @@ fi
 replace_sha="${REPLACE_RELEASE_SHA:-}"
 if [[ -n "$replace_sha" ]]; then
   [[ "$replace_sha" =~ ^[0-9a-f]{40}$ && "$replace_sha" != "$test_sha" ]]
-  current_tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)"
-  [[ "$current_tag_sha" == "$replace_sha" || "$current_tag_sha" == "$test_sha" ]]
+  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$test_sha" ]]
 elif ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
   gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$test_sha" --draft \
     --prerelease --latest=false --title "Satelite Flutter $version 预览版" --notes-file release-notes.md
@@ -339,11 +338,7 @@ for file in "$installer" "$portable" "$evidence" SHA256SUMS.txt; do
 done
 release_args=()
 if [[ -n "$replace_sha" ]]; then
-  if [[ "$current_tag_sha" != "$test_sha" ]]; then
-    [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$replace_sha" ]]
-    gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
-      -f sha="$test_sha" -F force=true --jq .object.sha
-  fi
+  [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$test_sha" ]]
   release_args=(--verify-tag --target "$test_sha")
 fi
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \

@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       preview_release_replace:
-        description: 覆盖已有 Flutter 预发布时，填写当前标签所指向的完整提交 SHA
+        description: 覆盖预发布前先核对并移动标签，此处填写原 Release 的目标提交 SHA
         type: string
         default: ''
   push:
