@@ -1894,9 +1894,25 @@ pub fn build_singbox_probe_config(
             }
         }
     }
+    let mut dns = json!({
+        "servers": [{ "type": "local", "tag": "probe-local" }],
+        "rules": [],
+        "final": "probe-local",
+    });
+    add_server_dns(
+        &mut dns,
+        "probe-local",
+        std::slice::from_ref(node),
+        &[outbounds.as_slice()],
+    );
+    if dns["rules"].as_array().is_some_and(Vec::is_empty) {
+        if let Some(obj) = dns.as_object_mut() {
+            obj.remove("rules");
+        }
+    }
     Ok(json!({
         "log": { "level": "warn", "timestamp": false },
-        "dns": { "servers": [{ "type": "local", "tag": "probe-local" }] },
+        "dns": dns,
         "inbounds": [{
             "type": "http", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": port,
             "users": [{ "username": "satelite-probe", "password": token }]
@@ -6284,6 +6300,49 @@ mod tests {
         assert!(
             uptime >= std::time::Duration::from_secs(3),
             "sing-box exited after {uptime:?}:\n{logs}"
+        );
+    }
+
+    #[test]
+    fn singbox_probe_config_wires_server_dns_resolver_and_pinned_host() {
+        use crate::domain::ServerDns;
+        let mut hinted = private_node("n1", "edge.node");
+        hinted.server_dns = ServerDns::new(
+            vec!["https://pb-dns.example.com:8443/dns-query".into()],
+            None,
+        );
+        let built = build_singbox_probe_config(&hinted, 41234, "tok", false).unwrap();
+        let resolver = built["outbounds"][0]["domain_resolver"]
+            .as_str()
+            .expect("outbound domain_resolver");
+        let server = built["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == resolver)
+            .expect("resolver defined in probe dns.servers");
+        assert_eq!(server["type"], json!("https"));
+        assert_eq!(server["server"], json!("pb-dns.example.com"));
+        assert_eq!(server["domain_resolver"], json!("probe-local"));
+        assert!(built["dns"].get("rules").is_none());
+
+        let mut pinned = private_node("n2", "pinned.edge.node");
+        pinned.server_dns = ServerDns::new(Vec::new(), Some("192.0.2.11".into()));
+        let built_pinned = build_singbox_probe_config(&pinned, 41235, "tok", false).unwrap();
+        assert!(built_pinned["outbounds"][0].get("domain_resolver").is_none());
+        let hosts = built_pinned["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["type"] == "hosts")
+            .expect("hosts dns server");
+        assert_eq!(
+            hosts["predefined"]["pinned.edge.node"],
+            json!(["192.0.2.11"])
+        );
+        assert_eq!(
+            built_pinned["dns"]["rules"][0]["domain"],
+            json!(["pinned.edge.node"])
         );
     }
 }

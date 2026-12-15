@@ -160,6 +160,7 @@ impl Diagnostics {
             "failed to load config",
             "unknown field",
             "unknown outbound",
+            "domain resolver not found",
             "decode config",
             "invalid config",
         ]
