@@ -282,6 +282,9 @@ EOF
 
 EOF
   fi
+  if [[ "$sha" == 52fd7e8d1433bf536e3621b92a33b7aa2d90e1c3 ]]; then
+    printf '%s\n\n' '同版本更新：Clash YAML 导入或刷新时兼容带百分号转义的 SS2022 密钥。解码一次后校验标准 Base64 及密钥长度，保留订阅原文。'
+  fi
   cat report/comparison.md
   printf '\n构建提交 `%s`。验证任务 https://github.com/%s/actions/runs/%s 。\n' "$sha" "$GITHUB_REPOSITORY" "$RELEASE_RUN"
   if [[ "$sha" != "$test_sha" ]]; then
@@ -297,12 +300,21 @@ if [[ "${PREPARE_ONLY:-false}" == true ]]; then
   exit 0
 fi
 
-if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+replace_sha="${REPLACE_RELEASE_SHA:-}"
+if [[ -n "$replace_sha" ]]; then
+  [[ "$replace_sha" =~ ^[0-9a-f]{40}$ && "$replace_sha" != "$test_sha" ]]
+  current_tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)"
+  [[ "$current_tag_sha" == "$replace_sha" || "$current_tag_sha" == "$test_sha" ]]
+elif ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
   gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$test_sha" --draft \
     --prerelease --latest=false --title "Satelite Flutter $version 预览版" --notes-file release-notes.md
 fi
 release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease,targetCommitish)"
-jq -e --arg sha "$test_sha" '.isDraft and .isPrerelease and .targetCommitish == $sha' <<< "$release" >/dev/null
+jq -e --arg sha "$test_sha" --arg replace "$replace_sha" '
+  .isPrerelease and
+  (if $replace == "" then .isDraft and .targetCommitish == $sha
+   else (.isDraft | not) and (.targetCommitish == $replace or .targetCommitish == $sha) end)
+' <<< "$release" >/dev/null
 release_id="$(jq -er .databaseId <<< "$release")"
 for file in "$installer" "$portable" "$evidence" SHA256SUMS.txt; do
   expect="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
@@ -311,14 +323,29 @@ for file in "$installer" "$portable" "$evidence" SHA256SUMS.txt; do
   if [[ -z "$current" ]]; then
     gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
   elif [[ "$current" != "$expect" ]]; then
-    printf '现有 Release 资产摘要不同：%s\n' "$file" >&2
-    exit 1
+    if [[ -z "$replace_sha" ]]; then
+      printf '现有 Release 资产摘要不同：%s\n' "$file" >&2
+      exit 1
+    fi
+    # If the upload response is interrupted, only the digest check below can
+    # confirm that GitHub received the correct replacement.
+    gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY" --clobber ||
+      printf '上传返回错误，核对同名资产摘要：%s\n' "$file" >&2
   fi
   gh api "repos/$GITHUB_REPOSITORY/releases/$release_id?verify=$(date +%s%N)" |
     jq -e --arg name "$file" --arg digest "$expect" '
       [.assets[]|select(.name == $name)] | length == 1 and .[0].digest == $digest and .[0].state == "uploaded"
     ' >/dev/null
 done
+release_args=()
+if [[ -n "$replace_sha" ]]; then
+  if [[ "$current_tag_sha" != "$test_sha" ]]; then
+    [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$replace_sha" ]]
+    gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+      -f sha="$test_sha" -F force=true --jq .object.sha
+  fi
+  release_args=(--verify-tag --target "$test_sha")
+fi
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
-  --notes-file release-notes.md
+  "${release_args[@]}" --notes-file release-notes.md
 [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$test_sha" ]]

@@ -23,6 +23,10 @@ on:
         description: 仅生成已经过验证的 Flutter Release 文件
         type: boolean
         default: false
+      preview_release_replace:
+        description: 覆盖已有 Flutter 预发布时，填写当前标签所指向的完整提交 SHA
+        type: string
+        default: ''
   push:
     branches:
       - main
@@ -91,6 +95,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_RUN: ${{ inputs.preview_release_run }}
       PREPARE_ONLY: ${{ inputs.preview_release_prepare }}
+      REPLACE_RELEASE_SHA: ${{ inputs.preview_release_replace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
