@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Flutter 0.4.1 预览：对齐正式版 `NodesPage` 列表与网格布局及直接拖动交互。移除 `nodes.dart` 左侧 6 点独立拖动图标，在 `node_reorder.dart` 新增带 6px 阈值的 `NodeDraggable`（`_SlopDraggable` / `_SlopMultiDragGestureRecognizer`）实现列表行与网格卡直接拖动重排，编辑/测速/删除禁用拖动时界面零错位；`flutter_backend.rs` 的 `NodeRow` 与 `backend.dart` 的 `ProxyNode` 导出可选 `server` / `port` 字段，列表视图改为表头 + 对齐列（名称、订阅、协议/生效内核标签、主机、端口、延迟与操作菜单），网格视图改用三段式卡片，并补充 `node_reorder_test.dart` 与 `flclash_parity_test.dart` 回归测试。
+
 Flutter 0.4.0 预览：整合正式版 `v1.0.47`–`v1.0.48` 全部上游改动（`6308c3e`、`52b43bc`、`81a29f6`，核心版本对齐 `1.0.48`）。适配 `commands/rules.rs` `*_for_state` 与 `flutter_rule_settings.rs`（`SetRoute`/`CreateSet` 新增 `subscription_id`，新增 `"rules_subscriptions"` 桥接接口，`rule_owns_its_pool` 统一支持 `RuleTarget::Subscription`）；Flutter 端 `_rule_settings_editors.dart` / `rule_settings_page.dart` 补齐 `订阅` 分流目标、禁/空订阅提示与可选黑白名单关键字复合收窄，`nodes.dart` 工具栏新增「定位当前」按钮（清除筛选、展开所在分组并滚动高亮），`backend.dart` / `dashboard.dart` / `simple_connect.dart` 按 `名字(id:末4位)` 展示所属订阅并保持概览 `(486, 148)` 启停坐标不变，新增 `upstream_v1048_parity_test.dart`。保留 `Build-Preview.ps1` `cff1205` 基线、`0.3.5` 流式测速及 `0.3.7`–`0.3.11` 全部改进。
 
 Flutter 0.3.11 预览：新增 `startup_theme.dart`（`StartupThemeHint.load`）在 `runApp()` 前同步预读 `store.json` / `flutter_ui.json` 的主题、纯黑、语言、动效与窗口模式，`main.dart` 首帧前同步 `windowManager.setBrightness` 与 `setBackgroundColor` 并用真实主题构造 `MaterialApp` 与 `PreviewController`，`Build-Preview.ps1` 修补 `win32_window.cpp` 拦截 `WM_ERASEBKGND` 使用 `GCLP_HBRBACKGROUND` 填充，配合显窗前双帧等待彻底消除深色启动首帧白闪。
