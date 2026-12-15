@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.4.2 对照结果
+
+- **修复独立测速报「内核异常」**：`build_singbox_probe_config` 补齐 `add_server_dns(..., "probe-local", ...)`（当 `rules` 为空时自动清理），消除含订阅独立 `server_dns` 节点走 sing-box 独立测速时因 `domain_resolver: dns-node-*` 未写入 `dns.servers` 导致的 `FATAL: domain resolver not found`；同步在 `xray_latency.rs` 诊断关键字中补充 `domain resolver not found`。
+
 ### 0.4.1 对照结果
 
 - **节点页表格/网格布局与整行拖动排序对齐正式版**：取消左侧独立 6 点拖动图标，改为 `NodeDraggable`（6px 位移阈值）直接拖动整行/整卡重排，避免编辑、测速或删除时图标消失导致水平跳动；Rust `NodeRow` 与 Dart `ProxyNode` 导出 `server` / `port`，列表视图采用表头 + 对齐列（名称、订阅、协议/生效内核标签、主机、端口、延迟与菜单），网格视图采用三段式卡片排版。
