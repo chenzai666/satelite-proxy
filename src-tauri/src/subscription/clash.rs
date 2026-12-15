@@ -436,18 +436,20 @@ fn parse_ss(
     let mut password =
         get_str(map, &["password"]).ok_or_else(|| "ss: missing password".to_string())?;
     let key_len = match method.as_str() {
-        "2022-blake3-aes-128-gcm" => 16,
-        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => 32,
-        _ => 0,
+        "2022-blake3-aes-128-gcm" => Some(16),
+        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => Some(32),
+        _ => None,
     };
-    if key_len != 0 && password.contains('%') {
+    if let Some(key_len) = key_len.filter(|_| password.contains('%')) {
         const INVALID_KEY: &str = "ss: invalid percent-encoded SS2022 key";
         let decoded = urlencoding::decode(&password).map_err(|_| INVALID_KEY.to_string())?;
-        if !decoded.split(':').all(|key| {
-            STANDARD
-                .decode(key)
-                .is_ok_and(|bytes| bytes.len() == key_len)
-        }) {
+        if (method == "2022-blake3-chacha20-poly1305" && decoded.contains(':'))
+            || !decoded.split(':').all(|key| {
+                STANDARD
+                    .decode(key)
+                    .is_ok_and(|bytes| bytes.len() == key_len)
+            })
+        {
             return Err(INVALID_KEY.to_string());
         }
         password = decoded.into_owned();
@@ -1339,8 +1341,13 @@ mod tests {
         ] {
             yaml.push_str(&ss_entry(name, "2022-blake3-aes-256-gcm", &invalid));
         }
+        yaml.push_str(&ss_entry(
+            "chacha-multiple-keys",
+            "2022-blake3-chacha20-poly1305",
+            &format!("{valid}%3A{valid}"),
+        ));
         let parsed = parse_clash_yaml(&yaml).unwrap();
-        assert_eq!(parsed.skipped.len(), 5);
+        assert_eq!(parsed.skipped.len(), 6);
         assert!(parsed
             .skipped
             .iter()
@@ -1352,6 +1359,47 @@ mod tests {
             &node.config,
             ProtocolConfig::Shadowsocks { password, .. } if password == classic_key
         ));
+    }
+
+    #[test]
+    fn clash_ss2022_refresh_repairs_saved_key_and_preserves_node_id() {
+        use crate::services::import::import_from_text;
+        use crate::storage::AppStore;
+
+        let key = STANDARD.encode([0xfb; 32]);
+        let escaped = urlencoding::encode(&key).into_owned();
+        let yaml = format!(
+            "proxies:\n{}",
+            ss_entry("refresh", "2022-blake3-aes-256-gcm", &escaped)
+        );
+        let imported = import_from_text(None, yaml.clone(), None).unwrap();
+        let subscription_id = imported.subscription.id.clone();
+        let mut old = imported.nodes.into_iter().next().unwrap();
+        let ProtocolConfig::Shadowsocks { password, .. } = &mut old.config else {
+            panic!("expected a Shadowsocks node");
+        };
+        *password = escaped.clone();
+        old.raw = old.raw.map(|raw| raw.replace(&key, &escaped));
+        let old = old.with_computed_id();
+        let old_id = old.id.clone();
+
+        let mut store = AppStore::default();
+        store
+            .upsert_subscription(imported.subscription, vec![old])
+            .unwrap();
+        let refreshed = import_from_text(None, yaml.clone(), Some(subscription_id)).unwrap();
+        assert_eq!(refreshed.raw_body.as_deref(), Some(yaml.trim()));
+        store
+            .upsert_subscription(refreshed.subscription, refreshed.nodes)
+            .unwrap();
+        let node = &store.nodes[0].node;
+        assert_eq!(node.id, old_id);
+        let config =
+            crate::config::build_singbox_probe_config(node, 42080, "fixture", false).unwrap();
+        assert_eq!(
+            config["outbounds"][0]["password"].as_str(),
+            Some(key.as_str())
+        );
     }
 
     #[test]
