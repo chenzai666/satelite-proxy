@@ -336,11 +336,11 @@ for file in "$installer" "$portable" "$evidence" SHA256SUMS.txt; do
       [.assets[]|select(.name == $name)] | length == 1 and .[0].digest == $digest and .[0].state == "uploaded"
     ' >/dev/null
 done
-release_args=()
 if [[ -n "$replace_sha" ]]; then
   [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$test_sha" ]]
-  release_args=(--verify-tag --target "$test_sha")
+  gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+else
+  gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
+    --notes-file release-notes.md
 fi
-gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
-  "${release_args[@]}" --notes-file release-notes.md
 [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$test_sha" ]]
