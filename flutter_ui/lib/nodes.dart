@@ -251,7 +251,7 @@ class _NodesPageState extends State<NodesPage> {
     if (widget.groupBy == NodeGroupBy.defaultOrder) {
       final index = list.indexWhere((n) => n.id == id);
       if (index > 0) {
-        offset += useGrid ? (index ~/ columns) * 102.0 : index * 78.0;
+        offset += useGrid ? (index ~/ columns) * 122.0 : index * 52.0;
       }
       return offset;
     }
@@ -261,13 +261,13 @@ class _NodesPageState extends State<NodesPage> {
       final index = group.nodes.indexWhere((n) => n.id == id);
       if (index >= 0) {
         if (index > 0) {
-          offset += useGrid ? (index ~/ columns) * 102.0 : index * 78.0;
+          offset += useGrid ? (index ~/ columns) * 122.0 : index * 52.0;
         }
         return offset;
       }
       if (!widget.collapsedGroups.contains(group.key)) {
         final rows = useGrid ? ((group.nodes.length + columns - 1) ~/ columns) : group.nodes.length;
-        offset += (useGrid ? rows * 102.0 : rows * 78.0) + 10.0;
+        offset += (useGrid ? rows * 122.0 : rows * 52.0) + 10.0;
       }
     }
     return offset;
@@ -327,6 +327,7 @@ class _NodesPageState extends State<NodesPage> {
         (query.isEmpty ||
             node.name.toLowerCase().contains(query) ||
             node.protocol?.toLowerCase().contains(query) == true ||
+            node.server?.toLowerCase().contains(query) == true ||
             node.subscription?.toLowerCase().contains(query) == true);
   });
 
@@ -796,31 +797,39 @@ class _NodesPageState extends State<NodesPage> {
                 ),
               ),
             )
-          else if (widget.groupBy == NodeGroupBy.defaultOrder)
-            _buildNodeSliver(visible, useGrid: useGrid)
-          else
-            for (final group in groups) ...[
+          else ...[
+            if (!useGrid)
               SliverToBoxAdapter(
-                child: _GroupHeader(
-                  group: group,
-                  collapsed: widget.collapsedGroups.contains(group.key),
-                  testing: group.nodes.any((n) => _isNodeTesting(n.id)),
-                  canProbe: _canBatch && !_isProbing,
-                  onToggle: () => _toggleGroupCollapsed(group.key),
-                  onDelayTest: widget.onTestNodes == null
-                      ? null
-                      : () => _probe(group.nodes.map((n) => n.id).toList(), ping: false),
-                  onPingTest: widget.onPingNodes == null
-                      ? null
-                      : () => _probe(group.nodes.map((n) => n.id).toList(), ping: true),
+                child: _NodeListHeader(
+                  showCheckbox: !_readOnly && _batchMode,
                 ),
               ),
-              if (!widget.collapsedGroups.contains(group.key))
-                SliverPadding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  sliver: _buildNodeSliver(group.nodes, useGrid: useGrid),
+            if (widget.groupBy == NodeGroupBy.defaultOrder)
+              _buildNodeSliver(visible, useGrid: useGrid)
+            else
+              for (final group in groups) ...[
+                SliverToBoxAdapter(
+                  child: _GroupHeader(
+                    group: group,
+                    collapsed: widget.collapsedGroups.contains(group.key),
+                    testing: group.nodes.any((n) => _isNodeTesting(n.id)),
+                    canProbe: _canBatch && !_isProbing,
+                    onToggle: () => _toggleGroupCollapsed(group.key),
+                    onDelayTest: widget.onTestNodes == null
+                        ? null
+                        : () => _probe(group.nodes.map((n) => n.id).toList(), ping: false),
+                    onPingTest: widget.onPingNodes == null
+                        ? null
+                        : () => _probe(group.nodes.map((n) => n.id).toList(), ping: true),
+                  ),
                 ),
-            ],
+                if (!widget.collapsedGroups.contains(group.key))
+                  SliverPadding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    sliver: _buildNodeSliver(group.nodes, useGrid: useGrid),
+                  ),
+              ],
+          ],
           const SliverPadding(padding: EdgeInsets.only(bottom: 20)),
         ],
       ),
@@ -1058,7 +1067,7 @@ class _NodesPageState extends State<NodesPage> {
           return SliverGrid.builder(
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
-              mainAxisExtent: 92,
+              mainAxisExtent: 112,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
             ),
@@ -1068,13 +1077,21 @@ class _NodesPageState extends State<NodesPage> {
         },
       );
     }
-    return SliverList.builder(
-      itemCount: list.length,
-      itemBuilder: (context, i) => Padding(
-        key: ValueKey(list[i].id),
-        padding: const EdgeInsets.only(bottom: 7),
-        child: _nodeItem(list, i, useGrid: false),
-      ),
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final cols = _NodeListColumns.forWidth(
+          constraints.crossAxisExtent,
+          showCheckbox: !_readOnly && _batchMode,
+        );
+        return SliverList.builder(
+          itemCount: list.length,
+          itemBuilder: (context, i) => Padding(
+            key: ValueKey(list[i].id),
+            padding: const EdgeInsets.only(bottom: 4),
+            child: _nodeItem(list, i, useGrid: false, listColumns: cols),
+          ),
+        );
+      },
     );
   }
 
@@ -1162,47 +1179,55 @@ class _NodesPageState extends State<NodesPage> {
     ),
   );
 
-  Widget _nodeItem(List<ProxyNode> nodes, int index, {required bool useGrid}) {
+  Widget _nodeItem(
+    List<ProxyNode> nodes,
+    int index, {
+    required bool useGrid,
+    _NodeListColumns? listColumns,
+  }) {
     final node = nodes[index];
     return NodeDropTarget(
       key: _pendingLocateId == node.id && _locateKey != null
           ? _locateKey
           : ValueKey(node.id),
       id: node.id,
-        axis: useGrid ? Axis.horizontal : Axis.vertical,
+      axis: useGrid ? Axis.horizontal : Axis.vertical,
+      enabled: _canDrag,
+      onDrop: (id, after) => _reorder(nodes, id, node.id, after),
+      child: NodeDraggable(
+        id: node.id,
+        name: node.name,
         enabled: _canDrag,
-        onDrop: (id, after) => _reorder(nodes, id, node.id, after),
         child: _FlNodeCard(
           node: node,
           compact: useGrid,
+          listColumns: listColumns,
           active: controller.status.value?.currentNodeId == node.id,
           locateHighlight: _flashNodeId == node.id,
           batchSelected: _selected.contains(node.id),
-        showCheckbox: !_readOnly && _batchMode,
-        reading: _readingFor(node),
-        testing: _isNodeTesting(node.id),
-        canAct: _canBatch,
-        canRequest: !_readOnly && !_changing && controller.canRequest,
-        onTap: !_readOnly && !_changing ? () => _handleCardTap(node) : null,
-        onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
-        onTest: _canBatch && !_isProbing ? () => _probe([node.id], ping: false) : null,
-        onPing: _canBatch && !_isProbing && widget.onPingNodes != null
-            ? () => _probe([node.id], ping: true)
-            : null,
-        showEdit: !_readOnly && widget.onNodeEditorRequest != null,
-        onEdit: _canBatch &&
-                nodeProtocols.containsKey(node.protocol) &&
-                widget.onNodeEditorRequest != null
-            ? () => _openEditor(node)
-            : null,
-        onShareQr: !_readOnly && !_changing && controller.canRequest
-            ? () => unawaited(_showQr(node))
-            : null,
-        onDelete: _canBatch && widget.onDeleteNodes != null ? () => _delete([node.id]) : null,
-        dragHandle: !_canDrag
-            ? null
-            : NodeDragHandle(id: node.id, name: node.name, enabled: _canDrag),
-        controller: controller,
+          showCheckbox: !_readOnly && _batchMode,
+          reading: _readingFor(node),
+          testing: _isNodeTesting(node.id),
+          canAct: _canBatch,
+          canRequest: !_readOnly && !_changing && controller.canRequest,
+          onTap: !_readOnly && !_changing ? () => _handleCardTap(node) : null,
+          onToggleSelection: !_readOnly && !_changing ? () => _toggleSelection(node.id) : null,
+          onTest: _canBatch && !_isProbing ? () => _probe([node.id], ping: false) : null,
+          onPing: _canBatch && !_isProbing && widget.onPingNodes != null
+              ? () => _probe([node.id], ping: true)
+              : null,
+          showEdit: !_readOnly && widget.onNodeEditorRequest != null,
+          onEdit: _canBatch &&
+                  nodeProtocols.containsKey(node.protocol) &&
+                  widget.onNodeEditorRequest != null
+              ? () => _openEditor(node)
+              : null,
+          onShareQr: !_readOnly && !_changing && controller.canRequest
+              ? () => unawaited(_showQr(node))
+              : null,
+          onDelete: _canBatch && widget.onDeleteNodes != null ? () => _delete([node.id]) : null,
+          controller: controller,
+        ),
       ),
     );
   }
@@ -1304,11 +1329,96 @@ class _GroupHeader extends StatelessWidget {
   }
 }
 
-/// FlClash-inspired compact M3 node card (works in both dense grid and list modes).
+class _NodeListColumns {
+  const _NodeListColumns({
+    required this.showCheckbox,
+    required this.showSub,
+    required this.showHostPort,
+  });
+
+  factory _NodeListColumns.forWidth(double width, {required bool showCheckbox}) =>
+      _NodeListColumns(
+        showCheckbox: showCheckbox,
+        showSub: width >= 540,
+        showHostPort: width >= 760,
+      );
+
+  final bool showCheckbox;
+  final bool showSub;
+  final bool showHostPort;
+}
+
+class _NodeListHeader extends StatelessWidget {
+  const _NodeListHeader({required this.showCheckbox});
+
+  final bool showCheckbox;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final style = TextStyle(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w600,
+      color: colors.onSurfaceVariant,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = _NodeListColumns.forWidth(
+          constraints.maxWidth,
+          showCheckbox: showCheckbox,
+        );
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Row(
+            children: [
+              const SizedBox(width: 6), // active bar slot
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  child: Row(
+                    children: [
+                      if (cols.showCheckbox) const SizedBox(width: 32),
+                      const SizedBox(width: 32),
+                      Expanded(flex: 30, child: Text(context.tr('名称', 'Name'), style: style)),
+                      if (cols.showSub) ...[
+                        const SizedBox(width: 8),
+                        Expanded(flex: 15, child: Text(context.tr('订阅', 'Subscription'), style: style)),
+                      ],
+                      const SizedBox(width: 8),
+                      SizedBox(width: 118, child: Text(context.tr('协议', 'Protocol'), style: style)),
+                      if (cols.showHostPort) ...[
+                        const SizedBox(width: 8),
+                        Expanded(flex: 13, child: Text(context.tr('主机', 'Host'), style: style)),
+                        const SizedBox(width: 8),
+                        SizedBox(width: 54, child: Text(context.tr('端口', 'Port'), style: style)),
+                      ],
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 98,
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Text(context.tr('延迟', 'Latency'), style: style),
+                        ),
+                      ),
+                      const SizedBox(width: 32), // 4px gap + 28px menu
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Official-style compact node card / table row (works in both grid and list modes).
 class _FlNodeCard extends StatelessWidget {
   const _FlNodeCard({
     required this.node,
     required this.compact,
+    this.listColumns,
     required this.active,
     this.locateHighlight = false,
     required this.batchSelected,
@@ -1325,12 +1435,12 @@ class _FlNodeCard extends StatelessWidget {
     required this.onEdit,
     required this.onShareQr,
     required this.onDelete,
-    required this.dragHandle,
     required this.controller,
   });
 
   final ProxyNode node;
   final bool compact;
+  final _NodeListColumns? listColumns;
   final bool active;
   final bool locateHighlight;
   final bool batchSelected;
@@ -1347,7 +1457,6 @@ class _FlNodeCard extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onShareQr;
   final VoidCallback? onDelete;
-  final Widget? dragHandle;
   final PreviewController controller;
 
   void _handleMenuAction(String action) {
@@ -1551,13 +1660,38 @@ class _FlNodeCard extends StatelessWidget {
       coreBadge = null;
     }
 
+    final protoPill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        proto,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: colors.onSurfaceVariant,
+        ),
+      ),
+    );
+    final listCols = listColumns ??
+        _NodeListColumns(
+          showCheckbox: showCheckbox,
+          showSub: true,
+          showHostPort: false,
+        );
+    final radius = compact ? 14.0 : 10.0;
+
     return Semantics(
       container: true,
       selected: highlighted,
       child: Material(
         color: fill,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(radius),
           side: BorderSide(color: border, width: locateHighlight ? 2 : (highlighted ? 1.35 : 1)),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1566,25 +1700,38 @@ class _FlNodeCard extends StatelessWidget {
           onSecondaryTapDown: canRequest
               ? (details) => unawaited(_showContextMenu(context, details.globalPosition))
               : null,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(radius),
           child: Row(
             crossAxisAlignment: compact ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
             children: [
-              AnimatedContainer(
-                duration: PreviewMotion.duration(context, PreviewMotion.surface),
-                width: active ? 4 : 0,
-                height: compact ? null : 36,
-                margin: compact ? EdgeInsets.zero : const EdgeInsets.only(left: 4),
-                decoration: BoxDecoration(
-                  color: colors.primary,
-                  borderRadius: compact ? null : BorderRadius.circular(3),
+              if (compact)
+                AnimatedContainer(
+                  duration: PreviewMotion.duration(context, PreviewMotion.surface),
+                  width: active ? 4 : 0,
+                  decoration: BoxDecoration(color: colors.primary),
+                )
+              else
+                SizedBox(
+                  width: 6,
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: AnimatedContainer(
+                      duration: PreviewMotion.duration(context, PreviewMotion.surface),
+                      width: active ? 3 : 0,
+                      height: 24,
+                      margin: const EdgeInsets.only(left: 2),
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
               Expanded(
                 child: Padding(
                   padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 11 : 13,
-                    vertical: compact ? 9 : 10,
+                    horizontal: compact ? 11 : 8,
+                    vertical: compact ? 8 : 7,
                   ),
                   child: compact
                       ? Column(
@@ -1592,7 +1739,6 @@ class _FlNodeCard extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 if (showCheckbox)
                                   Padding(
@@ -1610,9 +1756,32 @@ class _FlNodeCard extends StatelessWidget {
                                     ),
                                   ),
                                 Padding(
-                                  padding: const EdgeInsets.only(right: 4),
+                                  padding: const EdgeInsets.only(right: 6),
                                   child: SizedBox(width: 22, height: 22, child: selectButton),
                                 ),
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      Flexible(child: protoPill),
+                                      if (coreBadge != null) ...[
+                                        const SizedBox(width: 4),
+                                        coreBadge,
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                SizedBox(width: 24, height: 24, child: menu),
+                              ],
+                            ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (node.favorite)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4, top: 2),
+                                    child: Icon(Icons.star_rounded,
+                                        size: 14, color: context.warning),
+                                  ),
                                 Expanded(
                                   child: Text(
                                     node.name,
@@ -1626,37 +1795,10 @@ class _FlNodeCard extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                if (node.favorite)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 4, top: 1),
-                                    child: Icon(Icons.star_rounded,
-                                        size: 14, color: context.warning),
-                                  ),
-                                SizedBox(width: 24, height: 24, child: menu),
                               ],
                             ),
                             Row(
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: colors.surfaceContainerHigh,
-                                    borderRadius: BorderRadius.circular(5),
-                                  ),
-                                  child: Text(
-                                    proto,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: colors.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                                if (coreBadge != null) ...[
-                                  const SizedBox(width: 4),
-                                  coreBadge,
-                                ],
-                                const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
                                     node.subscription ?? '',
@@ -1676,9 +1818,10 @@ class _FlNodeCard extends StatelessWidget {
                         )
                       : Row(
                           children: [
-                            if (showCheckbox)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
+                            if (listCols.showCheckbox) ...[
+                              SizedBox(
+                                width: 28,
+                                height: 28,
                                 child: Checkbox(
                                   value: batchSelected,
                                   onChanged: onToggleSelection == null
@@ -1687,74 +1830,104 @@ class _FlNodeCard extends StatelessWidget {
                                   visualDensity: VisualDensity.compact,
                                 ),
                               ),
-                            if (dragHandle != null)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: dragHandle!,
-                              ),
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: SizedBox(width: 26, height: 26, child: selectButton),
-                            ),
+                              const SizedBox(width: 4),
+                            ],
+                            SizedBox(width: 26, height: 26, child: selectButton),
+                            const SizedBox(width: 6),
                             Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
+                              flex: 30,
+                              child: Row(
                                 children: [
-                                  Text(
-                                    node.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                                      color: active ? colors.primary : colors.onSurface,
+                                  if (node.favorite)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 4),
+                                      child: Icon(Icons.star_rounded,
+                                          size: 14, color: context.warning),
                                     ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    children: [
-                                      Text(
-                                        proto,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: colors.onSurfaceVariant,
-                                        ),
+                                  Expanded(
+                                    child: Text(
+                                      node.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                                        color: active ? colors.primary : colors.onSurface,
                                       ),
-                                      if (coreBadge != null) ...[
-                                        const SizedBox(width: 6),
-                                        coreBadge,
-                                      ],
-                                      if (node.subscription case final sub?) ...[
-                                        Text(' · ',
-                                            style: TextStyle(
-                                                fontSize: 11, color: colors.onSurfaceVariant)),
-                                        Flexible(
-                                          child: Text(
-                                            sub,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                                fontSize: 11.5, color: colors.onSurfaceVariant),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
-                            if (node.favorite)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: Icon(Icons.star_rounded,
-                                    size: 16, color: context.warning),
+                            if (listCols.showSub) ...[
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 15,
+                                child: Text(
+                                  node.subscription?.isNotEmpty == true ? node.subscription! : '—',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                                ),
                               ),
+                            ],
                             const SizedBox(width: 8),
-                            latency,
+                            SizedBox(
+                              width: 118,
+                              child: Row(
+                                children: [
+                                  Flexible(child: protoPill),
+                                  if (coreBadge != null) ...[
+                                    const SizedBox(width: 4),
+                                    coreBadge,
+                                  ],
+                                ],
+                              ),
+                            ),
+                            if (listCols.showHostPort) ...[
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 13,
+                                child: Text(
+                                  node.server?.isNotEmpty == true ? node.server! : '—',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.onSurfaceVariant,
+                                    fontFeatures: numeric,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 54,
+                                child: Text(
+                                  node.port != null && node.port! > 0 ? '${node.port}' : '—',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.onSurfaceVariant,
+                                    fontFeatures: numeric,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 98,
+                              child: Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: latency,
+                                ),
+                              ),
+                            ),
                             const SizedBox(width: 4),
-                            menu,
+                            SizedBox(width: 28, height: 28, child: menu),
                           ],
                         ),
                 ),

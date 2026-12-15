@@ -25,12 +25,16 @@ ProxyNode _node(
   String id,
   String name, {
   String protocol = 'vless',
+  String? server,
+  int? port,
   String subId = 'sub-1',
   String subName = 'Alpha',
 }) => ProxyNode.fromJson({
   'id': id,
   'name': name,
   'protocol': protocol,
+  if (server != null) 'server': server,
+  if (port != null) 'port': port,
   'subscription_id': subId,
   'subscription_name': subName,
   'favorite': false,
@@ -427,4 +431,96 @@ void main() {
     expect(editorCalls.single.$1, NodeEditorMethod.load);
     expect(editorCalls.single.$2, {'id': 'n2'});
   });
+
+  testWidgets(
+    'NodesPage list matches official columns without drag handle, keeps position during edit, and drags row directly',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 760);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final controller = PreviewController((_) {})
+        ..forceCanAct = true
+        ..status.value = ProxyStatus.fromJson({
+          'running': false,
+          'capture_mode': 'system',
+          'outbound_mode': 'rule',
+          'current_node_id': 'n1',
+        })
+        ..nodes = [
+          _node('n1', 'Node A', protocol: 'vless', server: 'alpha.example.com', port: 443),
+          _node('n2', 'Node B', protocol: 'trojan', server: 'beta.example.com', port: 8443),
+        ];
+      final search = TextEditingController();
+      final focus = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        search.dispose();
+        focus.dispose();
+      });
+
+      final loadCompleter = Completer<Map<String, Object?>>();
+      List<String>? reordered;
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: NodesPage(
+            controller: controller,
+            search: search,
+            searchFocus: focus,
+            favoritesOnly: false,
+            onFavoritesChanged: (_) {},
+            sort: NodeSort.original,
+            onSort: (_) {},
+            grid: false,
+            onGrid: (_) {},
+            onReorderNodes: (order) async {
+              reordered = order;
+              return true;
+            },
+            onNodeEditorRequest: (method, params) => loadCompleter.future,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Official table columns + no standalone drag handle icon.
+      expect(find.byIcon(Icons.drag_indicator_rounded), findsNothing);
+      for (final label in ['名称', '订阅', '协议', '主机', '端口', '延迟']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('alpha.example.com'), findsOneWidget);
+      expect(find.text('443'), findsOneWidget);
+      expect(find.text('beta.example.com'), findsOneWidget);
+      expect(find.text('8443'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      final dxBeforeEdit = tester.getTopLeft(find.text('Node B')).dx;
+
+      // Direct row drag reorders nodes.
+      final rowA = tester.getCenter(find.text('Node A'));
+      final belowB = tester.getCenter(find.text('Node B')) + const Offset(0, 14);
+      final drag = await tester.startGesture(rowA);
+      await drag.moveBy(const Offset(0, 12));
+      await drag.moveTo(belowB);
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(reordered, ['n2', 'n1']);
+
+      // Opening node editor disables drag without shifting row columns horizontally.
+      await tester.tap(find.text('Node B'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('编辑节点'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.getTopLeft(find.text('Node B')).dx, dxBeforeEdit);
+
+      loadCompleter.complete({'ok': false, 'message': 'stop'});
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Node B')).dx, dxBeforeEdit);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

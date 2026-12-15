@@ -36,25 +36,14 @@ class NodeDragHandle extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Draggable<String>(
     data: id,
-    maxSimultaneousDrags: 1,
+    maxSimultaneousDrags: enabled ? 1 : 0,
     dragAnchorStrategy: pointerDragAnchorStrategy,
     allowedButtonsFilter: (buttons) {
       final keyboard = HardwareKeyboard.instance;
       return enabled && buttons == kPrimaryButton && !keyboard.isControlPressed &&
           !keyboard.isMetaPressed && !keyboard.isShiftPressed;
     },
-    feedback: Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(8),
-      elevation: 4,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 280),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
-      ),
-    ),
+    feedback: _dragFeedback(context, name),
     child: MouseRegion(
       cursor: enabled ? SystemMouseCursors.grab : MouseCursor.defer,
       child: const Tooltip(
@@ -63,6 +52,109 @@ class NodeDragHandle extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Wraps an entire node row or grid card so primary-button drags past a short
+/// movement threshold reorder items directly, without a separate handle icon.
+class NodeDraggable extends StatelessWidget {
+  const NodeDraggable({
+    super.key,
+    required this.id,
+    required this.name,
+    required this.enabled,
+    required this.child,
+  });
+
+  final String id;
+  final String name;
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => _SlopDraggable<String>(
+    data: id,
+    maxSimultaneousDrags: enabled ? 1 : 0,
+    dragAnchorStrategy: pointerDragAnchorStrategy,
+    allowedButtonsFilter: (buttons) {
+      final keyboard = HardwareKeyboard.instance;
+      return enabled &&
+          buttons == kPrimaryButton &&
+          !keyboard.isControlPressed &&
+          !keyboard.isMetaPressed &&
+          !keyboard.isShiftPressed;
+    },
+    feedback: _dragFeedback(context, name),
+    childWhenDragging: Opacity(opacity: 0.45, child: child),
+    child: child,
+  );
+}
+
+Widget _dragFeedback(BuildContext context, String name) => Material(
+  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+  borderRadius: BorderRadius.circular(8),
+  elevation: 4,
+  child: ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 280),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+    ),
+  ),
+);
+
+class _SlopDraggable<T extends Object> extends Draggable<T> {
+  const _SlopDraggable({
+    super.key,
+    required super.data,
+    required super.child,
+    required super.feedback,
+    super.childWhenDragging,
+    super.maxSimultaneousDrags,
+    super.dragAnchorStrategy,
+    super.allowedButtonsFilter,
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer(GestureMultiDragStartCallback onStart) {
+    return _SlopMultiDragGestureRecognizer(
+      allowedButtonsFilter: allowedButtonsFilter,
+      supportedDevices: supportedDevices,
+    )..onStart = onStart;
+  }
+}
+
+class _SlopMultiDragGestureRecognizer extends MultiDragGestureRecognizer {
+  _SlopMultiDragGestureRecognizer({
+    super.supportedDevices,
+    super.allowedButtonsFilter,
+  });
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) {
+    return _SlopPointerState(event.position, event.kind, gestureSettings);
+  }
+
+  @override
+  String get debugDescription => 'slop multi drag';
+}
+
+class _SlopPointerState extends MultiDragPointerState {
+  _SlopPointerState(super.initialPosition, super.kind, super.gestureSettings);
+
+  static const double _dragSlop = 6.0;
+
+  @override
+  void checkForResolutionAfterMove() {
+    final delta = pendingDelta;
+    if (delta != null && delta.distance > _dragSlop) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    starter(initialPosition);
+  }
 }
 
 class NodeDropTarget extends StatefulWidget {

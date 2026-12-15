@@ -265,6 +265,8 @@ final class ProxyNode {
     required this.id,
     required this.name,
     required this.protocol,
+    this.server,
+    this.port,
     required this.subscriptionId,
     required this.subscription,
     required this.latency,
@@ -278,6 +280,8 @@ final class ProxyNode {
     : id = textField(json['id']) ?? (throw BackendFailure.reply),
       name = textField(json['name']) ?? '未命名节点',
       protocol = textField(json['protocol']),
+      server = textField(json['server']),
+      port = integerField(json['port']),
       subscriptionId = textField(json['subscription_id']),
       subscription = textField(json['subscription_name']),
       latency = integerField(json['latency_ms']),
@@ -289,6 +293,8 @@ final class ProxyNode {
   final String id;
   final String name;
   final String? protocol;
+  final String? server;
+  final int? port;
   final String? subscriptionId;
   final String? subscription;
   final int? latency;
@@ -306,6 +312,8 @@ final class ProxyNode {
       id: id,
       name: name,
       protocol: protocol,
+      server: server,
+      port: port,
       subscriptionId: subscriptionId,
       subscription: subscription,
       latency: reading.milliseconds,
