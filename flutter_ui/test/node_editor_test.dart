@@ -347,6 +347,48 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('password field shows plaintext by default and toggles obscureText via eye icon', (tester) async {
+    await _open(
+      tester,
+      (method, params) async {
+        expect(method, NodeEditorMethod.load);
+        return {
+          'ok': true,
+          'value': {
+            'protocol': 'hysteria2',
+            'name': 'HY2 Test',
+            'server': 'example.test',
+            'port': 443,
+            'password': 'my-secret-password',
+            'tls': true,
+          },
+        };
+      },
+      id: 'hy2-id',
+    );
+
+    final fieldFinder = find.byKey(const ValueKey('node-editor-hysteria2-password'));
+    final editableFinder = find.descendant(
+      of: fieldFinder,
+      matching: find.byType(EditableText),
+    );
+    expect(find.text('my-secret-password'), findsOneWidget);
+    expect(tester.widget<EditableText>(editableFinder).obscureText, isFalse);
+
+    final toggle = find.byKey(const ValueKey('node-editor-toggle-password'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(editableFinder).obscureText, isTrue);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(editableFinder).obscureText, isFalse);
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('nodes page renders delegated and protocol core badges in grid and list without overflow', (tester) async {
     final preview = PreviewController((_) {})
       ..settings = {

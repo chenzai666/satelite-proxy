@@ -220,6 +220,7 @@ class _NodeEditorState extends State<_NodeEditor> {
   NodeEditorDraft? _draft;
   Map<String, Object?> _baseline = const {};
   Map<String, String> _errors = const {};
+  final Set<String> _obscuredFields = {};
   bool _loading = false;
   bool _saving = false;
   bool _confirming = false;
@@ -425,31 +426,49 @@ class _NodeEditorState extends State<_NodeEditor> {
     int lines = 1,
     TextEditingController? controller,
     ValueChanged<String>? onChanged,
-  }) => TextFormField(
-    key: ValueKey('node-editor-${_draft!.protocol}-$key'),
-    controller: controller,
-    initialValue: controller == null ? _draft!.text(key, fallback) : null,
-    enabled: !_busy,
-    autocorrect: false,
-    enableSuggestions: false,
-    enableIMEPersonalizedLearning: false,
-    obscureText: secret,
-    maxLines: lines,
-    keyboardType: numeric ? TextInputType.number : null,
-    decoration: InputDecoration(
-      labelText: label,
-      hintText: hint,
-      errorText: _errors[key],
-      errorMaxLines: 2,
-    ),
-    onChanged: (value) => _change(() {
-      if (onChanged == null) {
-        _draft!.set(key, value);
-      } else {
-        onChanged(value);
-      }
-    }),
-  );
+  }) {
+    final obscure = secret && _obscuredFields.contains(key);
+    return TextFormField(
+      key: ValueKey('node-editor-${_draft!.protocol}-$key'),
+      controller: controller,
+      initialValue: controller == null ? _draft!.text(key, fallback) : null,
+      enabled: !_busy,
+      autocorrect: false,
+      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
+      obscureText: obscure,
+      maxLines: lines,
+      keyboardType: numeric ? TextInputType.number : null,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        errorText: _errors[key],
+        errorMaxLines: 2,
+        suffixIcon: !secret
+            ? null
+            : IconButton(
+                key: ValueKey('node-editor-toggle-$key'),
+                tooltip: obscure ? '显示$label' : '隐藏$label',
+                onPressed: () => setState(() {
+                  if (!_obscuredFields.remove(key)) {
+                    _obscuredFields.add(key);
+                  }
+                }),
+                icon: Icon(
+                  obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+              ),
+      ),
+      onChanged: (value) => _change(() {
+        if (onChanged == null) {
+          _draft!.set(key, value);
+        } else {
+          onChanged(value);
+        }
+      }),
+    );
+  }
 
   Widget _select(
     String key,
