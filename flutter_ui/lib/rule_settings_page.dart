@@ -997,7 +997,6 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
   }
 
   Widget _buildDetailPane(BuildContext context, RouteJson? selected) {
-    final colors = context.colors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1007,24 +1006,29 @@ class _RuleSettingsPageState extends State<RuleSettingsPage> {
           child: (_busy || _detailsBusy) ? const LinearProgressIndicator() : null,
         ),
         const SizedBox(height: 8),
-        Expanded(
-          child: selected == null
-              ? Panel(
-                  child: Center(
-                    child: Text(
-                      context.tr('请先在左侧选择或新建规则集', 'Select or create a rule set on the left'),
-                      style: TextStyle(color: colors.onSurfaceVariant),
-                    ),
-                  ),
-                )
-              : _geoSet(selected) case (final matcher, final key)
-                  ? _geodataPanel(context, matcher, key)
-                  : selected['remote'] case final RouteJson remote
-                      ? _remotePane(context, selected, remote)
-                      : _localPane(context, selected),
-        ),
+        Expanded(child: _buildSelectedPane(context, selected)),
       ],
     );
+  }
+
+  Widget _buildSelectedPane(BuildContext context, RouteJson? selected) {
+    if (selected == null) {
+      return Panel(
+        child: Center(
+          child: Text(
+            context.tr('请先在左侧选择或新建规则集', 'Select or create a rule set on the left'),
+            style: TextStyle(color: context.colors.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+    if (_geoSet(selected) case (final matcher, final key)) {
+      return _geodataPanel(context, matcher, key);
+    }
+    if (selected['remote'] case final RouteJson remote) {
+      return _remotePane(context, selected, remote);
+    }
+    return _localPane(context, selected);
   }
 
   Widget _buildDetailToolbar(BuildContext context, RouteJson? selected) {
