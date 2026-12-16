@@ -32,19 +32,19 @@ sha="$(jq -er --arg version "$version" '
   select(.flutter_exe == "satelite_flutter.exe" and .preview_version == $version)
   | .source_commit | select(test("^[0-9a-f]{40}$"))
 ' package/build.json)"
-if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+if [[ "$version" == 0.2.3 || "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.service_selection == true and .service_request_validation == true' report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+if [[ "$version" == 0.2.4 || "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
   jq -e '.ip_request_validation and .node_batch and .file_refresh and .live_profile_apply' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+if [[ "$version" == 0.2.5 || "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
   jq -e '.dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings' \
     report/backend-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
   jq -e '.desktop_mode_persisted and .node_editor and .diagnostics_bridge' \
     report/backend-smoke.json >/dev/null
   jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
@@ -135,7 +135,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.0 || "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 本轮全面对标 FlClash 重构 Material 3 视觉体系，并补齐正式版 1.0.46 剩余功能：
 
@@ -147,7 +147,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.1 || "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.1 界面精细打磨：
 
@@ -157,7 +157,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.2 || "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.2 布局对齐、节点追加与配置卡精简：
 
@@ -168,7 +168,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.3 || "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.3 内核进度条、软件版本检查、节点右键、DNS 诊断与安装器自选目录升级：
 
@@ -180,7 +180,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.4 || "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.4 退出体验优化：
 
@@ -189,7 +189,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.5 || "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.5 延迟测速流式体验与节点切换文案对齐正式版：
 
@@ -200,7 +200,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.6 || "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.6 软件内一键静默更新：
 
@@ -209,7 +209,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.7 || "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.7 窗口居中启动与尺寸位置持久化对齐正式版：
 
@@ -219,7 +219,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.8 || "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.8 修复软件内一键静默更新进程启动失败：
 
@@ -228,7 +228,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.9 || "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.9 节点列表与编辑器清晰显示多内核 / 协议实际生效内核：
 
@@ -237,7 +237,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.10 || "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.10 消除冷启动窗口闪烁与跳变：
 
@@ -246,7 +246,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.3.11 || "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.3.11 彻底根治深色模式下启动首帧白闪：
 
@@ -255,7 +255,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.4.0 || "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.4.0 同步正式版 v1.0.47–v1.0.48 全部上游能力：
 
@@ -265,7 +265,7 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.4.1 || "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.4.1 || "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.4.1 节点页对齐正式版表格/网格布局与整行拖动排序：
 
@@ -274,11 +274,21 @@ EOF
 
 EOF
   fi
-  if [[ "$version" == 0.4.2 ]]; then
+  if [[ "$version" == 0.4.2 || "$version" == 0.4.3 ]]; then
     cat <<'EOF'
 0.4.2 修复独立测速下含订阅专属 DNS 的节点报「内核异常」：
 
 - **补齐 `build_singbox_probe_config` 的 `server_dns` DNS 注入**：为单节点 sing-box 独立测速配置调用 `add_server_dns`（以 `probe-local` 为 bootstrap），修复设置协议默认/单节点指定内核后对含订阅独立 DNS（`domain_resolver: dns-node-*`）的 Hysteria2/TUIC 等节点测速时因找不到对应 DNS 服务而闪退报「内核异常」的问题；同步在 `xray_latency.rs` 诊断日志匹配中补充 `domain resolver not found` 归类。
+
+EOF
+  fi
+  if [[ "$version" == 0.4.3 ]]; then
+    cat <<'EOF'
+0.4.3 规则页双栏布局重构、节点密码明文显示及 SS2022 密钥兼容：
+
+- **规则页对齐正式版双栏布局与明细表**：宽屏采用左侧 `300px` 规则集侧栏（新建/恢复内置、「未匹配流量」分段选择、拖动调整优先级、多级嵌套 `MenuAnchor` 快速切 DNS 与分流目标）+ 右侧策略工具栏与 6 列本地规则表 / 3 列远程规则表（窄屏自动堆叠），支持多字段过滤与右键菜单。
+- **节点编辑器密码明文显示与切换**：对齐正式版，打开编辑/添加节点时密码、Auth、PSK、私钥等字段默认明文展示，并在输入框右侧提供一键隐藏/显示眼睛切换按钮。
+- **SS2022 百分号转义密钥兼容**：Clash YAML 导入或刷新时兼容带百分号转义的 Shadowsocks 2022 密钥，解码后校验标准 Base64 与长度并保留订阅原文。
 
 EOF
   fi

@@ -2,6 +2,8 @@
 
 Clash YAML 的 SS2022 密钥兼容由共享订阅解析处理。仅对带百分号转义的已知 SS2022 方法解码一次，逐段验证标准 Base64 和方法对应密钥长度。归一化结果用于模型和 Mihomo 节点条目，保留订阅原文和其他原生字段。校验失败沿用订阅跳过报告。
 
+Flutter 0.4.3 预览：`rule_settings_page.dart` 重构为正式版双栏分流工作台（`300px` 规则集侧栏、分段未匹配策略、拖动调序、多级嵌套 `MenuAnchor` 快速切分流/DNS、6 列本地与 3 列远程明细表），补充 `rule_settings_page_test.dart`；`node_editor.dart` 修复密码/密钥默认掩码问题，改为默认明文并附眼睛切换按钮（`node_editor_test.dart` 覆盖）；包含 Clash YAML 百分号转义 SS2022 密钥兼容。
+
 Flutter 0.4.2 预览：修复 `build_singbox_probe_config` 未注入 `server_dns` 导致含订阅独立 DNS 节点在 sing-box 独立测速路径报 `FATAL: domain resolver not found`（「内核异常」）的问题，同步补齐 `xray_latency.rs` `domain resolver not found` 诊断匹配及 `builder.rs` 单元测试，并将该 Rust 修复合入 `main`。
 
 Flutter 0.4.1 预览：对齐正式版 `NodesPage` 列表与网格布局及直接拖动交互。移除 `nodes.dart` 左侧 6 点独立拖动图标，在 `node_reorder.dart` 新增带 6px 阈值的 `NodeDraggable`（`_SlopDraggable` / `_SlopMultiDragGestureRecognizer`）实现列表行与网格卡直接拖动重排，编辑/测速/删除禁用拖动时界面零错位；`flutter_backend.rs` 的 `NodeRow` 与 `backend.dart` 的 `ProxyNode` 导出可选 `server` / `port` 字段，列表视图改为表头 + 对齐列（名称、订阅、协议/生效内核标签、主机、端口、延迟与操作菜单），网格视图改用三段式卡片，并补充 `node_reorder_test.dart` 与 `flclash_parity_test.dart` 回归测试。

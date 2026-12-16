@@ -40,6 +40,10 @@ Windows GitHub Actions 生成 Flutter 桌面程序和带 `flutter-preview` 特�
 
 达到正式版替换条件前，使用单独的 Flutter 预发布。迁移数据时保留原有配置和界面偏好，按功能逐项验证读取、写入、重启和实际接管。内存对比继续保留相同内核和带流量采样口径。
 
+### 0.4.3 对照结果
+
+- **规则页、节点密码编辑与 SS2022 解析全面对齐正式版**：`RuleSettingsPage` 重构为宽屏双栏（`300px` 可拖动优先级侧栏 + 「未匹配流量」分段选择 + 嵌套 `MenuAnchor` 快速分流）及 6 列本地 / 3 列远程规则表（窄屏自动堆叠）；`node_editor.dart` 改为默认明文展示密码/密钥并附显示/隐藏切换按钮；同步兼容 Clash YAML 带百分号转义的 SS2022 密钥。
+
 ### 0.4.2 对照结果
 
 - **修复独立测速报「内核异常」**：`build_singbox_probe_config` 补齐 `add_server_dns(..., "probe-local", ...)`（当 `rules` 为空时自动清理），消除含订阅独立 `server_dns` 节点走 sing-box 独立测速时因 `domain_resolver: dns-node-*` 未写入 `dns.servers` 导致的 `FATAL: domain resolver not found`；同步在 `xray_latency.rs` 诊断关键字中补充 `domain resolver not found`。
