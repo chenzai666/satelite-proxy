@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+Windows 并行运行正式版和 Flutter 预览时，生成配置的服务诊断入站使用实际回环 TCP 绑定检查。默认诊断端口被占用时省略诊断入站和其专用策略组，保留业务端口和分流规则。回归测试持有临时回环监听来验证冲突处理。
+
 Clash YAML 的 SS2022 密钥兼容由共享订阅解析处理。仅对带百分号转义的已知 SS2022 方法解码一次，逐段验证标准 Base64 和方法对应密钥长度。归一化结果用于模型和 Mihomo 节点条目，保留订阅原文和其他原生字段。校验失败沿用订阅跳过报告。
 
 Flutter 0.4.3 预览：`rule_settings_page.dart` 重构为正式版双栏分流工作台（`300px` 规则集侧栏、分段未匹配策略、拖动调序、多级嵌套 `MenuAnchor` 快速切分流/DNS、6 列本地与 3 列远程明细表），补充 `rule_settings_page_test.dart`；`node_editor.dart` 修复密码/密钥默认掩码问题，改为默认明文并附眼睛切换按钮（`node_editor_test.dart` 覆盖）；包含 Clash YAML 百分号转义 SS2022 密钥兼容。

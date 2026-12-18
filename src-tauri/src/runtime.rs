@@ -1239,9 +1239,7 @@ impl Runtime {
             }
             ensure_listen_port_available(diag_port, "Chain diagnostics")?;
         }
-        let service_diag_port = prepare_service_diagnostics(&mut built.value, false, |port| {
-            !CoreManager::has_port_listener(port)
-        });
+        let service_diag_port = prepare_service_diagnostics(&mut built.value, false);
         let config_path = write_active_config(app_data_dir, &built)?;
         let config_ready_ms = total_started.elapsed().as_millis();
         if store.settings.current_node_id.is_none() {
@@ -1817,9 +1815,7 @@ impl Runtime {
         let mut built = build_mihomo_config(&nodes, &build_options(store, secret.clone()))?;
         let mut diagnostic_config: serde_json::Value = serde_yaml::from_str(&built.yaml)
             .map_err(|error| AppError::Config(format!("解析生成的 Mihomo 配置失败: {error}")))?;
-        let service_diag_port = prepare_service_diagnostics(&mut diagnostic_config, true, |port| {
-            !CoreManager::has_port_listener(port)
-        });
+        let service_diag_port = prepare_service_diagnostics(&mut diagnostic_config, true);
         if service_diag_port.is_none() {
             built.yaml = serde_yaml::to_string(&diagnostic_config).map_err(|error| {
                 AppError::Config(format!("写入生成的 Mihomo 配置失败: {error}"))
@@ -2475,11 +2471,8 @@ impl Default for Runtime {
 
 /// 仅处理应用生成的配置。诊断是可选能力，端口冲突时去掉完整诊断通道，
 /// 保留业务入站、分流规则和用户选择；不让辅助检查阻止代理启动。
-fn prepare_service_diagnostics(
-    config: &mut serde_json::Value,
-    mihomo: bool,
-    available: impl FnOnce(u16) -> bool,
-) -> Option<u16> {
+/// 生产调用使用回环 TCP 绑定检查，Windows 的进程枚举无法提供监听状态。
+fn prepare_service_diagnostics(config: &mut serde_json::Value, mihomo: bool) -> Option<u16> {
     use crate::config::{SERVICE_DIAG_INBOUND_TAG, SERVICE_DIAG_SELECTOR_TAG};
     use serde_json::Value;
     let (inbounds, tag_key, port_key, outbounds) = if mihomo {
@@ -2495,7 +2488,7 @@ fn prepare_service_diagnostics(
         .get(port_key)?
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())?;
-    if available(port) {
+    if CoreManager::is_port_free(port) {
         return Some(port);
     }
     if let Some(items) = config.get_mut(inbounds).and_then(Value::as_array_mut) {
@@ -2525,23 +2518,17 @@ fn prepare_service_diagnostics(
 mod service_diagnostic_port_tests {
     use super::prepare_service_diagnostics;
     use serde_json::json;
+    use std::net::TcpListener;
 
     #[test]
     fn optional_singbox_port_conflict_preserves_business_config() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let mut config = json!({"inbounds":[{"tag":"mixed-in","listen_port":2080},
-            {"tag":"service-diag-in","listen_port":26487}],
+            {"tag":"service-diag-in","listen_port":port}],
             "outbounds":[{"tag":"proxy"},{"tag":"service-diag"},{"tag":"direct"}],
             "route":{"rules":[{"outbound":"service-diag"},{"outbound":"proxy"}],"final":"proxy"}});
-        let original = config.clone();
-        assert_eq!(
-            prepare_service_diagnostics(&mut config, false, |_| true),
-            Some(26487)
-        );
-        assert_eq!(config, original);
-        assert_eq!(
-            prepare_service_diagnostics(&mut config, false, |_| false),
-            None
-        );
+        assert_eq!(prepare_service_diagnostics(&mut config, false), None);
         assert_eq!(
             config["inbounds"],
             json!([{"tag":"mixed-in","listen_port":2080}])
@@ -2554,18 +2541,18 @@ mod service_diagnostic_port_tests {
             config["route"],
             json!({"rules":[{"outbound":"proxy"}],"final":"proxy"})
         );
+        assert_eq!(listener.local_addr().unwrap().port(), port);
     }
 
     #[test]
     fn optional_mihomo_port_conflict_preserves_business_groups_and_rules() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let mut config = json!({"mixed-port":2080,"listeners":[{"name":"user","port":2081},
-            {"name":"service-diag-in","port":26487}],
+            {"name":"service-diag-in","port":port}],
             "proxy-groups":[{"name":"proxy","proxies":["node-a"]},{"name":"service-diag"}],
             "rules":["MATCH,proxy"]});
-        assert_eq!(
-            prepare_service_diagnostics(&mut config, true, |_| false),
-            None
-        );
+        assert_eq!(prepare_service_diagnostics(&mut config, true), None);
         assert_eq!(config["listeners"], json!([{"name":"user","port":2081}]));
         assert_eq!(
             config["proxy-groups"],
@@ -2573,6 +2560,7 @@ mod service_diagnostic_port_tests {
         );
         assert_eq!(config["rules"], json!(["MATCH,proxy"]));
         assert_eq!(config["mixed-port"], 2080);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
     }
 }
 
