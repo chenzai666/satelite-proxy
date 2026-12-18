@@ -118,6 +118,7 @@ function Install-NsisUpdate($Workspace, $InstallRoot, $AppExe, $Digest) {
 function Get-PortablePlan($Payload, $Workspace, $InstallRoot) {
   # The Rust ZIP reader supplies the exact allowlist and slot order. The
   # helper also guards its own path joins and rechecks every staged hash.
+  $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
   $prefix = $InstallRoot.TrimEnd('\') + '\'
   $slots = @{}
   $targets = @{}
@@ -129,9 +130,11 @@ function Get-PortablePlan($Payload, $Workspace, $InstallRoot) {
     }
     $dest = [IO.Path]::GetFullPath([IO.Path]::Combine($InstallRoot, $relative.Replace('/', '\')))
     $slot = [int]$entry.slot
-    if (-not $dest.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
-        $slots.ContainsKey($slot) -or $targets.ContainsKey($dest) -or $slot -lt 0 -or $slot -ge 64) {
-      throw 'Duplicate or unsafe portable update destination'
+    if (-not $dest.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'Portable update destination is outside its installation directory'
+    }
+    if ($slots.ContainsKey($slot) -or $targets.ContainsKey($dest) -or $slot -lt 0 -or $slot -ge 64) {
+      throw 'Duplicate portable update destination or invalid payload slot'
     }
     $slots[$slot] = $true
     $targets[$dest] = $true

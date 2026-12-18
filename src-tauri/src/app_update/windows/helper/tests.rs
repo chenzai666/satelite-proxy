@@ -26,7 +26,7 @@ fn portable_helper_swaps_and_rolls_back_unicode_path_with_mock_relaunch() {
     run_mock(
         r#"
 $root = $env:SATELITE_MOCK_ROOT
-$install = [IO.Path]::Combine($root, "便携 [版本] O'Neil")
+$install = [IO.Path]::GetFullPath([IO.Path]::Combine($root, "便携 [版本] O'Neil"))
 $workspace = [IO.Path]::Combine($install, '.app-update-test')
 $resources = [IO.Path]::Combine($install, 'resources')
 $userData = [IO.Path]::Combine($install, 'data')
@@ -77,7 +77,7 @@ try {
       [IO.File]::WriteAllText($file, $contents[$i])
       $payload += @{path=$paths[$i];slot=$i;sha256=$digests[$i]}
     }
-    $plan = @(Get-PortablePlan $payload $workspace $install)
+    $plan = @(Get-PortablePlan $payload $workspace ($install.Replace('\', '/')))
     if ($attempt -eq 1) {
       $failed = $false
       try { Install-PortableUpdate $plan $appExe $install }
