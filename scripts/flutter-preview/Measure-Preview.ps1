@@ -25,7 +25,7 @@ $sampleCount = 5
 $expectedRequests = [LoopbackTraffic]::Lanes * [LoopbackTraffic]::RequestsPerLane
 $expectedPayloadBytes = $expectedRequests * [LoopbackTraffic]::PayloadBytes
 
-function Start-Captured([string]$Exe, [string[]]$Arguments) {
+function Start-Captured([string]$Exe, [string[]]$Arguments, [string]$PreviewDataRoot) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     $start.WorkingDirectory = Split-Path $Exe -Parent
     $start.UseShellExecute = $false
@@ -35,6 +35,7 @@ function Start-Captured([string]$Exe, [string[]]$Arguments) {
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    if ($PreviewDataRoot) { $start.Environment['SATELITE_PREVIEW_DATA_DIR'] = $PreviewDataRoot }
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     [Diagnostics.Process]::Start($start)
 }
@@ -98,10 +99,50 @@ function Invoke-BackendRpc($Process, [int]$Id, [string]$Method, $Params = $null,
     }
 }
 
+function Stop-BackendProcess([Diagnostics.Process]$Process, [int]$Id) {
+    $null = Invoke-BackendRpc $Process $Id 'shutdown' -TimeoutSeconds 90
+    $Process.StandardInput.Close()
+    if (-not $Process.WaitForExit(5000) -or $Process.ExitCode -ne 0) {
+        throw "Rust 后端进程 $($Process.Id) 未正常退出。"
+    }
+}
+
+function Assert-ApplicationLogMarker($Process, [int]$Id, [string]$Marker, [string]$Stage, [switch]$Absent) {
+    $logs = Invoke-BackendRpc $Process $Id 'logs_read' @{ source = 'app'; minLevel = 'trace'; query = $Marker }
+    $entries = $logs.batch['entries']
+    if ($entries -isnot [array]) { throw "${Stage}应用日志批次缺少条目数组。" }
+    $match = $entries | Where-Object { $_.message -ceq $Marker } | Select-Object -First 1
+    if ($Absent -and $match) { throw "${Stage}仍包含已清空的应用日志标记。" }
+    if (-not $Absent -and -not $match) { throw "${Stage}未找到应保留的应用日志标记。" }
+}
+
+function Test-ReopenedApplicationLogs([string]$DataRoot, [string]$Marker) {
+    # Reuse the existing store and logs. Each reopen stays idle and exits before the next launch.
+    foreach ($afterClear in @($false, $true)) {
+        $process = Start-Captured $backend @('--flutter-backend') -PreviewDataRoot $DataRoot
+        try {
+            $null = $process.StandardError.ReadToEndAsync()
+            if ($afterClear) {
+                Assert-ApplicationLogMarker $process 1 $Marker '清空后重新打开后端' -Absent
+            } else {
+                Assert-ApplicationLogMarker $process 1 $Marker '关闭并重新打开后端后'
+                $null = Invoke-BackendRpc $process 2 'logs_clear' @{ source = 'app' }
+                Assert-ApplicationLogMarker $process 3 $Marker '手动清空后' -Absent
+                if (Test-Path -LiteralPath "$DataRoot/logs" -PathType Container) {
+                    $onDisk = Get-ChildItem -LiteralPath "$DataRoot/logs" -Filter 'app-*.log' -File |
+                        Select-String -Pattern $Marker -SimpleMatch -CaseSensitive -List
+                    if ($onDisk) { throw '手动清空后，磁盘上的应用日志仍包含测试标记。' }
+                }
+            }
+            Stop-BackendProcess $process 4
+        } finally { Close-Captured $process }
+    }
+}
+
 function Test-Backend {
-    $env:SATELITE_PREVIEW_DATA_DIR = "$work/ipc-smoke"
-    Install-Fixture $env:SATELITE_PREVIEW_DATA_DIR
-    $process = Start-Captured $backend @('--flutter-backend')
+    $dataRoot = "$work/ipc-smoke"
+    Install-Fixture $dataRoot
+    $process = Start-Captured $backend @('--flutter-backend') -PreviewDataRoot $dataRoot
     try {
         $stderr = $process.StandardError.ReadToEndAsync()
         $status = Invoke-BackendRpc $process 1 'status'
@@ -127,7 +168,7 @@ function Test-Backend {
             accent = '#8bb6fb'; glow_color = 'pink'; glass_frost = $false
         }
         $saved = Invoke-BackendRpc $process 8 'get_dashboard_appearance'
-        $persisted = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json
+        $persisted = Get-Content -LiteralPath "$dataRoot/data/store.json" -Raw | ConvertFrom-Json
         if ($saved.hero_style -cne 'smiley' -or $saved.ui_motion -cne 'reduced' -or
             $saved.theme -cne 'aerospace' -or $saved.accent -cne '#8bb6fb' -or
             $saved.glow_color -cne 'pink' -or $saved.glass_frost -ne $false) {
@@ -177,7 +218,7 @@ function Test-Backend {
             ids = @('claude','github','chatgpt','youtube')
         }
         $savedServices = Invoke-BackendRpc $process 19 'get_service_card_selection'
-        $savedStore = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json
+        $savedStore = Get-Content -LiteralPath "$dataRoot/data/store.json" -Raw | ConvertFrom-Json
         if (($services.ids -join ',') -cne 'claude,github,chatgpt,youtube' -or
             ($savedServices.ids -join ',') -cne ($services.ids -join ',') -or
             ($savedStore.settings.flutter_service_card_ids -join ',') -cne ($services.ids -join ',')) {
@@ -216,7 +257,7 @@ function Test-Backend {
         if ((Invoke-BackendRpc $process 33 'delete_nodes' @{ ids = @($imported[0].id) }) -ne 1) {
             throw 'Flutter 批量删除未移除夹具节点。'
         }
-        $profilePath = Join-Path $env:SATELITE_PREVIEW_DATA_DIR 'subscription-file.txt'
+        $profilePath = Join-Path $dataRoot 'subscription-file.txt'
         Set-Content -LiteralPath $profilePath -Encoding utf8NoBOM -Value 'socks5://127.0.0.1:43103#CI-File-Snapshot'
         $null = Invoke-BackendRpc $process 34 'profiles_set_mix' @{ mix = $false }
         $body = Invoke-BackendRpc $process 35 'profiles_read_import_file' @{ path = $profilePath }
@@ -233,8 +274,12 @@ function Test-Backend {
             throw 'Rust IPC 后端出现了可见窗口或子进程。'
         }
         $null = Invoke-BackendRpc $process 39 'profiles_activate' @{ id = 'ci-fixture' }
+        $marker = "CI application log $([guid]::NewGuid().ToString('N'))"
+        $null = Invoke-BackendRpc $process 65 'log_frontend_event' @{ level = 'warn'; message = $marker }
+        Assert-ApplicationLogMarker $process 66 $marker '写入标记后'
         $started = Invoke-BackendRpc $process 40 'start' -TimeoutSeconds 90
         if (-not $started.running) { throw '在线配置切换夹具未启动内核。' }
+        Assert-ApplicationLogMarker $process 67 $marker '启动内核后'
         $coreFilter = "Name = 'sing-box.exe' AND ParentProcessId = $($process.Id)"
         $beforeCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
         if ($beforeCore.Count -ne 1) { throw '在线配置夹具内核归属无效。' }
@@ -255,7 +300,7 @@ function Test-Backend {
             throw '在线配置切换后没有使用已刷新的节点。'
         }
         $afterCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
-        $active = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/config/active.json" -Raw | ConvertFrom-Json -AsHashtable
+        $active = Get-Content -LiteralPath "$dataRoot/config/active.json" -Raw | ConvertFrom-Json -AsHashtable
         if ($afterCore.Count -ne 1 -or $afterCore[0].ProcessId -eq $beforeCore[0].ProcessId -or
             -not ($active.outbounds | Where-Object { $_['server_port'] -eq 43103 }) -or
             -not (Get-CoreApi 'version' $active.experimental.clash_api.secret).version) {
@@ -274,7 +319,7 @@ function Test-Backend {
             restart = $true
         } -TimeoutSeconds 90
         $updatedCore = @(Get-CimInstance Win32_Process -Filter $coreFilter -OperationTimeoutSec 5)
-        $newStore = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/store.json" -Raw | ConvertFrom-Json -AsHashtable
+        $newStore = Get-Content -LiteralPath "$dataRoot/data/store.json" -Raw | ConvertFrom-Json -AsHashtable
         if ($savedNetwork.tun_stack -ne 'gvisor' -or -not $savedNetwork.block_quic -or
             $updatedCore.Count -ne 1 -or $updatedCore[0].ProcessId -eq $afterCore[0].ProcessId -or
             $newStore.settings.tun_stack -ne 'gvisor' -or -not $newStore.settings.block_quic) {
@@ -315,7 +360,7 @@ function Test-Backend {
             simple_server_sort = 'latency'; pro_node_grid = $true
         }
         $prefsRead = Invoke-BackendRpc $process 58 'ui_preferences_get'
-        $prefsOnDisk = Get-Content -LiteralPath "$env:SATELITE_PREVIEW_DATA_DIR/data/flutter_ui.json" -Raw | ConvertFrom-Json -AsHashtable
+        $prefsOnDisk = Get-Content -LiteralPath "$dataRoot/data/flutter_ui.json" -Raw | ConvertFrom-Json -AsHashtable
         if ($prefs.mode -cne 'simple' -or $prefsRead.simple_window.width -ne 450 -or
             $prefsRead.simple_server_sort -cne 'latency' -or -not $prefsOnDisk.pro_node_grid) {
             throw 'Flutter 简洁模式和独立窗口尺寸未保存。'
@@ -345,17 +390,17 @@ function Test-Backend {
             $editedDraft.value.username -cne 'fixture-user' -or $editedDraft.value.password -cne $fixtureCredential) {
             throw '节点编辑后的草稿未读回。'
         }
-        $null = Invoke-BackendRpc $process 62 'stop' -TimeoutSeconds 90
+        $stopped = Invoke-BackendRpc $process 62 'stop' -TimeoutSeconds 90
+        if ($stopped.running -ne $false) { throw '应用日志回归夹具未确认内核已停止。' }
+        Assert-ApplicationLogMarker $process 68 $marker '停止内核后'
         $added = Invoke-BackendRpc $process 62 'node_editor_add' @{
             draft = @{protocol = 'socks5'; server = '127.0.0.1'; port = 43105; name = 'CI-Manual-Node'}
         }
         if (-not $added.ok -or -not $added.value.profile_id) { throw '手工添加节点失败。' }
         $diagnostics = Invoke-BackendRpc $process 63 'diagnose_network' @{}
         if (-not $diagnostics.Contains('issues')) { throw '端口页诊断没有接入正式版命令。' }
-        $null = Invoke-BackendRpc $process 64 'shutdown' -TimeoutSeconds 90
-        $process.StandardInput.Close()
-        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) { throw 'Rust 后端未正常退出。' }
-        Write-JsonFile "$out/backend-smoke.json" @{
+        Stop-BackendProcess $process 64
+        $report = @{
             pid = $process.Id; startup_utc = $process.StartTime.ToUniversalTime().ToString('o')
             status = $status; fixture_node_count = $rows.Count; imported = $import
             selected_node_id = $selected.current_node_id; visible_hwnd = $false; child_processes = 0
@@ -371,6 +416,11 @@ function Test-Backend {
             stderr = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     } finally { Close-Captured $process }
+    Test-ReopenedApplicationLogs $dataRoot $marker
+    $report.application_logs_survived_start_stop = $true
+    $report.application_logs_restored_after_reopen = $true
+    $report.application_logs_clear_persisted = $true
+    Write-JsonFile "$out/backend-smoke.json" $report
 }
 
 function Get-Snapshot([PreviewJob]$Job, [string]$App, [string]$CoreExe, [hashtable]$Diagnostic = @{}) {
