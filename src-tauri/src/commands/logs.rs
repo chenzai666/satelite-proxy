@@ -80,7 +80,7 @@ pub fn log_frontend_event(level: Option<String>, message: String) -> Result<(), 
 
 #[derive(Debug, Serialize)]
 pub struct CoreLogTail {
-    /// Absolute path of the log file (current or last core session).
+    /// Absolute path of the hourly log file selected for this tail.
     pub path: Option<String>,
     pub lines: Vec<String>,
 }
@@ -108,10 +108,7 @@ pub fn get_core_log_tail(
 pub(crate) fn read_core_log(state: &AppState, kind: Option<CoreKind>, limit: usize) -> CoreLogTail {
     let limit = limit.clamp(1, 1_000);
     let runtime = state.lock_runtime();
-    let tail = match kind {
-        Some(kind) => runtime.core_log_tail_for(kind, limit),
-        None => runtime.core.core_log_tail(limit),
-    };
+    let tail = runtime.core_log_tail_for(&state.app_data_dir, kind, limit);
     drop(runtime);
     match tail {
         Some((path, lines)) => CoreLogTail {
@@ -125,9 +122,8 @@ pub(crate) fn read_core_log(state: &AppState, kind: Option<CoreKind>, limit: usi
     }
 }
 
-/// Truncate the current-hour log file of the given core (same manager
-/// resolution as `get_core_log_tail`). Only the file this app instance
-/// writes is cleared — previous hours' rotated files stay for retention.
+/// Truncate the selected core's current-hour file and hide its previous hours
+/// from the log view. Rotated files remain on disk for normal retention.
 #[tauri::command(async)]
 pub fn clear_core_log(state: State<'_, AppState>, kind: String) -> Result<(), String> {
     let kind = log_core_kind(&kind).ok_or_else(|| format!("unknown core kind: {kind}"))?;
@@ -137,6 +133,6 @@ pub fn clear_core_log(state: State<'_, AppState>, kind: String) -> Result<(), St
 pub(crate) fn clear_selected_core_log(state: &AppState, kind: CoreKind) -> Result<(), String> {
     state
         .lock_runtime()
-        .core_log_clear_for(kind)
+        .core_log_clear_for(&state.app_data_dir, kind)
         .map_err(|e| e.to_string())
 }

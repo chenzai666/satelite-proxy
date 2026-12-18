@@ -4,14 +4,15 @@
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{LazyLock, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_ENTRIES: usize = 2_000;
+const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 const PERSIST_QUEUE_CAPACITY: usize = 2_048;
 const PERSIST_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -61,8 +62,8 @@ pub struct LogEntry {
 pub struct LogBatch {
     pub entries: Vec<LogEntry>,
     pub cursor: u64,
-    /// Changes whenever the current diagnostic session is cleared. The UI uses
-    /// this to discard rows that belonged to the previous proxy run.
+    /// Changes when the log buffer is restored or explicitly cleared so the UI
+    /// can discard rows and rebase its cursor.
     pub session: u64,
 }
 
@@ -77,6 +78,7 @@ struct LogSink {
     file_hour: Option<u64>,
     file: Option<File>,
     file_bytes: u64,
+    bytes_since_cleanup: u64,
 }
 
 impl LogRing {
@@ -96,12 +98,29 @@ impl LogRing {
             target,
             message,
         };
+        self.append(entry.clone());
+        entry
+    }
+
+    fn append(&mut self, mut entry: LogEntry) {
+        entry.id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         if self.entries.len() >= MAX_ENTRIES {
             self.entries.pop_front();
         }
-        self.entries.push_back(entry.clone());
-        entry
+        self.entries.push_back(entry);
+    }
+
+    fn restore_history(&mut self, history: Vec<LogEntry>) {
+        if history.is_empty() {
+            return;
+        }
+        let early_entries = std::mem::take(&mut self.entries);
+        let skip = (history.len() + early_entries.len()).saturating_sub(MAX_ENTRIES);
+        for entry in history.into_iter().chain(early_entries).skip(skip) {
+            self.append(entry);
+        }
+        self.session = self.session.saturating_add(1);
     }
 
     fn list(
@@ -114,8 +133,10 @@ impl LogRing {
         let q = query
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
+        let earliest =
+            now_ms().saturating_sub((crate::log_retention::RETENTION_HOURS * 3600 * 1000) as i64);
         let matches = |entry: &&LogEntry| {
-            entry.level >= min_level && {
+            entry.ts_ms >= earliest && entry.level >= min_level && {
                 let Some(q) = q.as_ref() else {
                     return true;
                 };
@@ -169,6 +190,7 @@ impl LogSink {
             file_hour: None,
             file: None,
             file_bytes: 0,
+            bytes_since_cleanup: 0,
         }
     }
 
@@ -177,6 +199,7 @@ impl LogSink {
         self.file_hour = None;
         self.file = None;
         self.file_bytes = 0;
+        self.bytes_since_cleanup = 0;
         let _ = crate::log_retention::cleanup_current_hour(&log_dir);
     }
 
@@ -187,6 +210,7 @@ impl LogSink {
         self.file = None;
         self.file_hour = None;
         self.file_bytes = 0;
+        self.bytes_since_cleanup = 0;
 
         let Some(dir) = self.log_dir.as_ref() else {
             return Ok(());
@@ -206,7 +230,7 @@ impl LogSink {
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("app-") && name.ends_with(".log") {
+            if crate::log_retention::hourly_log_number(&name, "app").is_some() {
                 std::fs::remove_file(entry.path())
                     .map_err(|error| format!("remove {name}: {error}"))?;
             }
@@ -226,6 +250,7 @@ impl LogSink {
                     self.file_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
                     self.file = Some(file);
                     self.file_hour = Some(hour);
+                    self.bytes_since_cleanup = 0;
                 }
                 Err(error) => {
                     self.file = None;
@@ -261,6 +286,11 @@ impl LogSink {
             self.file_bytes = 0;
         } else {
             self.file_bytes = self.file_bytes.saturating_add(line_bytes);
+            self.bytes_since_cleanup += line_bytes;
+            if self.bytes_since_cleanup >= crate::log_retention::CLEANUP_WRITE_BYTES {
+                self.bytes_since_cleanup = 0;
+                let _ = crate::log_retention::cleanup_current_hour(&dir);
+            }
         }
     }
 }
@@ -283,20 +313,33 @@ static WRITER: LazyLock<SyncSender<WriterMessage>> = LazyLock::new(|| {
     let (tx, rx) = mpsc::sync_channel(PERSIST_QUEUE_CAPACITY);
     std::thread::Builder::new()
         .name("satelite-log-writer".into())
-        .spawn(move || writer_loop(rx))
+        .spawn(move || writer_loop(rx, crate::log_retention::CLEANUP_INTERVAL))
         .expect("spawn app log writer");
     tx
 });
 
-fn writer_loop(rx: Receiver<WriterMessage>) {
+fn writer_loop(rx: Receiver<WriterMessage>, cleanup_interval: Duration) {
     let mut sink = LogSink::new();
-    while let Ok(message) = rx.recv() {
+    let mut next_cleanup = Instant::now() + cleanup_interval;
+    loop {
+        let message = match rx.recv_timeout(next_cleanup.saturating_duration_since(Instant::now()))
+        {
+            Ok(message) => Some(message),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if Instant::now() >= next_cleanup {
+            if let Some(dir) = sink.log_dir.as_deref() {
+                let _ = crate::log_retention::cleanup_current_hour(dir);
+            }
+            next_cleanup = Instant::now() + cleanup_interval;
+        }
         match message {
-            WriterMessage::Configure(dir, ack) => {
+            Some(WriterMessage::Configure(dir, ack)) => {
                 sink.configure(dir);
                 let _ = ack.send(());
             }
-            WriterMessage::Entry(entry, ack) => {
+            Some(WriterMessage::Entry(entry, ack)) => {
                 sink.persist_entry(&entry);
                 // Ack immediately so a stalled consumer can never delay the
                 // logging caller beyond its own PERSIST_ACK_TIMEOUT.
@@ -312,15 +355,16 @@ fn writer_loop(rx: Receiver<WriterMessage>) {
                 // visibility is not worth that: the Logs UI ring and the
                 // hourly files are the log surfaces.
             }
-            WriterMessage::Flush(ack) => {
+            Some(WriterMessage::Flush(ack)) => {
                 if let Some(file) = sink.file.as_mut() {
                     let _ = file.flush();
                 }
                 let _ = ack.send(());
             }
-            WriterMessage::Clear(ack) => {
+            Some(WriterMessage::Clear(ack)) => {
                 let _ = ack.send(sink.clear_app_files());
             }
+            None => {}
         }
     }
 }
@@ -329,17 +373,89 @@ fn lock_ring() -> std::sync::MutexGuard<'static, LogRing> {
     RING.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn parse_persisted_entry(line: &[u8]) -> Option<LogEntry> {
+    let line = std::str::from_utf8(line).ok()?;
+    let (timestamp, rest) = line.split_once(" [")?;
+    let (level, rest) = rest.split_once("] [")?;
+    let (target, message) = rest.split_once("] ")?;
+    Some(LogEntry {
+        id: 0,
+        ts_ms: timestamp.parse().ok()?,
+        level: LogLevel::parse(level)?,
+        target: target.chars().take(128).collect(),
+        message: message.chars().take(8192).collect(),
+    })
+}
+
+fn load_recent_entries(dir: &Path) -> Vec<LogEntry> {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let oldest_hour =
+        crate::log_retention::current_hour().saturating_sub(crate::log_retention::RETENTION_HOURS);
+    let mut files: Vec<_> = files
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let hour = crate::log_retention::hourly_log_number(entry.file_name().to_str()?, "app")?;
+            (hour >= oldest_hour && entry.file_type().ok()?.is_file()).then(|| (hour, entry.path()))
+        })
+        .collect();
+    files.sort_unstable_by_key(|(hour, _)| std::cmp::Reverse(*hour));
+
+    let mut history = Vec::new();
+    let mut remaining_bytes = MAX_HISTORY_BYTES;
+    for (_, path) in files {
+        if remaining_bytes == 0 || history.len() == MAX_ENTRIES {
+            break;
+        }
+        let Ok(mut file) = File::open(path) else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            continue;
+        };
+        let len = metadata.len().min(remaining_bytes);
+        let start = metadata.len() - len;
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            continue;
+        }
+        let mut tail = Vec::new();
+        let result = file.take(len).read_to_end(&mut tail);
+        remaining_bytes -= tail.len() as u64;
+        if result.is_err() {
+            continue;
+        }
+
+        let mut lines = tail.split(|byte| *byte == b'\n');
+        if start != 0 {
+            // A byte-limited tail may begin in the middle of a record.
+            lines.next();
+        }
+        history.extend(
+            lines
+                .rev()
+                // Omit the empty line after the final separator or a partial
+                // record left behind by an interrupted write.
+                .skip(1)
+                .filter_map(parse_persisted_entry)
+                .take(MAX_ENTRIES - history.len()),
+        );
+    }
+    history.reverse();
+    history
+}
+
 pub fn init(log_dir: PathBuf) {
+    let _operation = LOG_OPERATION.lock().unwrap_or_else(|p| p.into_inner());
     let _ = std::fs::create_dir_all(&log_dir);
-    let _ = LOG_DIR.set(log_dir.clone());
+    if LOG_DIR.set(log_dir.clone()).is_err() {
+        return;
+    }
+    let history = load_recent_entries(&log_dir);
+    lock_ring().restore_history(history);
     let (ack_tx, ack_rx) = mpsc::channel();
     if send_writer_bounded(WriterMessage::Configure(log_dir, ack_tx)) {
         let _ = ack_rx.recv_timeout(PERSIST_ACK_TIMEOUT);
-    }
-    // Each process starts with a fresh diagnostic session. A crash may leave
-    // files behind, so startup cleanup complements graceful-exit cleanup.
-    if let Err(error) = clear() {
-        eprintln!("[satelite][warn][app_log] startup clear failed: {error}");
     }
 }
 
@@ -461,14 +577,15 @@ pub fn list(
 
 pub fn clear() -> Result<(), String> {
     let _operation = LOG_OPERATION.lock().unwrap_or_else(|p| p.into_inner());
-    lock_ring().clear();
     let (ack_tx, ack_rx) = mpsc::channel();
     if !send_writer_bounded(WriterMessage::Clear(ack_tx)) {
         return Err("log writer unavailable".into());
     }
     ack_rx
         .recv_timeout(PERSIST_ACK_TIMEOUT)
-        .map_err(|_| "timed out while clearing persisted logs".to_string())?
+        .map_err(|_| "timed out while clearing persisted logs".to_string())??;
+    lock_ring().clear();
+    Ok(())
 }
 
 pub fn info(target: &str, message: impl Into<String>) {
@@ -527,6 +644,55 @@ mod tests {
     }
 
     #[test]
+    fn restored_history_precedes_new_entries_and_manual_clear_removes_it() {
+        let dir = test_log_dir("restore");
+        std::fs::create_dir(&dir).unwrap();
+        let hour = crate::log_retention::current_hour();
+        let older = crate::log_retention::hourly_path_for(&dir, "app", hour - 1);
+        let latest = crate::log_retention::hourly_path_for(&dir, "app", hour);
+        let core = crate::log_retention::hourly_path_for(&dir, "mihomo", hour);
+        let timestamp = now_ms() - 1000;
+        std::fs::write(&older, format!("{timestamp} [info] [core] earlier\n")).unwrap();
+        std::fs::write(
+            &latest,
+            format!("broken\n{timestamp} [error] [core] startup failed\n{timestamp} [warn] [core] interrupted"),
+        )
+        .unwrap();
+        std::fs::write(&core, "3000 [info] [core] separate core log\n").unwrap();
+
+        let mut ring = LogRing::new();
+        ring.push(LogLevel::Info, "test".into(), "early startup".into());
+        ring.restore_history(load_recent_entries(&dir));
+        let restored = ring.list(LogLevel::Info, 10, None, None);
+        assert_eq!(
+            restored
+                .entries
+                .iter()
+                .map(|entry| entry.message.as_str())
+                .collect::<Vec<_>>(),
+            ["earlier", "startup failed", "early startup"]
+        );
+        let error = ring.list(LogLevel::Error, 10, Some("startup failed"), None);
+        assert_eq!(error.entries[0].ts_ms, timestamp);
+        ring.push(LogLevel::Info, "core".into(), "new run".into());
+        let next = ring.list(LogLevel::Info, 10, None, Some(restored.cursor));
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.entries[0].message, "new run");
+
+        let mut sink = LogSink::new();
+        sink.configure(dir.clone());
+        sink.clear_app_files().unwrap();
+        ring.clear();
+        assert!(load_recent_entries(&dir).is_empty());
+        assert!(ring.list(LogLevel::Info, 10, None, None).entries.is_empty());
+        assert!(!older.exists());
+        assert!(!latest.exists());
+        assert!(core.is_file());
+        std::fs::remove_file(core).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn persisted_log_is_immediately_visible_on_disk() {
         let dir = test_log_dir("sink");
         std::fs::create_dir_all(&dir).unwrap();
@@ -551,7 +717,8 @@ mod tests {
         let dir = test_log_dir("writer");
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, rx) = mpsc::sync_channel(8);
-        let writer = std::thread::spawn(move || writer_loop(rx));
+        let writer =
+            std::thread::spawn(move || writer_loop(rx, crate::log_retention::CLEANUP_INTERVAL));
 
         let (configure_tx, configure_rx) = mpsc::channel();
         tx.send(WriterMessage::Configure(dir.clone(), configure_tx))
@@ -578,6 +745,35 @@ mod tests {
         drop(tx);
         writer.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn idle_writer_prunes_expired_logs_without_a_new_entry() {
+        let dir = test_log_dir("idle-pruning");
+        std::fs::create_dir(&dir).unwrap();
+        let path = crate::log_retention::hourly_path_for(&dir, "app", 1);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let writer = std::thread::spawn(move || writer_loop(rx, Duration::from_millis(20)));
+        let (ack_tx, ack_rx) = mpsc::channel();
+        tx.send(WriterMessage::Configure(dir.clone(), ack_tx))
+            .unwrap();
+        ack_rx.recv_timeout(PERSIST_ACK_TIMEOUT).unwrap();
+
+        File::create(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                SystemTime::now()
+                    - Duration::from_secs((crate::log_retention::RETENTION_HOURS + 1) * 3600),
+            ))
+            .unwrap();
+        let deadline = Instant::now() + PERSIST_ACK_TIMEOUT;
+        while path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(tx);
+        writer.join().unwrap();
+        assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

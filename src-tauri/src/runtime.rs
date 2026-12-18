@@ -332,41 +332,23 @@ impl Runtime {
             .collect()
     }
 
-    /// Tail of the log file for a specific core kind. Under multi-core mode
-    /// the cores write to separate hourly files — a sidecar manager owns
-    /// its companion's file, the main manager everyone else's. Whichever
-    /// manager actually ran (or is running) the requested kind answers.
+    /// Each core kind owns a distinct log prefix, including when it runs as a sidecar.
     pub fn core_log_tail_for(
         &self,
-        kind: CoreKind,
+        app_data_dir: &Path,
+        kind: Option<CoreKind>,
         limit: usize,
     ) -> Option<(PathBuf, Vec<String>)> {
-        for sc in &self.sidecars {
-            if sc.manager.kind() == kind {
-                if let Some(tail) = sc.manager.core_log_tail(limit) {
-                    return Some(tail);
-                }
-            }
-        }
-        if self.core.kind() == kind {
-            return self.core.core_log_tail(limit);
-        }
-        None
+        CoreManager::core_log_tail(
+            &app_data_dir.join("logs"),
+            kind.unwrap_or_else(|| self.core.kind()),
+            limit,
+        )
     }
 
-    /// Truncate the current-hour log file of the given core kind (same
-    /// manager resolution as [`Self::core_log_tail_for`]). No-op when that
-    /// core never ran in this app instance.
-    pub fn core_log_clear_for(&self, kind: CoreKind) -> AppResult<()> {
-        for sc in &self.sidecars {
-            if sc.manager.kind() == kind && sc.manager.latest_log_path().is_some() {
-                return sc.manager.clear_log();
-            }
-        }
-        if self.core.kind() == kind {
-            return self.core.clear_log();
-        }
-        Ok(())
+    /// Clear the requested prefix even when its core has not started in this session.
+    pub fn core_log_clear_for(&self, app_data_dir: &Path, kind: CoreKind) -> AppResult<()> {
+        CoreManager::clear_log(&app_data_dir.join("logs"), kind)
     }
 
     /// Poll every sidecar manager (reap dead children) and return one
