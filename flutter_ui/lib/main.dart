@@ -21,6 +21,7 @@ import 'node_groups.dart';
 import 'nodes.dart';
 import 'preview_controller.dart';
 import 'profiles_page.dart';
+import 'proxy_start_failure.dart';
 import 'settings_page.dart';
 import 'simple_shell.dart';
 import 'single_instance.dart';
@@ -263,6 +264,7 @@ class _ShellState extends State<_Shell> {
     super.initState();
     _preview = PreviewController(
       _showNotice,
+      onProxyStartFailure: _showProxyStartFailure,
       initialAppearance: widget.startupHint.appearance,
       initialPureBlack: widget.startupHint.pureBlack,
     );
@@ -400,7 +402,8 @@ class _ShellState extends State<_Shell> {
       if (_pendingDeepLink case final pending?) {
         _acceptDeepLink(pending);
       }
-      if (_preview.settings['silent_start'] == true) {
+      final silentStart = _preview.settings['silent_start'] == true;
+      if (silentStart) {
         _windowRevealed = true;
         _revealFailsafe?.cancel();
         _revealFailsafe = null;
@@ -410,7 +413,7 @@ class _ShellState extends State<_Shell> {
         await _revealWindow();
       }
       if (mounted && _preview.settings['auto_start_proxy'] == true) {
-        await _preview.setProxyRunning(true);
+        await _preview.setProxyRunning(true, showFailure: !silentStart);
       }
     } finally {
       if (mounted && !_windowRevealed && _preview.settings['silent_start'] != true) {
@@ -594,11 +597,82 @@ class _ShellState extends State<_Shell> {
     });
   }
 
-  void _showNotice(String message) {
+  void _showNotice(String message, {SnackBarAction? action}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: Duration(seconds: action == null ? 4 : 12),
+        action: action,
+      ));
+  }
+
+  void _showProxyStartFailure(ProxyStartFailure failure, String fallback) {
+    if (!mounted) return;
+    final port = failure.port;
+    final message = switch (failure.reason) {
+      ProxyStartReason.portInUse when port != null => context.tr(
+        '代理启动失败，端口 $port 已被占用。',
+        'Proxy could not start. Port $port is already in use.',
+      ),
+      ProxyStartReason.portInUse => context.tr(
+        '代理启动失败，监听端口已被占用。',
+        'Proxy could not start because a listening port is already in use.',
+      ),
+      ProxyStartReason.invalidConfig => context.tr(
+        '内核配置检查失败，请核对当前配置。',
+        'Core configuration check failed. Review the current configuration.',
+      ),
+      ProxyStartReason.missingBinary => context.tr(
+        '缺少内核可执行文件，请前往设置的「内核」页下载。',
+        'Core executable missing. Download it in Settings under Core.',
+      ),
+      ProxyStartReason.permission => context.tr(
+        '内核启动遇到权限问题。若使用 TUN，请检查系统授权。',
+        'Permission denied while starting the core. If using TUN, check system authorization.',
+      ),
+      null => fallback,
+    };
+    final detail = failure.localDetail;
+    _showNotice(
+      message,
+      action: detail.isEmpty
+          ? null
+          : SnackBarAction(
+              label: context.tr('查看详情', 'View details'),
+              onPressed: () => _showProxyStartDetail(detail),
+            ),
+    );
+  }
+
+  void _showProxyStartDetail(String detail) {
+    if (!mounted) return;
+    unawaited(showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        title: Text(dialogContext.tr('本地启动详情', 'Local startup details')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(dialogContext.tr(
+              '已隐藏含链接或常见凭据格式的行。其余内容可能含本机路径或敏感值，请勿直接分享。',
+              'Lines with links or common credential formats are hidden. The remaining text may contain local paths or sensitive values. Review it before sharing.',
+            )),
+            const SizedBox(height: 12),
+            Text(detail),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(dialogContext.tr('关闭', 'Close')),
+          ),
+        ],
+      ),
+    ));
   }
 
   void _navigate(_Page page, {String? settingsSection, String? logsSource}) {

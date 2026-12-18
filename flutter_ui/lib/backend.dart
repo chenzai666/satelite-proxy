@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'proxy_start_failure.dart';
+
 enum BackendFailure implements Exception {
   unavailable, disconnected, timeout, reply, requestTooLarge,
 }
@@ -51,7 +53,7 @@ final class PreviewBackend {
 
   final Process _process;
   static const _maxRequestBytes = 16 * 1024 * 1024 + 8192;
-  final _pending = <int, Completer<Object?>>{};
+  final _pending = <int, ({Completer<Object?> reply, bool includeStartFailure})>{};
   final _disconnected = Completer<BackendFailure>();
   Future<void> _pipeWrites = Future.value();
   Future<void>? _closing;
@@ -66,6 +68,7 @@ final class PreviewBackend {
     Map<String, Object?>? params,
     Duration? timeout = const Duration(seconds: 15),
     bool disconnectOnTimeout = true,
+    bool includeStartFailure = false,
   }) async {
     if (!connected) throw BackendFailure.disconnected;
     final id = ++_nextId;
@@ -77,7 +80,10 @@ final class PreviewBackend {
     final bytes = utf8.encode('$message\n');
     if (bytes.length > _maxRequestBytes) throw BackendFailure.requestTooLarge;
     final reply = Completer<Object?>();
-    _pending[id] = reply;
+    _pending[id] = (
+      reply: reply,
+      includeStartFailure: includeStartFailure && method == 'start',
+    );
     try {
       // Subscribe before writing so a synchronous pipe failure is observed.
       final result = timeout == null
@@ -113,11 +119,14 @@ final class PreviewBackend {
       }
       final id = message['id'];
       if (id is! int) throw BackendFailure.reply;
-      final reply = _pending.remove(id);
-      if (reply == null) return;
-      if (message['error'] is String) {
+      final pending = _pending.remove(id);
+      if (pending == null) return;
+      final reply = pending.reply;
+      if (message['error'] case final String error) {
         // Backend error strings may contain user input or filesystem paths.
-        reply.completeError(BackendFailure.reply);
+        reply.completeError(pending.includeStartFailure
+            ? ProxyStartFailure.fromReply(error)
+            : BackendFailure.reply);
       } else if (message.containsKey('result')) {
         reply.complete(message['result']);
       } else {
@@ -133,7 +142,8 @@ final class PreviewBackend {
   void _disconnect(BackendFailure failure) {
     if (_disconnected.isCompleted) return;
     _disconnected.complete(failure);
-    for (final reply in _pending.values) {
+    for (final pending in _pending.values) {
+      final reply = pending.reply;
       if (!reply.isCompleted) reply.completeError(failure);
     }
     _pending.clear();

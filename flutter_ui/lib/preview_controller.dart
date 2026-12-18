@@ -7,17 +7,20 @@ import 'backend.dart';
 import 'dashboard_appearance.dart';
 import 'dashboard_visual.dart';
 import 'exit_lookup.dart';
+import 'proxy_start_failure.dart';
 import 'service_status.dart';
 
 final class PreviewController extends ChangeNotifier {
   PreviewController(
     this._notice, {
+    this.onProxyStartFailure,
     DashboardAppearance initialAppearance = const DashboardAppearance(),
     bool initialPureBlack = false,
   })  : appearance = initialAppearance,
         _initialPureBlack = initialPureBlack;
 
   final void Function(String) _notice;
+  final void Function(ProxyStartFailure failure, String fallback)? onProxyStartFailure;
   final bool _initialPureBlack;
   final status = ValueNotifier<ProxyStatus?>(null);
   final coreDownloadProgress = ValueNotifier<CoreDownloadProgress?>(null);
@@ -384,7 +387,10 @@ final class PreviewController extends ChangeNotifier {
     }));
   }
 
-  Future<void> _readStatus(PreviewBackend backend) async {
+  Future<void> _readStatus(
+    PreviewBackend backend, {
+    bool showConfigApplyFailure = true,
+  }) async {
     try {
       final result = await backend.request(
         'status',
@@ -397,7 +403,9 @@ final class PreviewController extends ChangeNotifier {
         final phase = textField(payload['config_apply_status']);
         if (phase != configApplyStatus) {
           configApplyStatus = phase;
-          if (phase == 'error') _notice('配置已保存，但应用到内核失败。请查看内核日志。');
+          if (phase == 'error' && showConfigApplyFailure) {
+            _notice('配置已保存，但应用到内核失败。请查看内核日志。');
+          }
           _notify();
         }
       }
@@ -455,6 +463,7 @@ final class PreviewController extends ChangeNotifier {
     Future<void> Function(PreviewBackend) action, {
     String? nodeId,
     bool refreshAfterFailure = false,
+    bool showFailure = true,
   }) async {
     final backend = _backend;
     if (!canRequest || backend == null) return false;
@@ -474,14 +483,23 @@ final class PreviewController extends ChangeNotifier {
       }
       await action(backend);
       return !_closed;
-    } on BackendFailure catch (failure) {
-      if (!_closed) {
-        if (refreshAfterFailure && backend.connected) {
-          await _readStatus(backend);
+    } catch (failure) {
+      if (failure is! BackendFailure && failure is! ProxyStartFailure) rethrow;
+      if (!_closed && refreshAfterFailure && backend.connected) {
+        await _readStatus(
+          backend,
+          showConfigApplyFailure: showFailure && method != 'start',
+        );
+      }
+      if (!_closed && showFailure) {
+        final onStartFailure = onProxyStartFailure;
+        if (failure is ProxyStartFailure && onStartFailure != null) {
+          onStartFailure(failure, failureMessage);
+        } else {
+          _notice(failure == BackendFailure.requestTooLarge
+              ? '请求内容过大，请分批导入。'
+              : failureMessage);
         }
-        _notice(failure == BackendFailure.requestTooLarge
-            ? '请求内容过大，请分批导入。'
-            : failureMessage);
       }
       return false;
     } finally {
@@ -692,11 +710,12 @@ final class PreviewController extends ChangeNotifier {
     await setProxyRunning(!running);
   }
 
-  Future<bool> setProxyRunning(bool running) =>
+  Future<bool> setProxyRunning(bool running, {bool showFailure = true}) =>
       _changeStatus(
         running ? 'start' : 'stop',
         '代理操作未完成。请确认 Windows 授权并检查内核和预览配置后重试。',
         shouldChange: (fresh) => fresh.running != running,
+        showFailure: showFailure,
       );
 
   Future<bool> setCaptureMode(CaptureMode mode) =>
@@ -730,6 +749,7 @@ final class PreviewController extends ChangeNotifier {
     String failureMessage, {
     required bool Function(ProxyStatus) shouldChange,
     Map<String, Object?>? params,
+    bool showFailure = true,
   }) => _run(method, failureMessage, (backend) async {
     final fresh = status.value;
     if (fresh == null || fresh.transitioning || !shouldChange(fresh)) return;
@@ -737,9 +757,10 @@ final class PreviewController extends ChangeNotifier {
       method,
       params: params,
       timeout: const Duration(seconds: 150),
+      includeStartFailure: method == 'start' && showFailure,
     );
     if (!_closed) _setStatus(ProxyStatus.fromJson(responseObject(result)));
-  }, refreshAfterFailure: true);
+  }, refreshAfterFailure: true, showFailure: showFailure);
 
   Future<void> testNode(String id, {bool silent = false}) async {
     final backend = _backend;
