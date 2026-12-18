@@ -272,7 +272,9 @@ fn preview_data_dir(resources: &Path) -> Result<PathBuf, String> {
         }
         resolved
     };
-    Ok(directory)
+    // Keep canonical paths for the confinement checks above. Mihomo uses
+    // slash-separated joins for geodata, which Windows rejects on verbatim paths.
+    Ok(dunce::simplified(&directory).to_path_buf())
 }
 
 fn lock_data_dir(data: &Path) -> Result<File, String> {

@@ -3333,6 +3333,7 @@ dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
  "core-foundation-sys",
+ "dunce",
  "flate2",
  "hex",
  "hyper-util",

@@ -10,7 +10,7 @@ name = "satelite_proxy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-flutter-preview = []
+flutter-preview = ["dep:dunce"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,6 +22,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+dunce = { version = "1.0.5", optional = true }
 base64 = "0.22"
 url = "2"
 urlencoding = "2"
