@@ -639,6 +639,11 @@ export function checkAppUpdate(force = false) {
   }>("check_app_update", { force });
 }
 
+/** Prepare the selected stable application update; the backend handles restart. */
+export function installAppUpdate(version: string) {
+  return invoke<void>("install_app_update", { version });
+}
+
 /** Absolute path of the app's own executable (install location). */
 export function getAppInstallPath() {
   return invoke<string>("get_app_install_path");

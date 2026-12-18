@@ -300,6 +300,38 @@ fn app_update_info(
     }
 }
 
+/// The settings UI calls this only after the user confirms installation.
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<(), String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let proxy = current_download_proxy(&state).map_err(|_| "无法读取应用更新下载代理")?;
+        let helper = crate::app_update::prepare(
+            &version,
+            &app.package_info().version.to_string(),
+            &state.app_data_dir,
+            proxy.as_deref(),
+            |progress| {
+                let _ = app.emit(CORE_DOWNLOAD_EVENT, progress);
+            },
+        )
+        .await
+        .inspect_err(|error| crate::app_log::warn("app_update", error.as_str()))?;
+        helper.handoff();
+        crate::window_ctrl::quit_app(&app);
+        Ok(())
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (app, state, version);
+        Err("应用内安装更新仅支持 Windows x64".into())
+    }
+}
+
 #[tauri::command]
 pub async fn download_core(
     app: AppHandle,

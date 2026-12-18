@@ -1,5 +1,7 @@
 mod api;
 mod app_log;
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod app_update;
 mod autostart;
 mod builtin_remote_rules;
 mod commands;
@@ -467,6 +469,7 @@ pub fn run() {
             commands::get_lan_ip,
             commands::check_core_update,
             commands::check_app_update,
+            commands::install_app_update,
             commands::get_app_install_path,
             commands::download_core,
             commands::fetch_core_latest,

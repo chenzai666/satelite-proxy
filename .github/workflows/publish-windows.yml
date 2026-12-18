@@ -10,7 +10,7 @@ on:
       release_tag:
         description: 必须与构建提交一致的现有版本标签
         required: true
-        default: v1.0.48
+        default: v1.0.49
         type: string
 
 permissions:
@@ -77,7 +77,10 @@ jobs:
           test -f "$notes"
           test -f "release/Satelite_${RELEASE_TAG#v}_x64-setup.exe"
           test -f "release/Satelite_${RELEASE_TAG#v}_x64_portable.zip"
-          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)
+          release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease)
+          jq -e '.isPrerelease == false' <<< "$release" >/dev/null
+          release_id=$(jq -er .databaseId <<< "$release")
+          is_draft=$(jq -r .isDraft <<< "$release")
           asset_metadata() {
             # 唯一查询参数避开旧资产列表缓存；严格按同名资产操作。
             gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100&verify=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(date +%s%N)" |
@@ -114,4 +117,7 @@ jobs:
           trap 'rm -f -- "$notes_file"' EXIT
           { cat "$notes"; printf '\n\n构建提交：%s\n验证任务：https://github.com/%s/actions/runs/%s\n' "$BUILD_SHA" "$GITHUB_REPOSITORY" "$BUILD_RUN_ID"; } > "$notes_file"
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
+          if [[ "$is_draft" == true ]]; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
           sha256sum release/*.exe release/*.zip

@@ -1,5 +1,5 @@
 import { confirmAction } from "../confirmAction";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -13,6 +13,7 @@ import {
   getCoreInfo,
   getProxyStatus,
   getSettings,
+  installAppUpdate,
   regenerateApiSecret,
   resetCoreToBundled,
   restartProxy,
@@ -79,6 +80,32 @@ const CUSTOM_BLOCKED_TABS = new Set([
 const PROJECT_URL = "https://github.com/chenzai666/satelite-proxy/";
 /** Always-latest app release page, opened from the version tab. */
 const RELEASES_URL = "https://github.com/chenzai666/satelite-proxy/releases/latest";
+const APP_UPDATE_STAGE_LABEL: Partial<Record<string, MessageKey>> = {
+  downloading: "settings.coreDownloading",
+  verifying: "settings.appUpdateVerifying",
+  extracting: "settings.appUpdateExtracting",
+  installing: "settings.appUpdateHandoff",
+};
+
+// The update and its restart handoff outlive the Settings page.
+type AppInstallState = "idle" | "confirming" | "updating" | "restarting" | "failed";
+let appInstallState: AppInstallState = "idle";
+const appInstallListeners = new Set<() => void>();
+const getAppInstallState = () => appInstallState;
+
+function subscribeAppInstall(listener: () => void) {
+  appInstallListeners.add(listener);
+  return () => { appInstallListeners.delete(listener); };
+}
+
+function setAppInstallState(next: AppInstallState) {
+  appInstallState = next;
+  for (const listener of appInstallListeners) listener();
+}
+
+function appInstallInProgress(state: AppInstallState) {
+  return state === "confirming" || state === "updating" || state === "restarting";
+}
 
 // Session-level memory of the latest MANUAL core update check. The network
 // check fires only on the per-core "检查" button (2026-09: it used to fire
@@ -192,17 +219,30 @@ export function SettingsPage() {
   // latest GitHub tag needs a network check that routes via the proxy
   // when the kernel is running (same strategy as the core check).
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [appUpdate, setAppUpdate] = useState<{
-    current_version: string;
-    latest_version: string;
-    update_available: boolean;
-    cached: boolean;
-    checked_at: number | null;
-  } | null>(null);
+  const [appUpdate, setAppUpdate] = useState<Awaited<ReturnType<typeof checkAppUpdate>> | null>(null);
   const [appChecking, setAppChecking] = useState(false);
+  const appCheckingRef = useRef(false);
   const [appError, setAppError] = useState<string | null>(null);
   /** Absolute path of the app's own executable, shown like the kernel path. */
   const [appPath, setAppPath] = useState<string | null>(null);
+  const appInstall = useSyncExternalStore(subscribeAppInstall, getAppInstallState);
+  const [appInstallProgress, setAppInstallProgress] = useState<{
+    label: MessageKey;
+    percent: number | null;
+  } | null>(null);
+  const appInstallBusy = appInstallInProgress(appInstall);
+  const appPlatform = cores.singbox?.platform ?? cores.xray?.platform ?? cores.mihomo?.platform;
+  const appUpdateVersion =
+    (appPlatform === "windows-amd64" || appPlatform === "windows-64") &&
+    appUpdate?.update_available &&
+    /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(appUpdate.latest_version)
+      ? appUpdate.latest_version
+      : null;
+  const appInstallStatus = appInstall === "updating"
+    ? t(appInstallProgress?.label ?? "settings.appUpdating")
+    : appInstall === "restarting"
+      ? t("settings.appRestarting")
+      : null;
 
   const tabs = useMemo(
     () =>
@@ -347,6 +387,8 @@ export function SettingsPage() {
    * on tab open reuse a fresh cached result. */
   const runAppUpdateCheck = useCallback(
     async (reportError: boolean, force = false) => {
+      if (appCheckingRef.current || appInstallInProgress(getAppInstallState())) return;
+      appCheckingRef.current = true;
       setAppChecking(true);
       if (reportError) setAppError(null);
       try {
@@ -356,11 +398,38 @@ export function SettingsPage() {
           setAppError(typeof e === "string" ? e : String(e));
         }
       } finally {
+        appCheckingRef.current = false;
         setAppChecking(false);
       }
     },
     [],
   );
+
+  async function onInstallAppUpdate() {
+    const version = appUpdateVersion;
+    if (!version || appCheckingRef.current || appInstallInProgress(getAppInstallState())) return;
+    setAppInstallState("confirming");
+    if (!(await confirmAction(t("settings.appUpdateConfirm", { v: version })))) {
+      setAppInstallState("idle");
+      return;
+    }
+
+    setAppError(null);
+    setAppInstallProgress(null);
+    setAppInstallState("updating");
+    try {
+      await installAppUpdate(version);
+      setAppInstallState("restarting");
+    } catch {
+      setAppInstallState("failed");
+    }
+  }
+
+  function onOpenAppReleases() {
+    void openUrl(RELEASES_URL).catch(() => {
+      setAppError(t("settings.appReleaseOpenFailed", { url: RELEASES_URL }));
+    });
+  }
 
   useEffect(() => {
     if (tab !== "core") return;
@@ -412,14 +481,23 @@ export function SettingsPage() {
 
   useEffect(() => {
     // Settings tabs remount pages often; if this unmounts before listen()
-    // resolves, dispose immediately so the listener doesn't leak. Progress
-    // itself is tracked globally (coreDownload.ts) so it survives this page
-    // unmounting mid-download — this listener only needs the running-status
-    // flag for the "core running" badge.
+    // resolves, dispose immediately so the listener doesn't leak.
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<CoreDownloadProgress>("core-download-progress", (event) => {
-      setCoreProxyAvailable(event.payload.via_proxy);
+      const { kind, stage, percent, via_proxy } = event.payload;
+      if (kind === "app") {
+        if (getAppInstallState() === "updating") {
+          setAppInstallProgress({
+            label: APP_UPDATE_STAGE_LABEL[stage] ?? "settings.appUpdating",
+            percent: stage === "downloading" && typeof percent === "number" && Number.isFinite(percent)
+              ? Math.round(Math.max(0, Math.min(100, percent)))
+              : null,
+          });
+        }
+        return;
+      }
+      setCoreProxyAvailable(via_proxy);
     }).then((dispose) => {
       if (disposed) dispose();
       else unlisten = dispose;
@@ -1973,33 +2051,64 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="ver-grid-actions">
+                {(appUpdateVersion || appInstallBusy) && (
+                  <GlassButton
+                    variant="primary"
+                    icon="⤓"
+                    disabled={appChecking || appInstallBusy}
+                    onClick={() => void onInstallAppUpdate()}
+                  >
+                    {t("settings.appInstallUpdate")}
+                  </GlassButton>
+                )}
                 <GlassButton
                   icon="↻"
-                  disabled={appChecking}
+                  disabled={appChecking || appInstallBusy}
                   onClick={() => void runAppUpdateCheck(true, true)}
                 >
                   {appChecking
                     ? t("settings.coreChecking")
                     : t("settings.coreCheck")}
                 </GlassButton>
-                {/* The app has no in-app downloader — "re-download" simply
-                   opens the latest GitHub release page in the browser. */}
                 <GlassButton
-                  variant="primary"
-                  icon="⤓"
-                  onClick={() => void openUrl(RELEASES_URL)}
+                  variant={appUpdateVersion || appInstallBusy ? "plain" : "primary"}
+                  onClick={onOpenAppReleases}
                 >
-                  {t("settings.coreRedownload")}
+                  {t("settings.appOpenReleases")}
                 </GlassButton>
               </div>
             </div>
 
-            {appError && (
+            {appInstallStatus && (
+              <div className="core-download-progress" role="status">
+                <div className="core-download-progress-head">
+                  <span className="lat-spinner" aria-hidden />
+                  <span>{appInstallStatus}</span>
+                  {appInstall === "updating" && appInstallProgress?.percent != null && (
+                    <span className="mono core-download-percent">{appInstallProgress.percent}%</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {appError ? (
               <ErrorModal
                 message={appError}
                 onClose={() => setAppError(null)}
               />
-            )}
+            ) : appInstall === "failed" ? (
+              <ErrorModal
+                message={t("settings.appUpdateFailed")}
+                action={{
+                  label: t("settings.appOpenReleases"),
+                  onClick: () => {
+                    setAppInstallState("idle");
+                    onOpenAppReleases();
+                  },
+                }}
+                onClose={() => setAppInstallState("idle")}
+              />
+            ) : null}
 
             {/* Quiet key/value rows filling the equal-height card: last
                update check, host platform (the core binary targets it),
@@ -2018,7 +2127,7 @@ export function SettingsPage() {
                   {t("settings.appPlatformLabel")}
                 </span>
                 <span className="app-info-value">
-                  {cores.singbox?.platform ?? cores.xray?.platform ?? cores.mihomo?.platform ?? "—"}
+                  {appPlatform ?? "—"}
                 </span>
               </div>
               <div className="app-info-row">

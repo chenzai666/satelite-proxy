@@ -16,11 +16,28 @@ import "../../src/ProMotion.css";
 
 const node = { id: "fixture", name: "Fixture", protocol: "vless", server: "example.test", port: 443, subscription_id: "fixture", subscription_name: "Fixture" };
 const networkDefaults = { mixed_port: 2080, api_port: 19090, probe_url: "https://example.test/204" } satisfies AppSettings;
+const params = new URLSearchParams(location.search);
+const mode = params.get("mode");
+const appUpdate = {
+  platform: params.get("platform") ?? "windows-amd64",
+  latest: params.get("latest") ?? "1.0.49",
+  available: params.get("available") !== "false",
+  checks: [] as unknown[],
+  confirmations: [] as unknown[],
+  dialogReply: "Cancel",
+  installs: [] as unknown[],
+  releases: [] as unknown[],
+  finish: null as null | ((succeeded: boolean) => void),
+};
 const state = {
   settings: { ...networkDefaults, locale: "zh", core_type: "singbox", runtime_source: "generated", auto_select: "off", current_node_id: null as string | null, multi_core_enabled: false, protocol_core_defaults: [] as { protocol: string; core: string }[], node_core_overrides: {} as Record<string, string>, ...JSON.parse(sessionStorage.getItem("core-selection-settings") ?? "{}") },
   draft: JSON.parse(sessionStorage.getItem("core-selection-draft") ?? "null") as ManualNodeDraft | null,
   writes: [] as unknown[], commands: [] as string[], unexpected: [] as string[], settingsReads: 0, hold: false, release: null as null | (() => void),
   status: { running: true, core_type: "singbox", runtime_source: "generated", outbound_mode: "rule" },
+  appUpdate,
+  async appProgress(stage: string, percent: number) {
+    await emit("core-download-progress", { kind: "app", stage, downloaded: percent, total: 100, percent, via_proxy: false });
+  },
   async finish(core: string, result = "ready") { state.status.core_type = core; await getProxyStatus(); await emit("config-apply-status", { status: result }); },
 };
 state.status = { ...state.status, ...JSON.parse(sessionStorage.getItem("core-selection-status") ?? "{}") };
@@ -42,10 +59,32 @@ mockIPC((command, payload) => {
     return commit();
   }
   if (command === "get_proxy_status") return structuredClone(state.status);
-  if (command === "get_core_info") return { kind: (payload as { kind: string }).kind, version: null };
-  if (command === "plugin:app|version") return "1.0.46";
+  if (command === "get_core_info") return { kind: (payload as { kind: string }).kind, version: null, platform: appUpdate.platform };
+  if (command === "plugin:app|version") return mode === "app-update" ? "1.0.48" : "1.0.46";
   if (command === "get_app_install_path") return "fixture";
-  if (command === "check_app_update") return { current_version: "1.0.46", latest_version: null, update_available: false };
+  if (command === "check_app_update") {
+    if (mode !== "app-update") return { current_version: "1.0.46", latest_version: null, update_available: false };
+    appUpdate.checks.push(payload);
+    return { current_version: "1.0.48", latest_version: appUpdate.latest, update_available: appUpdate.available, cached: false, checked_at: 1 };
+  }
+  if (mode === "app-update" && command === "plugin:dialog|message") {
+    appUpdate.confirmations.push(payload);
+    return appUpdate.dialogReply;
+  }
+  if (mode === "app-update" && command === "install_app_update") {
+    appUpdate.installs.push(payload);
+    return new Promise<void>((resolve, reject) => {
+      appUpdate.finish = (succeeded) => {
+        appUpdate.finish = null;
+        if (succeeded) resolve();
+        else reject(new Error("internal updater diagnostic"));
+      };
+    });
+  }
+  if (mode === "app-update" && command === "plugin:opener|open_url") {
+    appUpdate.releases.push((payload as { url: string }).url);
+    return;
+  }
   if (command === "list_subscription_nodes") return [node];
   if (command === "list_all_nodes" || command === "list_custom_config_nodes") return [node];
   if (command === "list_nodes_page") return { nodes: [node], total: 1 };
@@ -75,11 +114,19 @@ mockIPC((command, payload) => {
 }, { shouldMockEvents: true });
 // SettingsPage 的下载进度模块在加载时注册事件，必须先安装模拟回调接口。
 const { SettingsPage } = await import("../../src/pages/SettingsPage");
+const { CoreDownloadToast } = await import("../../src/components/CoreDownloadToast");
 function Draft() {
   const [draft, setDraft] = useState(emptyNodeDraft());
   return <NodeDraftFields value={draft} onChange={setDraft} />;
 }
-const mode = new URLSearchParams(location.search).get("mode");
+function AppUpdateFixture() {
+  const [settingsKey, setSettingsKey] = useState(0);
+  return <>
+    <button type="button" onClick={() => setSettingsKey((key) => key + 1)}>重新进入设置</button>
+    <SettingsPage key={settingsKey} />
+    <CoreDownloadToast />
+  </>;
+}
 createRoot(document.getElementById("root")!).render(<LocaleProvider><ThemeProvider><div className={`app-shell ${mode === "simple" ? "simple-shell" : "pro-shell"}`}><main className="main">
-  {mode === "edit" ? <EditLocalNodesModal open profileId="fixture" profileName="Fixture" onClose={() => {}} /> : mode === "draft" ? <Draft /> : mode === "pro" ? <NodesPage /> : mode === "simple" ? <SimpleServersPage /> : <SettingsPage />}
+  {mode === "edit" ? <EditLocalNodesModal open profileId="fixture" profileName="Fixture" onClose={() => {}} /> : mode === "draft" ? <Draft /> : mode === "pro" ? <NodesPage /> : mode === "simple" ? <SimpleServersPage /> : mode === "app-update" ? <AppUpdateFixture /> : <SettingsPage />}
 </main></div></ThemeProvider></LocaleProvider>);

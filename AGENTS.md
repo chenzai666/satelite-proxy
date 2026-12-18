@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+正式版自 1.0.49 起接入 Windows x64 应用更新。Rust 重新确认最新公开稳定发布，根据便携标记或 NSIS 安装布局选择资产，并在退出前核验下载大小与 SHA-256。更新助手等待正常退出后执行安装或替换白名单程序资源。正式版新标签绑定成功的 Windows 构建，发布任务核对两包的 Release 摘要后公开草稿。
+
 Clash YAML 的 SS2022 密钥兼容由共享订阅解析处理。仅对带百分号转义的已知 SS2022 方法解码一次，逐段验证标准 Base64 和方法对应密钥长度。归一化结果用于模型和 Mihomo 节点条目，保留订阅原文和其他原生字段。校验失败沿用订阅跳过报告。
 
 2026-12-14 同步上游 v1.0.47–v1.0.48（官方正式版升级至 1.0.48）：整合上游 `20162e0`（v1.0.47：统一真实延迟测速与订阅节点服务器域名 DNS 解析、诊断与自检连接 `probe-in` 过滤，fork 保留 `node_overrides`/手动节点追加、`subscription_proxy_port`/`service_diag_port` 避让、独立 `PROBE_FALLBACK_PORT = 26488` 及 `xray_latency`/Mihomo 选择记忆）与 `bc75df5`（v1.0.48：订阅池规则分流 `RuleTarget::Subscription` / `RuleSetStrategy::Subscription` + 复合黑白名单关键词收窄，节点页「定位当前节点」及概览/简洁模式当前节点所属订阅 `名字(id:末4位)` 展示，fork 保留 `mihomo.rs` 远端策略组扩展 `build_remote_policy_groups_with_subs`、`interrupt_exist_connections` 及节点拖拽/批量操作/独立订阅列）。版本清单、固定版本检查脚本与 Windows 构建/发布工作流已同步至 `1.0.48`（见 `docs/release-1.0.48.md`）。Rust 单测与打包仅在 Actions 验证，不改动用户运行中客户端。

@@ -24,6 +24,7 @@ function emit() {
 // Registered once at module load — outlives any page component, so progress
 // events keep landing even while SettingsPage is unmounted.
 void listen<CoreDownloadProgress>("core-download-progress", (event) => {
+  if (event.payload.kind === "app") return;
   const kind = (event.payload.kind as CoreKind) ?? state?.kind;
   if (!kind) return;
   state = { kind, progress: event.payload, error: null };
