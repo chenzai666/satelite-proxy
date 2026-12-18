@@ -47,7 +47,7 @@ pub fn log_frontend_event(level: Option<String>, message: String) -> Result<(), 
 
 #[derive(Debug, Serialize)]
 pub struct CoreLogTail {
-    /// Absolute path of the log file (current or last core session).
+    /// Absolute path of the hourly log file selected for this tail.
     pub path: Option<String>,
     pub lines: Vec<String>,
 }
@@ -66,13 +66,14 @@ pub fn get_core_log_tail(
 ) -> Result<CoreLogTail, String> {
     let limit = limit.unwrap_or(300).clamp(1, 1_000);
     let runtime = state.lock_runtime();
-    let tail = match kind.as_deref() {
-        Some("singbox") => runtime.core_log_tail_for(CoreKind::SingBox, limit),
-        Some("xray") => runtime.core_log_tail_for(CoreKind::Xray, limit),
-        Some("mihomo") => runtime.core_log_tail_for(CoreKind::Mihomo, limit),
+    let kind = match kind.as_deref() {
+        Some("singbox") => Some(CoreKind::SingBox),
+        Some("xray") => Some(CoreKind::Xray),
+        Some("mihomo") => Some(CoreKind::Mihomo),
         // Legacy / default: whatever the main manager last ran.
-        _ => runtime.core.core_log_tail(limit),
+        _ => None,
     };
+    let tail = runtime.core_log_tail_for(&state.app_data_dir, kind, limit);
     drop(runtime);
     Ok(match tail {
         Some((path, lines)) => CoreLogTail {
@@ -86,9 +87,8 @@ pub fn get_core_log_tail(
     })
 }
 
-/// Truncate the current-hour log file of the given core (same manager
-/// resolution as `get_core_log_tail`). Only the file this app instance
-/// writes is cleared — previous hours' rotated files stay for retention.
+/// Truncate the selected core's current-hour file and hide its previous hours
+/// from the log view. Rotated files remain on disk for normal retention.
 #[tauri::command(async)]
 pub fn clear_core_log(state: State<'_, AppState>, kind: String) -> Result<(), String> {
     let parsed = match kind.as_str() {
@@ -99,6 +99,6 @@ pub fn clear_core_log(state: State<'_, AppState>, kind: String) -> Result<(), St
     };
     state
         .lock_runtime()
-        .core_log_clear_for(parsed)
+        .core_log_clear_for(&state.app_data_dir, parsed)
         .map_err(|e| e.to_string())
 }

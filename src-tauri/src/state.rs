@@ -1725,9 +1725,6 @@ impl AppState {
         resource_dir: Option<&Path>,
         enable_system_proxy: bool,
     ) -> AppResult<ProxyStatus> {
-        if let Err(error) = app_log::clear() {
-            app_log::warn("app_log", format!("start session clear failed: {error}"));
-        }
         app_log::info("core", "proxy start requested");
         let _transition = self.begin_core_transition()?;
         self.mark_cached_core_state(CoreState::Starting);
@@ -1805,11 +1802,6 @@ impl AppState {
             );
         }
         self.cache_status(&status);
-        // A successful user stop ends the diagnostic session. On failure the
-        // request and error remain available for troubleshooting.
-        if let Err(error) = app_log::clear() {
-            app_log::warn("app_log", format!("stop session clear failed: {error}"));
-        }
         Ok(status)
     }
 

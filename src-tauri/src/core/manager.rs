@@ -108,26 +108,18 @@ impl CoreManager {
             .or_else(|| self.log_path.clone())
     }
 
-    /// Tail of the current/last core session's log — surfaced by the
-    /// `get_core_log_tail` command (Xray-mode traffic page).
-    pub fn core_log_tail(&self, limit: usize) -> Option<(PathBuf, Vec<String>)> {
-        let path = self.latest_log_path()?;
-        Some((path.clone(), read_file_tail_lines(&path, limit)))
+    /// Tail the newest available hourly log for this kind, even before it starts.
+    pub(crate) fn core_log_tail(
+        dir: &Path,
+        kind: CoreKind,
+        limit: usize,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        core_log_tail_at(dir, kind, crate::log_retention::current_hour(), limit)
     }
 
-    /// Truncate the current-hour log file of this core's session. The core
-    /// process keeps its writer handle open in append mode, so after the
-    /// truncate its next write lands at the start of the (now empty) file —
-    /// a clean "clear" without touching previous hours' rotated files.
-    pub fn clear_log(&self) -> AppResult<()> {
-        let Some(path) = self.latest_log_path() else {
-            return Ok(());
-        };
-        if path.exists() {
-            fs::write(&path, b"")
-                .map_err(|e| AppError::Core(format!("clear core log {}: {e}", path.display())))?;
-        }
-        Ok(())
+    /// Truncate the current hour and hide rotated history from the log view.
+    pub(crate) fn clear_log(dir: &Path, kind: CoreKind) -> AppResult<()> {
+        clear_core_log_at(dir, kind, crate::log_retention::current_hour())
     }
 
     pub fn is_running(&self) -> bool {
@@ -1224,23 +1216,297 @@ fn kill_listeners_on_port(port: u16) -> String {
     }
 }
 
+fn core_log_tail_at(
+    dir: &Path,
+    kind: CoreKind,
+    hour: u64,
+    limit: usize,
+) -> Option<(PathBuf, Vec<String>)> {
+    const TAIL_BYTES: u64 = 256 * 1024;
+    let prefix = kind.log_prefix();
+    let active = crate::log_retention::hourly_path_for(dir, prefix, hour);
+    let active_exists = fs::symlink_metadata(&active)
+        .ok()
+        .is_some_and(|metadata| metadata.is_file());
+    let mut remaining_bytes = TAIL_BYTES;
+    let mut lines = Vec::new();
+    let mut newest = None;
+    if active_exists {
+        lines = read_file_tail_lines(&active, limit, &mut remaining_bytes);
+        lines.reverse();
+        if !lines.is_empty() {
+            newest = Some(active.clone());
+        }
+    }
+
+    if remaining_bytes > 0 && lines.len() < limit {
+        for path in previous_core_logs(dir, prefix, hour).unwrap_or_default() {
+            let older = read_file_tail_lines(&path, limit - lines.len(), &mut remaining_bytes);
+            if !older.is_empty() {
+                newest.get_or_insert(path);
+                lines.extend(older.into_iter().rev());
+            }
+            if remaining_bytes == 0 || lines.len() == limit {
+                break;
+            }
+        }
+    }
+    lines.reverse();
+    newest
+        .or_else(|| active_exists.then_some(active))
+        .map(|path| (path, lines))
+}
+
+fn core_log_clear_marker(dir: &Path, prefix: &str) -> PathBuf {
+    dir.join(format!("{prefix}.cleared"))
+}
+
+fn previous_core_logs(dir: &Path, prefix: &str, hour: u64) -> Option<Vec<PathBuf>> {
+    let first_retained_hour = hour.saturating_sub(crate::log_retention::RETENTION_HOURS);
+    let first_visible_hour = match File::open(core_log_clear_marker(dir, prefix)) {
+        Ok(file) => {
+            let mut cutoff = String::new();
+            file.take(21).read_to_string(&mut cutoff).ok()?;
+            cutoff.parse::<u64>().ok()?.max(first_retained_hour)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => first_retained_hour,
+        Err(_) => return None,
+    };
+
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let file_hour = crate::log_retention::hourly_log_number(name.to_str()?, prefix)?;
+            if !(first_visible_hour..hour).contains(&file_hour)
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            (metadata.len() > 0).then(|| (file_hour, entry.path()))
+        })
+        .collect();
+    files.sort_unstable_by_key(|(file_hour, _)| std::cmp::Reverse(*file_hour));
+    Some(files.into_iter().map(|(_, path)| path).collect())
+}
+
+fn clear_core_log_at(dir: &Path, kind: CoreKind, hour: u64) -> AppResult<()> {
+    let prefix = kind.log_prefix();
+    let active = crate::log_retention::hourly_path_for(dir, prefix, hour);
+    let result = (|| {
+        match fs::metadata(dir) {
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let file = match fs::symlink_metadata(&active) {
+            Ok(metadata) if metadata.is_file() => {
+                Some(OpenOptions::new().write(true).open(&active)?)
+            }
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "expected a regular log file",
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        // Commit the cutoff first so a truncated file cannot expose older rows.
+        // The cleared hour stays eligible once the append writer adds new rows.
+        super::update::write_atomically(&core_log_clear_marker(dir, prefix), |marker| {
+            write!(marker, "{hour}")
+        })?;
+        if let Some(file) = file {
+            file.set_len(0)?;
+        }
+        Ok(())
+    })();
+    result.map_err(|e: std::io::Error| {
+        AppError::Core(format!("clear core log {}: {e}", active.display()))
+    })
+}
+
+#[cfg(test)]
+mod log_history_tests {
+    use super::*;
+    use crate::log_retention::{current_hour, hourly_path_for};
+
+    struct LogFixture(PathBuf);
+
+    impl LogFixture {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "satelite-core-log-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&root).unwrap();
+            fs::create_dir(root.join("logs")).unwrap();
+            Self(root)
+        }
+
+        fn logs(&self) -> PathBuf {
+            self.0.join("logs")
+        }
+
+        fn log(&self, prefix: &str, hour: u64, text: &str) -> PathBuf {
+            let path = hourly_path_for(&self.logs(), prefix, hour);
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for LogFixture {
+        fn drop(&mut self) {
+            if let Ok(entries) = fs::read_dir(self.logs()) {
+                for entry in entries.flatten() {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+            let _ = fs::remove_dir(self.logs());
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn fresh_runtime_reads_retained_main_and_sidecar_logs() {
+        let fixture = LogFixture::new("fresh");
+        let hour = current_hour() - 2;
+        let singbox = fixture.log("sing-box", hour, "main\n");
+        let xray = fixture.log("xray", hour, "first\nlast\n");
+        let mihomo = fixture.log("mihomo", hour, "companion\n");
+        fixture.log("app", hour + 1, "application\n");
+        let runtime = crate::runtime::Runtime::new();
+
+        assert_eq!(
+            runtime.core_log_tail_for(&fixture.0, None, 1),
+            Some((singbox, vec!["main".into()]))
+        );
+        assert_eq!(
+            runtime.core_log_tail_for(&fixture.0, Some(CoreKind::Xray), 1),
+            Some((xray, vec!["last".into()]))
+        );
+        assert_eq!(
+            runtime.core_log_tail_for(&fixture.0, Some(CoreKind::Mihomo), 1),
+            Some((mihomo, vec!["companion".into()]))
+        );
+
+        runtime
+            .core_log_clear_for(&fixture.0, CoreKind::Xray)
+            .unwrap();
+        let fresh = crate::runtime::Runtime::new();
+        assert!(fresh
+            .core_log_tail_for(&fixture.0, Some(CoreKind::Xray), 1)
+            .is_none());
+        assert!(fresh
+            .core_log_tail_for(&fixture.0, Some(CoreKind::Mihomo), 1)
+            .is_some());
+    }
+
+    #[test]
+    fn empty_current_hour_uses_latest_nonempty_log_for_that_kind() {
+        let fixture = LogFixture::new("fallback");
+        let logs = fixture.logs();
+        let kind = CoreKind::Xray;
+        let hour = 100;
+        fixture.log("xray", hour - 3, "earlier\n");
+        let history = fixture.log("xray", hour - 2, "previous\nnewest\n");
+        fixture.log("xray", hour - 1, "");
+        fixture.log("app", hour - 1, "application\n");
+        fixture.log("mihomo", hour - 1, "different kind\n");
+        let active = fixture.log("xray", hour, "");
+
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour, 1),
+            Some((history, vec!["newest".into()]))
+        );
+        fs::write(&active, "live\n").unwrap();
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour, 3),
+            Some((
+                active.clone(),
+                vec!["previous".into(), "newest".into(), "live".into()]
+            ))
+        );
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour, 1),
+            Some((active, vec!["live".into()]))
+        );
+    }
+
+    #[test]
+    fn core_history_excludes_expired_hourly_files_without_removing_them() {
+        let fixture = LogFixture::new("retention");
+        let logs = fixture.logs();
+        let kind = CoreKind::Xray;
+        let retention_hours = crate::log_retention::RETENTION_DAYS * 24;
+        let hour = retention_hours + 100;
+        let expired = fixture.log("xray", hour - retention_hours, "expired\n");
+
+        assert!(core_log_tail_at(&logs, kind, hour, 1).is_none());
+        assert_eq!(fs::read_to_string(expired).unwrap(), "expired\n");
+
+        let retained = fixture.log("xray", hour - retention_hours + 1, "retained\n");
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour, 1),
+            Some((retained, vec!["retained".into()]))
+        );
+    }
+
+    #[test]
+    fn clear_keeps_rotated_files_hidden_and_allows_new_output() {
+        let fixture = LogFixture::new("clear");
+        let logs = fixture.logs();
+        let kind = CoreKind::Xray;
+        let hour = 100;
+        let history = fixture.log("xray", hour - 1, "archived\n");
+        let active = fixture.log("xray", hour, "before clear\n");
+        let mut writer = OpenOptions::new().append(true).open(&active).unwrap();
+
+        clear_core_log_at(&logs, kind, hour).unwrap();
+        assert_eq!(fs::read_to_string(history).unwrap(), "archived\n");
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour, 10),
+            Some((active.clone(), Vec::new()))
+        );
+        fixture.log("xray", hour + 1, "");
+        assert!(core_log_tail_at(&logs, kind, hour + 1, 10)
+            .unwrap()
+            .1
+            .is_empty());
+
+        writer.write_all(b"after clear\n").unwrap();
+        assert_eq!(
+            core_log_tail_at(&logs, kind, hour + 1, 10),
+            Some((active, vec!["after clear".into()]))
+        );
+    }
+}
+
 /// Last `limit` lines of a log file, read efficiently from the end (a 256 KB
 /// window covers ~2000 typical core log lines). The first line is dropped
 /// when the window sliced mid-line; invalid UTF-8 bytes become U+FFFD.
-fn read_file_tail_lines(path: &Path, limit: usize) -> Vec<String> {
+fn read_file_tail_lines(path: &Path, limit: usize, remaining_bytes: &mut u64) -> Vec<String> {
     let Ok(mut f) = File::open(path) else {
         return Vec::new();
     };
     let Ok(len) = f.metadata().map(|m| m.len()) else {
         return Vec::new();
     };
-    const WINDOW: u64 = 256 * 1024;
-    let window = len.min(WINDOW);
+    let window = len.min(*remaining_bytes);
     if std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(len - window)).is_err() {
         return Vec::new();
     }
     let mut bytes = Vec::with_capacity(window as usize);
-    if std::io::Read::read_to_end(&mut f, &mut bytes).is_err() {
+    let result = f.take(window).read_to_end(&mut bytes);
+    *remaining_bytes -= bytes.len() as u64;
+    if result.is_err() {
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&bytes);
@@ -1337,7 +1603,19 @@ impl RotatingCoreWriter {
             }
         }
         if self.file_bytes >= crate::log_retention::CORE_ACTIVE_MAX_BYTES {
-            return;
+            // A manual clear can truncate the file while the append handle remains open.
+            let Some(bytes) = self
+                .file
+                .as_ref()
+                .and_then(|file| file.metadata().ok())
+                .map(|meta| meta.len())
+            else {
+                return;
+            };
+            self.file_bytes = bytes;
+            if self.file_bytes >= crate::log_retention::CORE_ACTIVE_MAX_BYTES {
+                return;
+            }
         }
         let allowed = crate::log_retention::CORE_ACTIVE_MAX_BYTES - self.file_bytes;
         let write_count = bytes.len().min(allowed as usize);
@@ -1356,7 +1634,7 @@ impl RotatingCoreWriter {
         }
         self.file_bytes = self.file_bytes.saturating_add(write_count as u64);
         self.bytes_since_cleanup = self.bytes_since_cleanup.saturating_add(write_count as u64);
-        if self.bytes_since_cleanup >= 1024 * 1024 {
+        if self.bytes_since_cleanup >= crate::log_retention::CLEANUP_WRITE_BYTES {
             let _ = crate::log_retention::cleanup_current_hour(&self.log_dir);
             self.bytes_since_cleanup = 0;
         }

@@ -416,7 +416,7 @@ React UI ──invoke()──▶ commands/* ──▶ AppState ──▶ storage
 - `window_ctrl.rs` — 窗口 show/hide/destroy（托盘内存管理）、ui_mode 偏好持久化；尺寸常量与前端 `windowLayout.ts` 对应。
 - `url_scheme.rs` — 注册并抢占 `clash://` `sing-box://` `singbox://` 为默认（深链一键导入）。
 - `autostart.rs` — 开机启动（macOS LaunchAgent）。
-- `app_log.rs` / `log_retention.rs` — 自有日志系统（trace~error 分级、panic hook、保留策略）。
+- `app_log.rs` / `log_retention.rs` — 自有日志系统（trace~error 分级、panic hook、滚动保留 7 天、每数据目录 1 GiB 预算）。应用启动恢复有限日志尾部，启停代理和退出均保留历史。清理由启动、定时检查、日志轮转和写入阈值触发，只操作程序管理的日志文件。
 - `error.rs` — `AppError`/`AppResult`。
 
 ### 5.8 commands/ 分层（前端 invoke 的直接实现）

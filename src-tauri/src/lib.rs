@@ -570,9 +570,6 @@ pub fn run() {
                         state.shutdown_runtime();
                     }
                     app_log::flush();
-                    if let Err(error) = app_log::clear() {
-                        eprintln!("[satelite][warn][app_log] exit clear failed: {error}");
-                    }
                 }
                 // macOS Dock / “reopen”: user clicked the app icon while no visible window
                 // (UI destroyed or hidden to tray). Tray already calls show_main; Dock did not.
