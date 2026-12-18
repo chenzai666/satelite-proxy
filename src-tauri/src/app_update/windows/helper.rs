@@ -20,6 +20,9 @@ pub(super) fn command(script: &str) -> Result<Command, String> {
     let mut command = Command::new(executable);
     command
         .current_dir(dir)
+        // A launcher running PowerShell 7 can otherwise supply its module path
+        // to the system Windows PowerShell process.
+        .env_remove("PSModulePath")
         .args([
             "-NoProfile",
             "-NonInteractive",

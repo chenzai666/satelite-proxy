@@ -160,7 +160,7 @@ fn extract_portable(bytes: &[u8], stage: &Path) -> Result<Vec<PayloadFile>, Stri
     let mut payload = Vec::new();
     let mut remaining = MAX_UNPACKED;
     for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).map_err(|_| "读取便携更新包条目失败")?;
+        let entry = zip.by_index(index).map_err(|_| "读取便携更新包条目失败")?;
         let name = entry.name().replace('\\', "/");
         let path = name
             .strip_prefix("Satelite-Portable/")

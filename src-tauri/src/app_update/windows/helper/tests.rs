@@ -67,10 +67,15 @@ try {
     $payload = @()
     $paths = @('satelite-proxy.exe', 'resources/existing.dat', 'resources/new.dat')
     $contents = @('new app', 'new resource', 'added')
+    $digests = @(
+      '3e251d279782d6b3aff8badc87bbb7c56ab11550d8441c03ae951d1c9d759274',
+      'd36ef469389df47a6aea249768c09ae23f1b64850bdeadcf6cc6ce89a9d627a7',
+      '279b8a60f444fa8b6275687ce7e44363d97f72f88e4a3285baf0d9ed812e4061'
+    )
     for ($i = 0; $i -lt $paths.Count; $i++) {
       $file = [IO.Path]::Combine($workspace, "payload-$i")
       [IO.File]::WriteAllText($file, $contents[$i])
-      $payload += @{path=$paths[$i];slot=$i;sha256=(Get-FileHash -LiteralPath $file).Hash}
+      $payload += @{path=$paths[$i];slot=$i;sha256=$digests[$i]}
     }
     $plan = @(Get-PortablePlan $payload $workspace $install)
     if ($attempt -eq 1) {
@@ -136,7 +141,7 @@ function Start-UpdatedApp($AppExe, $InstallRoot) {
 
 try {
   [IO.File]::WriteAllText($package, 'synthetic installer')
-  $digest = (Get-FileHash -LiteralPath $package).Hash
+  $digest = '15244366c52c4aa0cdcfac9520b508b233a185a616b4bb289ef0b43e54663453'
   try { Install-NsisUpdate $workspace $install $appExe ('0' * 64) } catch {}
   if ($script:installerCalls -ne 0) { throw 'Unverified installer would have run' }
   try { Install-NsisUpdate $workspace $install $appExe $digest } catch {}
