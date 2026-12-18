@@ -51,6 +51,17 @@ if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$ver
     and .external_path_rolled_back and .existing_preview_preserved and .normal_backend_read
     and .live_preview_refused' report/migration.json >/dev/null
 fi
+if [[ "$version" == 0.4.4 ]]; then
+  jq -e '.service_status_verified == true' package/build.json >/dev/null
+  jq -e '.application_logs_survived_start_stop and .application_logs_restored_after_reopen
+    and .application_logs_clear_persisted and .service_selection and .service_request_validation
+    and .ip_request_validation and .node_batch and .file_refresh and .live_profile_apply
+    and .dashboard_cards and .network_settings and .dns_hosts_settings and .rules_chains_settings and .core_settings
+    and .desktop_mode_persisted and .node_editor and .diagnostics_bridge' report/backend-smoke.json >/dev/null
+  jq -e '.portable and .installed and .source_unchanged and .locked_source_refused
+    and .external_path_rolled_back and .existing_preview_preserved and .normal_backend_read
+    and .live_preview_refused' report/migration.json >/dev/null
+fi
 if [[ "$sha" != "$test_sha" ]]; then
   git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
   git -C "$GITHUB_WORKSPACE" diff --exit-code "$sha" "$test_sha" -- flutter_ui src-tauri src index.html \
@@ -295,7 +306,9 @@ EOF
   if [[ "$sha" == 52fd7e8d1433bf536e3621b92a33b7aa2d90e1c3 ]]; then
     printf '%s\n\n' '同版本更新：Clash YAML 导入或刷新时兼容带百分号转义的 SS2022 密钥。解码一次后校验标准 Base64 及密钥长度，保留订阅原文。'
   fi
-  if [[ "$sha" == d10ca78f858e8a573784cf1551ceb78b92d94965 ]]; then
+  if [[ "$version" == 0.4.4 ]]; then
+    printf '%s\n\n' '0.4.4 修复 Windows 辅助端口冲突并补充启动失败详情。应用日志和内核日志跨重启保留，按 7 天及每份数据目录 1 GiB 预算轮转。0.4.3 用户可从设置的「内核 → 软件版本」检查并一键更新。'
+  elif [[ "$sha" == d10ca78f858e8a573784cf1551ceb78b92d94965 ]]; then
     printf '%s\n\n' '同版本更新：Windows 自动避让被占用的可选诊断端口，启动失败可查看详情。日志跨重启保留，按最近 7 天和每份数据目录 1 GiB 预算轮转。'
   fi
   cat report/comparison.md
