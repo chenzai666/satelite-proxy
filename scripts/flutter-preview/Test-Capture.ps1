@@ -10,9 +10,34 @@ $null = New-Item -ItemType Directory -Path "$data/data"
 $build = Get-Content -LiteralPath "$out/build.json" -Raw | ConvertFrom-Json
 Assert-Sha256 "$preview/satelite-proxy.exe" $build.backend_exe_sha256
 
+function Get-CapturePorts {
+    for ($offset = 0; $offset -lt 32; $offset++) {
+        $mixed = 42180 + $offset
+        $api = 42220 + $offset
+        # 与 subscription_proxy_port 使用同一公式，连派生端口一起探测。
+        $subscription = 49152 + (($mixed * 31 + $api) % 16384)
+        $listeners = [System.Collections.Generic.List[Net.Sockets.TcpListener]]::new()
+        try {
+            foreach ($port in $mixed, $api, $subscription) {
+                $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+                $listeners.Add($listener)
+                $listener.ExclusiveAddressUse = $true
+                $listener.Start()
+            }
+            return $mixed, $api
+        } catch [Net.Sockets.SocketException] {
+            continue
+        } finally {
+            foreach ($listener in $listeners) { $listener.Stop() }
+        }
+    }
+    throw '接管测试没有找到可用的混合、API 和订阅监听端口。'
+}
+
 $state = Get-Content -LiteralPath "$out/fixture.json" -Raw | ConvertFrom-Json -AsHashtable
-$state.settings.mixed_port = 42180
-$state.settings.api_port = 42190
+$mixedPort, $apiPort = Get-CapturePorts
+$state.settings.mixed_port = $mixedPort
+$state.settings.api_port = $apiPort
 $state.settings.outbound_mode = 'direct'
 $state.settings.capture_mode = 'off'
 $state.settings.tun_enabled = $false
@@ -85,7 +110,7 @@ try {
     $status = Invoke-CaptureRpc 'start'
     $osProxy = Get-ItemProperty -LiteralPath $internet
     if (-not $status.running -or -not $status.system_proxy -or
-        $osProxy.ProxyEnable -ne 1 -or $osProxy.ProxyServer -cne '127.0.0.1:42180') {
+        $osProxy.ProxyEnable -ne 1 -or $osProxy.ProxyServer -cne "127.0.0.1:$mixedPort") {
         throw '系统代理未指向预览混合端口。'
     }
     $results.system_proxy_applied = $true
