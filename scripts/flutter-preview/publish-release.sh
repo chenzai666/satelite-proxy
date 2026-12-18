@@ -295,6 +295,9 @@ EOF
   if [[ "$sha" == 52fd7e8d1433bf536e3621b92a33b7aa2d90e1c3 ]]; then
     printf '%s\n\n' '同版本更新：Clash YAML 导入或刷新时兼容带百分号转义的 SS2022 密钥。解码一次后校验标准 Base64 及密钥长度，保留订阅原文。'
   fi
+  if [[ "$sha" == d10ca78f858e8a573784cf1551ceb78b92d94965 ]]; then
+    printf '%s\n\n' '同版本更新：Windows 自动避让被占用的可选诊断端口，启动失败可查看详情。日志跨重启保留，按最近 7 天和每份数据目录 1 GiB 预算轮转。'
+  fi
   cat report/comparison.md
   printf '\n构建提交 `%s`。验证任务 https://github.com/%s/actions/runs/%s 。\n' "$sha" "$GITHUB_REPOSITORY" "$RELEASE_RUN"
   if [[ "$sha" != "$test_sha" ]]; then
