@@ -1262,7 +1262,7 @@ fn core_log_clear_marker(dir: &Path, prefix: &str) -> PathBuf {
 }
 
 fn previous_core_logs(dir: &Path, prefix: &str, hour: u64) -> Option<Vec<PathBuf>> {
-    let first_retained_hour = hour.saturating_sub(crate::log_retention::RETENTION_HOURS);
+    let first_retained_hour = hour.saturating_sub(crate::log_retention::RETENTION_HOURS - 1);
     let first_visible_hour = match File::open(core_log_clear_marker(dir, prefix)) {
         Ok(file) => {
             let mut cutoff = String::new();
@@ -1284,8 +1284,10 @@ fn previous_core_logs(dir: &Path, prefix: &str, hour: u64) -> Option<Vec<PathBuf
             {
                 return None;
             }
-            let metadata = entry.metadata().ok()?;
-            (metadata.len() > 0).then(|| (file_hour, entry.path()))
+            // Windows may cache the size returned by directory enumeration
+            // while the core's append handle is still open. Read the size
+            // from the file handle when tailing so new output is visible.
+            Some((file_hour, entry.path()))
         })
         .collect();
     files.sort_unstable_by_key(|(file_hour, _)| std::cmp::Reverse(*file_hour));
