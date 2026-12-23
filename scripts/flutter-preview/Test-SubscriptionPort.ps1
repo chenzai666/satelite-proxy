@@ -410,7 +410,10 @@ try {
     try {
         $peer = Receive-LoopbackPeer $blocker 5
         try {
-            if (-not $peer.Client.RemoteEndPoint.Equals($probe.Client.LocalEndPoint)) {
+            $acceptedEndpoint = [Net.IPEndPoint]$peer.Client.RemoteEndPoint
+            $clientEndpoint = [Net.IPEndPoint]$probe.Client.LocalEndPoint
+            if ($acceptedEndpoint.Port -ne $clientEndpoint.Port -or
+                -not $acceptedEndpoint.Address.MapToIPv4().Equals($clientEndpoint.Address.MapToIPv4())) {
                 throw '测试持有的监听未接受预期的回环探测。'
             }
         } finally { $peer.Dispose() }
@@ -418,6 +421,7 @@ try {
     $report.held_listener_untouched = $true
     $report.windows_proxy_unchanged = (Read-WindowsProxy) -ceq $proxyBefore
     if (-not $report.windows_proxy_unchanged) { throw '退出后 Windows 代理设置发生变化。' }
+    Write-Host "原订阅端口 $originalPort 保持监听，导入和刷新均经替代端口 $chosenPort。Mixed=$mixedPort，Clash API=$apiPort。"
     $report.passed = $true
 } catch {
     $report.failure = $_.Exception.Message.Replace($secret, '[已隐藏]')
