@@ -318,8 +318,8 @@ try {
         $active.experimental.clash_api.external_controller -cne "127.0.0.1:$apiPort" -or
         @($active.inbounds | Where-Object { $_.type -eq 'tun' -or $_.listen -cne '127.0.0.1' }).Count -or
         $active.route.final -cne 'direct' -or
-        -not @($active.route.rules | Where-Object { $_.action -ceq 'route' -and
-            $_.outbound -ceq 'proxy' -and 'subscription-in' -cin $_.inbound }).Count) {
+        -not @($active.route.rules | Where-Object { $_['action'] -ceq 'route' -and
+            $_['outbound'] -ceq 'proxy' -and 'subscription-in' -cin $_['inbound'] }).Count) {
         throw '活动配置未保留预期的回环监听、认证和订阅路由。'
     }
 
