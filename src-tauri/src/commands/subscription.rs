@@ -38,6 +38,10 @@ type RefreshSender = watch::Sender<Option<SharedRefreshResult>>;
 static REFRESH_FLIGHTS: OnceLock<Mutex<HashMap<String, RefreshSender>>> = OnceLock::new();
 
 fn active_subscription_proxy(state: &AppState) -> Result<Option<SubscriptionProxy>, String> {
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    if crate::flutter_backend::active() {
+        return Ok(state.preview_subscription_proxy());
+    }
     if !state.is_core_running() {
         return Ok(None);
     }

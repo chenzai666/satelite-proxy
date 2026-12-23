@@ -36,7 +36,7 @@ pub fn service_diag_port(
     })
 }
 
-const SUBSCRIPTION_PROXY_INBOUND_TAG: &str = "subscription-in";
+pub(crate) const SUBSCRIPTION_PROXY_INBOUND_TAG: &str = "subscription-in";
 pub const SUBSCRIPTION_PROXY_USERNAME: &str = "satelite-subscription";
 const PRIVATE_PORT_START: u32 = 49_152;
 const PRIVATE_PORT_COUNT: u32 = 16_384;

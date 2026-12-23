@@ -249,6 +249,8 @@ pub struct Runtime {
     journal_seq: u64,
     /// Wall-clock start of current core session (unix secs).
     core_started_at: Option<i64>,
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    preview_subscription_proxy: Option<crate::services::import::SubscriptionProxy>,
     /// Listen port taken from a user sing-box file (never from settings).
     custom_inbound_port: Option<u16>,
     custom_has_clash_api: bool,
@@ -302,6 +304,8 @@ impl Runtime {
             last_sample_at: None,
             journal_seq: 0,
             core_started_at: None,
+            #[cfg(all(windows, feature = "flutter-preview"))]
+            preview_subscription_proxy: None,
             custom_inbound_port: None,
             custom_has_clash_api: false,
             custom_has_tun: false,
@@ -1030,6 +1034,17 @@ impl Runtime {
         self.api_clone()
     }
 
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    pub(crate) fn preview_subscription_proxy(
+        &mut self,
+    ) -> Option<crate::services::import::SubscriptionProxy> {
+        self.core.poll();
+        if !self.core.is_running() {
+            self.preview_subscription_proxy = None;
+        }
+        self.preview_subscription_proxy.clone()
+    }
+
     /// Generate config, start the active core, optionally enable system proxy.
     pub fn start_proxy(
         &mut self,
@@ -1042,6 +1057,11 @@ impl Runtime {
         self.core.poll();
         if self.core.is_running() {
             return Ok(self.status(store));
+        }
+
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        {
+            self.preview_subscription_proxy = None;
         }
 
         crate::core_selection::prepare_selected_core(app_data_dir, resource_dir, store)?;
@@ -1151,7 +1171,13 @@ impl Runtime {
             store.settings.api_port,
             &store.settings.extra_inbounds,
         );
-        ensure_listen_port_available(subscription_port, "Subscription proxy")?;
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        let preview = crate::flutter_backend::active();
+        #[cfg(not(all(windows, feature = "flutter-preview")))]
+        let preview = false;
+        if !preview {
+            ensure_listen_port_available(subscription_port, "Subscription proxy")?;
+        }
 
         let (bin, _src) = resolve_core_bin(app_data_dir, resource_dir, CoreKind::SingBox);
         let bin = bin.ok_or_else(|| AppError::Core("sing-box binary not found".into()))?;
@@ -1222,8 +1248,6 @@ impl Runtime {
             ensure_listen_port_available(diag_port, "Chain diagnostics")?;
         }
         let service_diag_port = prepare_service_diagnostics(&mut built.value, false);
-        let config_path = write_active_config(app_data_dir, &built)?;
-        let config_ready_ms = total_started.elapsed().as_millis();
         if store.settings.current_node_id.is_none() {
             if let Some(first) = nodes.first() {
                 store.settings.current_node_id = Some(first.id.clone());
@@ -1239,17 +1263,45 @@ impl Runtime {
         if has_chain_diag {
             auxiliary_ports.push(crate::config::DIAG_INBOUND_PORT);
         }
-        self.core.start_with_ports(
-            CoreKind::SingBox,
-            &bin,
-            &config_path,
-            &log_dir,
-            store.settings.mixed_port,
-            Some(store.settings.api_port),
-            &auxiliary_ports,
-            elevated,
-            resource_dir,
-        )?;
+        let launch = |core: &mut CoreManager, built, ports: &[u16]| {
+            let config_path = write_active_config(app_data_dir, built)?;
+            let config_ready_ms = total_started.elapsed().as_millis();
+            core.start_with_ports(
+                CoreKind::SingBox,
+                &bin,
+                &config_path,
+                &log_dir,
+                store.settings.mixed_port,
+                Some(store.settings.api_port),
+                ports,
+                elevated,
+                resource_dir,
+            )?;
+            Ok::<_, AppError>((config_path, config_ready_ms))
+        };
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        let (config_path, config_ready_ms) = if preview {
+            let mut unavailable = HashSet::from([store.settings.api_port, PROBE_FALLBACK_PORT]);
+            if let Some(plan) = &sidecar_plan {
+                unavailable.extend(plan.ports.iter().map(|entry| entry.port));
+            }
+            let mut retries = 3;
+            loop {
+                let selected = select_preview_subscription_port(&mut built.value, &unavailable)?;
+                auxiliary_ports[0] = selected;
+                match launch(&mut self.core, &built, &auxiliary_ports) {
+                    Err(AppError::PreviewPortBusy { port }) if port == selected && retries > 0 => {
+                        unavailable.insert(selected);
+                        retries -= 1;
+                    }
+                    result => break result?,
+                }
+            }
+        } else {
+            launch(&mut self.core, &built, &auxiliary_ports)?
+        };
+        #[cfg(not(all(windows, feature = "flutter-preview")))]
+        let (config_path, config_ready_ms) = launch(&mut self.core, &built, &auxiliary_ports)?;
         let listener_ready_ms = total_started.elapsed().as_millis();
         self.last_config_path = Some(config_path.clone());
         self.last_binary_path = Some(bin.clone());
@@ -1333,6 +1385,22 @@ impl Runtime {
                     return Err(e);
                 }
             }
+        }
+
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        if preview {
+            let port = auxiliary_ports[0];
+            if port != subscription_port {
+                crate::app_log::info(
+                    "subscription",
+                    format!("订阅辅助端口 {subscription_port} 不可用，已切换到 {port}"),
+                );
+            }
+            self.preview_subscription_proxy = Some(crate::services::import::SubscriptionProxy {
+                port,
+                username: crate::config::SUBSCRIPTION_PROXY_USERNAME.into(),
+                password: secret,
+            });
         }
 
         // System proxy is independent — optional on start; prefer UI switch after running.
@@ -2348,6 +2416,10 @@ impl Runtime {
     /// system-proxy state survives the short process replacement. A user
     /// initiated stop must use `stop_proxy`, which restores the OS first.
     fn stop_core(&mut self, _store: &AppStore) -> AppResult<()> {
+        #[cfg(all(windows, feature = "flutter-preview"))]
+        {
+            self.preview_subscription_proxy = None;
+        }
         if let Some(api) = self.api.take() {
             api.deactivate();
         }
@@ -2449,6 +2521,83 @@ impl Default for Runtime {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(all(windows, feature = "flutter-preview"))]
+fn select_preview_subscription_port(
+    config: &mut serde_json::Value,
+    unavailable: &HashSet<u16>,
+) -> AppResult<u16> {
+    use crate::config::SUBSCRIPTION_PROXY_INBOUND_TAG;
+    use serde_json::Value;
+    use std::net::TcpListener;
+
+    let inbounds = config["inbounds"]
+        .as_array_mut()
+        .ok_or_else(|| AppError::Config("缺少 sing-box 入站列表".into()))?;
+    let index = inbounds
+        .iter()
+        .position(|entry| {
+            entry.get("tag").and_then(Value::as_str) == Some(SUBSCRIPTION_PROXY_INBOUND_TAG)
+        })
+        .ok_or_else(|| AppError::Config("缺少订阅代理入站".into()))?;
+    let port_of = |entry: &Value| {
+        entry
+            .get("listen_port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+    };
+    let mut reserved = unavailable.clone();
+    reserved.extend(inbounds.iter().enumerate().filter_map(|(i, entry)| {
+        if i == index {
+            None
+        } else {
+            port_of(entry)
+        }
+    }));
+    if let Some(port) = port_of(&inbounds[index]) {
+        if port != 0 && !reserved.contains(&port) && CoreManager::is_port_free(port) {
+            return Ok(port);
+        }
+    }
+
+    // Ask Windows for an available TCP port. The actual listener belongs to
+    // sing-box; if another process binds it first, startup can retry this lane.
+    for _ in 0..16 {
+        let socket = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = socket.local_addr()?.port();
+        if !reserved.contains(&port) {
+            inbounds[index]["listen_port"] = port.into();
+            return Ok(port);
+        }
+    }
+    Err(AppError::Core("无法为订阅代理分配可用的本机端口".into()))
+}
+
+#[cfg(all(test, windows, feature = "flutter-preview"))]
+#[test]
+fn preview_subscription_port_rewrites_only_its_listener() {
+    use serde_json::json;
+    use std::net::TcpListener;
+
+    let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let preferred = occupied.local_addr().unwrap().port();
+    let mut config = json!({"inbounds": [
+        {"tag":"mixed-in", "listen_port":2080},
+        {"tag":"subscription-in", "listen":"127.0.0.1", "listen_port":preferred},
+        {"tag":"probe-in", "listen_port":26488}
+    ]});
+    let mut reserved = HashSet::from([2090, 26487]);
+    let port = select_preview_subscription_port(&mut config, &reserved).unwrap();
+    assert!(![preferred, 2080, 2090, 26487, 26488].contains(&port));
+    assert_eq!(config["inbounds"][1]["listen_port"], port);
+    assert_eq!(config["inbounds"][1]["listen"], "127.0.0.1");
+    assert_eq!(config["inbounds"][0]["listen_port"], 2080);
+    assert_eq!(config["inbounds"][2]["listen_port"], 26488);
+
+    reserved.insert(port);
+    let retry = select_preview_subscription_port(&mut config, &reserved).unwrap();
+    assert_ne!(retry, port);
 }
 
 /// 仅处理应用生成的配置。诊断是可选能力，端口冲突时去掉完整诊断通道，

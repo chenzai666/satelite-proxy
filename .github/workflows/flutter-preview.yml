@@ -101,6 +101,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/flutter-preview/Test-MihomoPath.ps1 -WorkDir $env:PREVIEW_WORK
 
+      - name: 验证订阅辅助端口自动避让
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./scripts/flutter-preview/Test-SubscriptionPort.ps1 -WorkDir $env:PREVIEW_WORK
+
       - name: 预取并校验 Flutter 安装器的 NSIS 工具
         id: installer_tool
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

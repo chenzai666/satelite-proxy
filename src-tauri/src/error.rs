@@ -37,6 +37,10 @@ pub enum AppError {
 
     #[error("core error: {0}")]
     Core(String),
+
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    #[error("core error: 端口 {port} 已被占用")]
+    PreviewPortBusy { port: u16 },
 }
 
 pub type AppResult<T> = Result<T, AppError>;

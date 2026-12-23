@@ -1612,6 +1612,21 @@ impl AppState {
         self.probe_route_epoch.load(Ordering::Acquire)
     }
 
+    #[cfg(all(windows, feature = "flutter-preview"))]
+    pub(crate) fn preview_subscription_proxy(
+        &self,
+    ) -> Option<crate::services::import::SubscriptionProxy> {
+        let epoch = self.preview_service_route_epoch();
+        if self.is_core_transitioning() {
+            return None;
+        }
+        let mut runtime = self.lock_runtime();
+        if self.is_core_transitioning() || epoch != self.preview_service_route_epoch() {
+            return None;
+        }
+        runtime.preview_subscription_proxy()
+    }
+
     fn cache_status(&self, status: &ProxyStatus) {
         let mut status = status.clone();
         if !status.running {

@@ -360,7 +360,7 @@ impl CoreManager {
                     return Ok(());
                 }
             }
-            return Err(AppError::Core(format!("端口 {port} 已被占用")));
+            return Err(AppError::PreviewPortBusy { port });
         }
         let mut killed = kill_listeners_on_port(port);
 
