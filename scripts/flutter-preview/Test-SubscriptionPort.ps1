@@ -363,7 +363,18 @@ try {
         $stream.Write($request, 0, $request.Length)
         $reader = [IO.StreamReader]::new($stream)
         try {
-            if ($reader.ReadLine() -cnotmatch '^HTTP/1\.[01] 407(?: |$)') { throw '订阅端口未拒绝匿名 HTTP 请求。' }
+            $responseLine = $null
+            try {
+                $responseLine = $reader.ReadLine()
+            } catch {
+                # sing-box can close an unauthenticated mixed connection without a 407.
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -isnot [Net.Sockets.SocketException] -or
+                    $cause.SocketErrorCode -ne [Net.Sockets.SocketError]::ConnectionReset) { throw }
+            }
+            if ($null -ne $responseLine -and $responseLine -cnotmatch '^HTTP/1\.[01] 407(?: |$)') {
+                throw '订阅端口未拒绝匿名 HTTP 请求。'
+            }
         } finally { $reader.Dispose() }
     } finally { $unauthenticated.Dispose() }
     $report.subscription_rejects_unauthenticated = $true
