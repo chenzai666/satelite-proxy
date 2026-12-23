@@ -66,7 +66,7 @@ pub fn detect_platform() -> AppResult<CorePlatform> {
 }
 
 pub fn core_dir(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join("bin")
+    crate::install_storage::runtime_root(app_data_dir).join("bin")
 }
 
 /// mihomo home directory (`-d`): hosts its `Country.mmdb` + `geosite.dat`
@@ -74,7 +74,7 @@ pub fn core_dir(app_data_dir: &Path) -> PathBuf {
 /// MetaCubeX .mrs format and would collide with Xray's v2ray-format
 /// `bin/geosite.dat` of the same name.
 pub fn mihomo_home_dir(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join("mihomo")
+    crate::install_storage::runtime_root(app_data_dir).join("mihomo")
 }
 
 /// User-managed binary path (download / update target).

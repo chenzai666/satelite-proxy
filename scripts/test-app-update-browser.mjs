@@ -32,14 +32,14 @@ try {
   await update.click();
   assert.deepEqual(await page.evaluate(() => window.coreFixture.appUpdate.checks), [{ force: false }, { force: true }]);
   const confirmation = await page.evaluate(() => window.coreFixture.appUpdate.confirmations.at(-1));
-  assert.match(confirmation.message, /1\.0\.50.*退出并重启.*代理连接会中断/);
+  assert.match(confirmation.message, /1\.0\.51.*退出并重启.*代理连接会中断/);
   assert.equal(confirmation.kind, "warning");
   assert.deepEqual(await page.evaluate(() => window.coreFixture.appUpdate.installs), []);
 
   await page.evaluate(() => { window.coreFixture.appUpdate.dialogReply = "Ok"; });
   await update.click();
   await appCard.getByRole("status").getByText("正在下载并准备更新…").waitFor();
-  assert.deepEqual(await page.evaluate(() => window.coreFixture.appUpdate.installs), [{ version: "1.0.50" }]);
+  assert.deepEqual(await page.evaluate(() => window.coreFixture.appUpdate.installs), [{ version: "1.0.51" }]);
   assert.equal(await update.isDisabled(), true);
   assert.equal(await check.isDisabled(), true);
   assert.equal(await releases.isEnabled(), true);
@@ -74,8 +74,8 @@ try {
     "&platform=linux-amd64",
     "&platform=darwin-arm64",
     "&platform=windows-arm64",
-    "&latest=1.0.50-rc.1",
-    "&latest=1.0.49&available=false",
+    "&latest=1.0.51-rc.1",
+    "&latest=1.0.50&available=false",
   ]) {
     await page.goto(fixtureUrl + params);
     await openVersionTab();

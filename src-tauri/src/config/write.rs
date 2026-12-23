@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn config_dir(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join("config")
+    crate::install_storage::runtime_root(app_data_dir).join("config")
 }
 
 pub fn active_config_path(app_data_dir: &Path) -> PathBuf {

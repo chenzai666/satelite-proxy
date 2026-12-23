@@ -11,6 +11,7 @@ mod core;
 mod core_selection;
 mod domain;
 mod error;
+mod install_storage;
 mod log_listener;
 mod log_retention;
 mod portable;
@@ -119,6 +120,10 @@ pub async fn download_core_to(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if let Some(code) = install_storage::verify_in_ci() {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "windows")]
     if let Some(code) = uwp_loopback::try_run_helper() {
         std::process::exit(code);
@@ -167,6 +172,12 @@ pub fn run() {
                 "app",
                 format!("Satelite {} starting", app.package_info().version),
             );
+            #[cfg(windows)]
+            if let Err(error) = install_storage::activate(&dir) {
+                app_log::error("storage", format!("初始化安装目录中的运行数据失败：{error}"));
+                show_startup_failure(app, error, Some(&dir));
+                return Ok(());
+            }
             let resource_dir = app.path().resource_dir().ok();
             let app_state = match AppState::load(dir.clone(), resource_dir) {
                 Ok(state) => state,

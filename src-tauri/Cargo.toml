@@ -1,6 +1,6 @@
 [package]
 name = "satelite-proxy"
-version = "1.0.50"
+version = "1.0.51"
 description = "Satelite — lightweight sing-box desktop client"
 authors = ["chenzai666"]
 edition = "2021"
@@ -49,10 +49,13 @@ core-foundation-sys = "0.8"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+dunce = "1.0.5"
 png = "0.18.1"
 # Same windows crate tauri already depends on (version-unified, no extra copy);
-# adds the NT process-table query used by core::memory's RSS probe.
+# used by the process probes and private installed-data directories.
 windows = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Wdk_System_SystemInformation",
     "Win32_System_WindowsProgramming",
     "Win32_System_Registry",
@@ -64,4 +67,9 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
 ] }

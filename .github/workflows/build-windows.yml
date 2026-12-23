@@ -82,6 +82,15 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           ./scripts/test-windows-app-installer-update.ps1 -Installer "src-tauri/target/release/bundle/nsis/Satelite_${version}_x64-setup.exe"
 
+      - name: 验证正式版升级时迁移运行目录
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/test-windows-install-storage.ps1 -Installer "src-tauri/target/release/bundle/nsis/Satelite_${version}_x64-setup.exe"
+
       - name: 确认弹窗安全回归测试
         shell: pwsh
         run: node --test scripts/test-confirm-action.mjs scripts/test-rules-input.mjs scripts/test-node-clipboard.mjs scripts/test-node-groups.mjs scripts/test-node-shortcuts.mjs scripts/test-mihomo-node-selection.mjs scripts/test-node-latency-state.mjs scripts/test-qr-import.mjs scripts/test-traffic-stats.mjs scripts/test-config-format-labels.mjs scripts/test-core-selection.mjs scripts/test-dashboard-rate.mjs scripts/test-service-status.mjs scripts/test-ip-lookup-cache.mjs

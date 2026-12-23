@@ -26,6 +26,8 @@ pub use dns_files::dump_dns_rules_file;
 pub use mihomo::{build_mihomo_config, build_mihomo_sidecar_config};
 pub use punycode::to_ascii_domain;
 pub use rule_files::{dump_rule_set_files, remove_rule_set_files};
+#[cfg(windows)]
+pub(crate) use write::config_dir;
 pub use write::{
     active_config_path, active_yaml_config_path, raw_subscription_path, read_raw_subscription,
     remove_custom_config, remove_raw_subscription, write_active_config, write_active_yaml_config,

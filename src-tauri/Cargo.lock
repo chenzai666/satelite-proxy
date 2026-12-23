@@ -3328,11 +3328,12 @@ dependencies = [
 
 [[package]]
 name = "satelite-proxy"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
  "core-foundation-sys",
+ "dunce",
  "flate2",
  "hex",
  "hyper-util",

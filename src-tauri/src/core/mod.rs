@@ -33,6 +33,8 @@ pub use download::{
 };
 #[cfg(test)]
 pub use paths::find_bundled_core;
+#[cfg(windows)]
+pub(crate) use paths::{core_dir, mihomo_home_dir};
 pub use paths::{
     active_core_version, bundled_core_version, detect_platform, inspect_core_bin,
     reset_core_to_bundled, resolve_core_bin, CoreSource,
