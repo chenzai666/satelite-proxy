@@ -154,6 +154,14 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::service_route::live_tests:: -- --ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: 正式版订阅辅助端口真实内核回归
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:TAURI_CONFIG = Get-Content src-tauri/tauri.singbox-windows.conf.json -Raw
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib runtime::subscription_port_live_tests:: -- --ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Windows 剪贴板 Unicode 回归测试
         shell: pwsh
         run: |

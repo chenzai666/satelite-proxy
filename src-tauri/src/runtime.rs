@@ -21,6 +21,7 @@ use crate::domain::{
 };
 use crate::error::{AppError, AppResult};
 use crate::proxy::{create_system_proxy, SystemProxy, SystemProxySnapshot};
+use crate::services::import::SubscriptionProxy;
 use crate::storage::AppStore;
 use crate::traffic_stats::{ClassifiedTotals, TrafficAccounting, TrafficBreakdown};
 use serde::Serialize;
@@ -249,6 +250,7 @@ pub struct Runtime {
     journal_seq: u64,
     /// Wall-clock start of current core session (unix secs).
     core_started_at: Option<i64>,
+    subscription_proxy: Option<SubscriptionProxy>,
     /// Listen port taken from a user sing-box file (never from settings).
     custom_inbound_port: Option<u16>,
     custom_has_clash_api: bool,
@@ -302,6 +304,7 @@ impl Runtime {
             last_sample_at: None,
             journal_seq: 0,
             core_started_at: None,
+            subscription_proxy: None,
             custom_inbound_port: None,
             custom_has_clash_api: false,
             custom_has_tun: false,
@@ -1030,6 +1033,14 @@ impl Runtime {
         self.api_clone()
     }
 
+    pub(crate) fn subscription_proxy(&mut self) -> Option<SubscriptionProxy> {
+        self.core.poll();
+        if !self.core.is_running() {
+            self.subscription_proxy = None;
+        }
+        self.subscription_proxy.clone()
+    }
+
     /// Generate config, start the active core, optionally enable system proxy.
     pub fn start_proxy(
         &mut self,
@@ -1043,6 +1054,7 @@ impl Runtime {
         if self.core.is_running() {
             return Ok(self.status(store));
         }
+        self.subscription_proxy = None;
 
         crate::core_selection::prepare_selected_core(app_data_dir, resource_dir, store)?;
 
@@ -1146,12 +1158,11 @@ impl Runtime {
                 "Inbound",
             )?;
         }
-        let subscription_port = subscription_proxy_port(
+        let preferred_subscription_port = subscription_proxy_port(
             store.settings.mixed_port,
             store.settings.api_port,
             &store.settings.extra_inbounds,
         );
-        ensure_listen_port_available(subscription_port, "Subscription proxy")?;
 
         let (bin, _src) = resolve_core_bin(app_data_dir, resource_dir, CoreKind::SingBox);
         let bin = bin.ok_or_else(|| AppError::Core("sing-box binary not found".into()))?;
@@ -1208,7 +1219,6 @@ impl Runtime {
             let diag_port = crate::config::DIAG_INBOUND_PORT;
             let configured_collision = store.settings.mixed_port == diag_port
                 || store.settings.api_port == diag_port
-                || subscription_port == diag_port
                 || store
                     .settings
                     .extra_inbounds
@@ -1222,34 +1232,54 @@ impl Runtime {
             ensure_listen_port_available(diag_port, "Chain diagnostics")?;
         }
         let service_diag_port = prepare_service_diagnostics(&mut built.value, false);
-        let config_path = write_active_config(app_data_dir, &built)?;
-        let config_ready_ms = total_started.elapsed().as_millis();
-        if store.settings.current_node_id.is_none() {
-            if let Some(first) = nodes.first() {
-                store.settings.current_node_id = Some(first.id.clone());
-            }
-        }
 
         let log_dir = app_data_dir.join("logs");
         // TUN creates utun + routes → macOS setuid sing-box / Windows UAC.
         let elevated = store.settings.tun_enabled;
-        let mut auxiliary_ports = vec![subscription_port, probe.port];
+        let mut auxiliary_ports = vec![probe.port];
         auxiliary_ports.extend(service_diag_port);
         auxiliary_ports.extend(store.settings.extra_inbounds.iter().map(|inb| inb.port));
         if has_chain_diag {
             auxiliary_ports.push(crate::config::DIAG_INBOUND_PORT);
         }
-        self.core.start_with_ports(
-            CoreKind::SingBox,
-            &bin,
-            &config_path,
-            &log_dir,
-            store.settings.mixed_port,
-            Some(store.settings.api_port),
-            &auxiliary_ports,
-            elevated,
-            resource_dir,
-        )?;
+        let mut reserved = HashSet::from([
+            store.settings.api_port,
+            DIAG_INBOUND_PORT,
+            PROBE_FALLBACK_PORT,
+        ]);
+        if let Some(plan) = &sidecar_plan {
+            reserved.extend(plan.ports.iter().map(|entry| entry.port));
+        }
+        let mut retries = 3;
+        let (config_path, config_ready_ms, subscription_port) = loop {
+            let port = select_subscription_port(&mut built.value, &reserved)?;
+            let config_path = write_active_config(app_data_dir, &built)?;
+            let config_ready_ms = total_started.elapsed().as_millis();
+            if store.settings.current_node_id.is_none() {
+                store.settings.current_node_id = nodes.first().map(|node| node.id.clone());
+            }
+            match self.core.start_with_ports(
+                CoreKind::SingBox,
+                &bin,
+                &config_path,
+                &log_dir,
+                store.settings.mixed_port,
+                Some(store.settings.api_port),
+                &auxiliary_ports,
+                Some(port),
+                elevated,
+                resource_dir,
+            ) {
+                Err(AppError::SubscriptionPortBusy(busy)) if busy == port && retries > 0 => {
+                    reserved.insert(port);
+                    retries -= 1;
+                }
+                result => {
+                    result?;
+                    break (config_path, config_ready_ms, port);
+                }
+            }
+        };
         let listener_ready_ms = total_started.elapsed().as_millis();
         self.last_config_path = Some(config_path.clone());
         self.last_binary_path = Some(bin.clone());
@@ -1334,6 +1364,15 @@ impl Runtime {
                 }
             }
         }
+
+        if subscription_port != preferred_subscription_port {
+            crate::app_log::info("subscription", format!("订阅辅助端口 {preferred_subscription_port} 不可用，已切换到 {subscription_port}"));
+        }
+        self.subscription_proxy = Some(SubscriptionProxy {
+            port: subscription_port,
+            username: crate::config::SUBSCRIPTION_PROXY_USERNAME.into(),
+            password: secret,
+        });
 
         // System proxy is independent — optional on start; prefer UI switch after running.
         if enable_system_proxy {
@@ -1433,6 +1472,7 @@ impl Runtime {
             first,
             None,
             &rest,
+            None,
             false,
             resource_dir,
         ) {
@@ -1619,6 +1659,7 @@ impl Runtime {
                 .iter()
                 .map(|inb| inb.port)
                 .collect::<Vec<_>>(),
+            None,
             elevated,
             resource_dir,
         )?;
@@ -1842,6 +1883,7 @@ impl Runtime {
             store.settings.mixed_port,
             Some(store.settings.api_port),
             &service_auxiliary_ports,
+            None,
             elevated,
             resource_dir,
         )?;
@@ -2024,6 +2066,7 @@ impl Runtime {
             insight.inbound_port.unwrap_or(0),
             insight.clash_api_port,
             &[],
+            None,
             elevated,
             resource_dir,
         )?;
@@ -2126,6 +2169,7 @@ impl Runtime {
             insight.inbound_port.unwrap_or(0),
             insight.clash_api_port,
             &[],
+            None,
             elevated,
             resource_dir,
         )?;
@@ -2224,6 +2268,7 @@ impl Runtime {
             insight.inbound_port.unwrap_or(0),
             None,
             &[],
+            None,
             elevated,
             resource_dir,
         )?;
@@ -2348,6 +2393,7 @@ impl Runtime {
     /// system-proxy state survives the short process replacement. A user
     /// initiated stop must use `stop_proxy`, which restores the OS first.
     fn stop_core(&mut self, _store: &AppStore) -> AppResult<()> {
+        self.subscription_proxy = None;
         if let Some(api) = self.api.take() {
             api.deactivate();
         }
@@ -2408,6 +2454,7 @@ impl Runtime {
     /// Returns true when no owned OS proxy remains and the ownership marker
     /// can be cleared safely.
     pub fn shutdown(&mut self) -> bool {
+        self.subscription_proxy = None;
         let proxy_cleared = if self.system_proxy_on {
             match self.system_proxy.disable(self.proxy_snapshot.as_ref()) {
                 Ok(()) => {
@@ -2450,6 +2497,56 @@ impl Default for Runtime {
         Self::new()
     }
 }
+
+fn select_subscription_port(
+    config: &mut serde_json::Value,
+    unavailable: &HashSet<u16>,
+) -> AppResult<u16> {
+    use crate::config::SUBSCRIPTION_PROXY_INBOUND_TAG;
+    use serde_json::Value;
+    use std::net::TcpListener;
+
+    let inbounds = config["inbounds"]
+        .as_array_mut()
+        .ok_or_else(|| AppError::Config("缺少 sing-box 入站列表".into()))?;
+    let index = inbounds
+        .iter()
+        .position(|entry| entry["tag"] == SUBSCRIPTION_PROXY_INBOUND_TAG)
+        .ok_or_else(|| AppError::Config("缺少订阅代理入站".into()))?;
+    let port_of = |entry: &Value| {
+        entry["listen_port"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+    };
+    let mut reserved = unavailable.clone();
+    reserved.extend(
+        inbounds
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .filter_map(|(_, entry)| port_of(entry)),
+    );
+    if let Some(port) = port_of(&inbounds[index]) {
+        if port != 0 && !reserved.contains(&port) && CoreManager::is_port_free(port) {
+            return Ok(port);
+        }
+    }
+
+    // Ask the OS for a bindable loopback port. The core performs the final bind.
+    for _ in 0..16 {
+        let socket = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = socket.local_addr()?.port();
+        if !reserved.contains(&port) {
+            inbounds[index]["listen_port"] = port.into();
+            return Ok(port);
+        }
+    }
+    Err(AppError::Core("无法为订阅代理分配可用的本机端口".into()))
+}
+
+#[cfg(all(test, windows))]
+#[path = "runtime/subscription_port_live_tests.rs"]
+mod subscription_port_live_tests;
 
 /// 仅处理应用生成的配置。诊断是可选能力，端口冲突时去掉完整诊断通道，
 /// 保留业务入站、分流规则和用户选择；不让辅助检查阻止代理启动。

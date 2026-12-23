@@ -10,6 +10,7 @@ mod server_dns;
 mod write;
 mod xray;
 
+pub(crate) use builder::SUBSCRIPTION_PROXY_INBOUND_TAG;
 pub use builder::{
     apply_udp_node_compatibility, build_singbox_config, build_singbox_config_with_chain_context,
     build_singbox_config_with_connection_policy, build_singbox_probe_config,

@@ -362,6 +362,8 @@ impl CoreManager {
     /// - **macOS**: one-time setuid on the core binary (`chown root:admin` + `chmod +sx`),
     ///   then normal sidecar spawn (euid root, ruid user — parent can kill).
     /// - **Windows**: UAC-elevate the core directly.
+    /// `subscription_port` is replaceable. Conflicts on it are returned to
+    /// the caller for reallocation without terminating the listener.
     pub fn start_with_ports(
         &mut self,
         kind: CoreKind,
@@ -371,6 +373,7 @@ impl CoreManager {
         mixed_port: u16,
         api_port: Option<u16>,
         extra_ports: &[u16],
+        subscription_port: Option<u16>,
         elevated: bool,
         resource_dir: Option<&Path>,
     ) -> AppResult<()> {
@@ -382,6 +385,7 @@ impl CoreManager {
             mixed_port,
             api_port,
             extra_ports,
+            subscription_port,
             elevated,
             resource_dir,
         ) {
@@ -405,11 +409,23 @@ impl CoreManager {
                         mixed_port,
                         api_port,
                         extra_ports,
+                        subscription_port,
                         elevated,
                         resource_dir,
                     );
                 }
                 Err(error)
+            }
+            Err(AppError::Core(detail)) => {
+                if let Some(port) = subscription_port.filter(|&port| {
+                    !self.is_running()
+                        && self.pid().is_none()
+                        && detail.contains(&format!("listen tcp 127.0.0.1:{port}: bind:"))
+                        && !Self::is_port_free(port)
+                }) {
+                    return Err(AppError::SubscriptionPortBusy(port));
+                }
+                Err(AppError::Core(detail))
             }
             other => other,
         }
@@ -425,6 +441,7 @@ impl CoreManager {
         mixed_port: u16,
         api_port: Option<u16>,
         extra_ports: &[u16],
+        subscription_port: Option<u16>,
         elevated: bool,
         _resource_dir: Option<&Path>,
     ) -> AppResult<()> {
@@ -463,14 +480,18 @@ impl CoreManager {
             }
         }
         for &p in extra_ports {
-            if p != 0 && !ports.contains(&p) {
+            if p != 0 && Some(p) != subscription_port && !ports.contains(&p) {
                 ports.push(p);
             }
+        }
+        if let Some(port) = subscription_port.filter(|&port| !Self::is_port_free(port)) {
+            return Err(AppError::SubscriptionPortBusy(port));
         }
         if !ports.is_empty() {
             Self::ensure_ports_free(&ports, port_residue_wait)?;
         }
         self.owned_ports = ports.clone();
+        self.owned_ports.extend(subscription_port);
 
         #[cfg(target_os = "macos")]
         if elevated {
@@ -516,6 +537,9 @@ impl CoreManager {
             if !Self::is_port_free(p) && port_has_listener(p) {
                 Self::force_free_port(p, Duration::from_millis(2000))?;
             }
+        }
+        if let Some(port) = subscription_port.filter(|&port| !Self::is_port_free(port)) {
+            return Err(AppError::SubscriptionPortBusy(port));
         }
 
         fs::create_dir_all(log_dir).map_err(|e| AppError::Core(format!("create log dir: {e}")))?;

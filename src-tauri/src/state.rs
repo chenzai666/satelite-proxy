@@ -1443,6 +1443,18 @@ impl AppState {
         self.core_transitioning.load(Ordering::Acquire)
     }
 
+    pub(crate) fn subscription_proxy(&self) -> Option<crate::services::import::SubscriptionProxy> {
+        let epoch = self.probe_route_epoch.load(Ordering::Acquire);
+        if self.is_core_transitioning() {
+            return None;
+        }
+        let mut runtime = self.lock_runtime();
+        if self.is_core_transitioning() || self.probe_route_epoch.load(Ordering::Acquire) != epoch {
+            return None;
+        }
+        runtime.subscription_proxy()
+    }
+
     /// The connection journal is best-effort and high-frequency. It must never
     /// queue behind a core transition; another snapshot will arrive shortly.
     pub fn try_clash_api_clone(&self) -> Option<crate::api::ClashApi> {

@@ -37,6 +37,9 @@ pub enum AppError {
 
     #[error("core error: {0}")]
     Core(String),
+
+    #[error("core error: 订阅辅助端口 {0} 无法绑定")]
+    SubscriptionPortBusy(u16),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
