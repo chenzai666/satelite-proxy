@@ -75,7 +75,9 @@ if [[ "$version" == 0.4.6 ]]; then
     .name == "验证订阅辅助端口自动避让" and .conclusion == "success"))' <<< "$jobs" >/dev/null
   jq -e --arg backend "$(jq -er .backend_exe_sha256 package/build.json)" '
     .passed and .backend_sha256 == $backend and .mixed_port == 2080 and .api_port == 2090
-    and .original_subscription_port == 50186 and (.chosen_subscription_port | IN(2080, 2090, 50186) | not)
+    and .original_subscription_port == 50186
+    and (.chosen_subscription_port | type == "number" and . > 0 and . <= 65535 and (IN(2080, 2090, 50186) | not))
+    and .mixed_socks_usable and .api_authenticated
     and .profiles_import_url and .profiles_refresh and .subscription_rejects_unauthenticated
     and .held_listener_untouched and .windows_proxy_unchanged and .backend_exited and .core_exited
   ' report/subscription-port-smoke.json >/dev/null

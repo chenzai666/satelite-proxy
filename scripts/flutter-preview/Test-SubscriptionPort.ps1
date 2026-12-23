@@ -92,7 +92,7 @@ function Receive-LoopbackPeer([Net.Sockets.TcpListener]$Listener, [int]$TimeoutS
 function Connect-LoopbackPeer([int]$Port) {
     $peer = [Net.Sockets.TcpClient]::new()
     try {
-        $peer.ConnectAsync($loopback, $Port).WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
+        $null = $peer.ConnectAsync($loopback, $Port).WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
         $peer.ReceiveTimeout = 5000
         $peer.SendTimeout = 5000
         return $peer
