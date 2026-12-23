@@ -1263,7 +1263,7 @@ impl Runtime {
         if has_chain_diag {
             auxiliary_ports.push(crate::config::DIAG_INBOUND_PORT);
         }
-        let launch = |core: &mut CoreManager, built, ports: &[u16]| {
+        let launch = |core: &mut CoreManager, built: &crate::config::BuiltConfig, ports: &[u16]| {
             let config_path = write_active_config(app_data_dir, built)?;
             let config_ready_ms = total_started.elapsed().as_millis();
             core.start_with_ports(

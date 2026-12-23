@@ -10,6 +10,7 @@ mod server_dns;
 mod write;
 mod xray;
 
+pub(crate) use builder::BuiltConfig;
 #[cfg(all(windows, feature = "flutter-preview"))]
 pub(crate) use builder::SUBSCRIPTION_PROXY_INBOUND_TAG;
 pub use builder::{
