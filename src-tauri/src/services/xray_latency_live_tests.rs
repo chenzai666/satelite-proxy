@@ -4,6 +4,8 @@
 //! cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::live_protocol_tests::live_delegated_protocols_probe_and_cleanup -- --ignored --exact --nocapture --test-threads=1
 //! 服务端参数核对自 SagerNet/sing-box v1.13.15 的 option/{tuic,hysteria2,anytls}.go
 //! 及 protocol/{tuic,hysteria2,anytls}/inbound.go；TUIC/HY2 使用真实 UDP/QUIC。
+//! 新版 Xray 测试单独执行。先设置 SATELITE_XRAY_COMPAT_BIN 为固定 26.12.22 的绝对路径。
+//! cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::live_protocol_tests::live_modern_xray_vless_reality_proxy_and_probe -- --ignored --exact --nocapture --test-threads=1
 
 use super::*;
 use crate::domain::{Protocol, ProtocolConfig, TlsConfig};
@@ -76,8 +78,13 @@ impl TestCertificate {
 
 impl Drop for TestCertificate {
     fn drop(&mut self) {
-        // 仅删除本测试 create_dir 成功创建的随机目录，不操作系统信任库。
-        let _ = std::fs::remove_dir_all(&self.directory);
+        // 只清理合成证书、私钥和空目录，不操作信任库或目录中的其他文件。
+        for path in [&self.cert, &self.key] {
+            if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let _ = std::fs::remove_dir(&self.directory);
     }
 }
 
@@ -575,4 +582,324 @@ fn live_delegated_protocols_probe_and_cleanup() {
     let certificate_directory = certificate.directory.clone();
     drop(certificate);
     assert!(!certificate_directory.exists(), "测试证书和私钥已清理");
+}
+
+#[cfg(windows)]
+fn modern_xray_cli(bin: &Path, subcommand: &str) -> String {
+    let output = Command::new(bin)
+        .arg(subcommand)
+        .stdin(Stdio::null())
+        .output()
+        .expect("运行固定 Xray 测试资源");
+    assert!(output.status.success(), "xray {subcommand} 执行失败");
+    String::from_utf8(output.stdout).expect("Xray CLI 输出应为 UTF-8")
+}
+
+#[cfg(windows)]
+fn start_reality_cover(certificate: &TestCertificate) -> (ProbeChild, SocketAddr) {
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reservation.local_addr().unwrap();
+    let mut command = Command::new(find_openssl());
+    command
+        .args(["s_server", "-accept"])
+        .arg(address.to_string())
+        .args(["-cert", "localhost.crt", "-key", "localhost.key"])
+        .args(["-tls1_3", "-groups", "X25519", "-alpn", "h2,http/1.1"])
+        .args(["-www", "-ign_eof"])
+        .current_dir(&certificate.directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    drop(reservation);
+    let mut process = ProbeChild {
+        child: command.spawn().expect("启动 CI 回环 TLS 目标"),
+        feeder: None,
+        readers: Vec::new(),
+        diagnostics: Arc::new(Mutex::new(Diagnostics::default())),
+    };
+    crate::core::job::ensure_child_killed_on_parent_exit(process.child.id())
+        .expect("绑定 CI TLS 子进程生命周期");
+    let stderr = process.child.stderr.take().unwrap();
+    process
+        .readers
+        .push(collect_diagnostics(stderr, process.diagnostics.clone()));
+    eprintln!(
+        "CI REALITY TLS 目标 PID={} at {:?}",
+        process.child.id(),
+        SystemTime::now()
+    );
+    wait_ready(&mut process, address);
+    (process, address)
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "仅 Windows Actions：需要固定 Xray 26.12.22 和 openssl"]
+fn live_modern_xray_vless_reality_proxy_and_probe() {
+    use crate::domain::{AutoSelectMode, OutboundMode, Transport};
+
+    assert_eq!(std::env::var("CI").as_deref(), Ok("true"));
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    let bin = PathBuf::from(
+        std::env::var_os("SATELITE_XRAY_COMPAT_BIN").expect("必须预取固定 Xray 26.12.22"),
+    );
+    assert!(
+        bin.is_absolute() && bin.is_file(),
+        "需要 Xray 可执行文件的绝对路径"
+    );
+    let version = modern_xray_cli(&bin, "version");
+    assert!(
+        version.starts_with("Xray 26.12.22 "),
+        "需要 Xray 26.12.22，实际为 {:?}",
+        version.lines().next()
+    );
+    let keys = modern_xray_cli(&bin, "x25519");
+    let fixture_key = |label| {
+        keys.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .map(str::trim)
+            .filter(|key| key.len() == 43)
+            .expect("读取 Xray 为本次夹具生成的 X25519 密钥")
+    };
+    let private_key = fixture_key("PrivateKey:");
+    let public_key = fixture_key("Password (PublicKey):");
+    let short_id = "0123456789ab";
+
+    let certificate = TestCertificate::generate();
+    let (mut cover, cover_address) = start_reality_cover(&certificate);
+    let normal = HttpTarget::start("modern-xray-normal");
+    let independent = HttpTarget::start("modern-xray-independent");
+    let normal_stopped = HttpTarget::start("modern-xray-normal-stopped");
+    let independent_stopped = HttpTarget::start("modern-xray-independent-stopped");
+    let allowed_ports = [
+        normal.address.port(),
+        independent.address.port(),
+        normal_stopped.address.port(),
+        independent_stopped.address.port(),
+    ];
+
+    let server_port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_address = server_port.local_addr().unwrap();
+    let server_config = json!({
+        "log": {"loglevel": "warning"},
+        "inbounds": [{
+            "tag": "fixture-reality",
+            "listen": "127.0.0.1", "port": server_address.port(), "protocol": "vless",
+            "settings": {"decryption": "none", "users": [{"id": TEST_UUID}]},
+            "streamSettings": {
+                "network": "raw", "security": "reality",
+                "realitySettings": {
+                    "target": cover_address.to_string(), "serverNames": ["localhost"],
+                    "privateKey": private_key, "shortIds": [short_id]
+                }
+            }
+        }],
+        "outbounds": [
+            {"protocol": "blackhole", "tag": "block"},
+            {"protocol": "freedom", "tag": "fixture-http"}
+        ],
+        "routing": {
+            "rules": [{
+                "type": "field", "inboundTag": ["fixture-reality"], "network": "tcp",
+                "ip": ["127.0.0.1/32"],
+                "port": allowed_ports.map(|port| port.to_string()).join(","),
+                "outboundTag": "fixture-http"
+            }]
+        }
+    });
+    drop(server_port);
+    let mut server = spawn_core_probe(CoreKind::Xray, &bin, server_config).unwrap();
+    eprintln!(
+        "CI VLESS 服务端 PID={} at {:?}",
+        server.child.id(),
+        SystemTime::now()
+    );
+    wait_ready(&mut server, server_address);
+
+    let node = ProxyNode {
+        id: "ci-modern-vless-reality".into(),
+        name: "CI VLESS REALITY".into(),
+        protocol: Protocol::Vless,
+        server: server_address.ip().to_string(),
+        port: server_address.port(),
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("localhost".into()),
+            utls_fingerprint: Some("chrome".into()),
+            reality_public_key: Some(public_key.into()),
+            reality_short_id: Some(short_id.into()),
+            ..TlsConfig::default()
+        }),
+        transport: Some(Transport::Tcp),
+        udp: None,
+        config: ProtocolConfig::Vless {
+            uuid: TEST_UUID.into(),
+            flow: None,
+            packet_encoding: "xudp".into(),
+        },
+        source: None,
+        raw: None,
+        latency_ms: None,
+        latency_at: None,
+        server_dns: None,
+    };
+    assert_eq!(probe_kind(&node), CoreKind::Xray);
+    // VMess 只参与主配置的模型转换和 Xray 加载，业务流量固定走 VLESS。
+    let vmess = ProxyNode {
+        id: "ci-modern-vmess".into(),
+        name: "CI VMess".into(),
+        protocol: Protocol::Vmess,
+        tls: None,
+        config: ProtocolConfig::Vmess {
+            uuid: TEST_UUID.into(),
+            alter_id: 0,
+            security: "auto".into(),
+        },
+        ..node.clone()
+    };
+    let main_port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let metrics_port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let main_address = main_port.local_addr().unwrap();
+    let mut opts =
+        crate::runtime::build_options(&crate::storage::AppStore::default(), String::new());
+    opts.mixed_port = main_address.port();
+    opts.api_port = metrics_port.local_addr().unwrap().port();
+    opts.current_node_id = Some(node.id.clone());
+    opts.outbound_mode = OutboundMode::Global;
+    opts.auto_select = AutoSelectMode::Off;
+    opts.allow_lan = false;
+    opts.tun_enabled = false;
+    // 即使后续误触发查询，配置中也只有回环 DNS 地址。
+    opts.dns.dns_final = "remote".into();
+    opts.dns.remote_dns = vec![format!("https://{cover_address}/dns-query")];
+    let config = crate::config::build_xray_config(&[node.clone(), vmess], &opts)
+        .expect("生成正常代理的混合协议配置")
+        .value;
+    assert_eq!(config["inbounds"].as_array().unwrap().len(), 1);
+    assert_eq!(config["inbounds"][0]["listen"], "127.0.0.1");
+    assert!(config.get("observatory").is_none());
+    assert_eq!(
+        config["dns"]["servers"],
+        json!([{"address": &opts.dns.remote_dns[0]}])
+    );
+    let outbounds = config["outbounds"].as_array().unwrap();
+    for protocol in ["vless", "vmess"] {
+        let outbound = outbounds
+            .iter()
+            .find(|outbound| outbound["protocol"] == protocol)
+            .expect("正常配置须保留 VLESS 和 VMess 出站");
+        let settings = &outbound["settings"];
+        assert!(
+            settings.get("vnext").is_none(),
+            "{protocol} 不能使用旧版嵌套"
+        );
+        assert_eq!(settings["address"], "127.0.0.1");
+        assert_eq!(settings["port"], server_address.port());
+        assert_eq!(settings["id"], TEST_UUID);
+        if protocol == "vless" {
+            assert_eq!(settings["encryption"], "none");
+            assert!(settings.get("flow").is_none());
+            assert_eq!(outbound["streamSettings"]["security"], "reality");
+            assert_eq!(
+                outbound["streamSettings"]["realitySettings"]["shortId"],
+                short_id
+            );
+        }
+    }
+    drop(main_port);
+    drop(metrics_port);
+    let mut proxy = spawn_core_probe(CoreKind::Xray, &bin, config).unwrap();
+    eprintln!(
+        "CI 正常代理 PID={} at {:?}",
+        proxy.child.id(),
+        SystemTime::now()
+    );
+    wait_ready(&mut proxy, main_address);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = runtime.block_on(async {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://{main_address}")).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(REQUEST_TIMEOUT_MS))
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap()
+    });
+    let main_request = |target: &HttpTarget| {
+        runtime.block_on(
+            client
+                .get(target.url())
+                .header(reqwest::header::CONNECTION, "close")
+                .send(),
+        )
+    };
+    let streamed = Mutex::new(Vec::new());
+    let probe = |target: &HttpTarget| {
+        let results = runtime
+            .block_on(probe_xray_nodes(
+                vec![node.clone()],
+                bin.clone(),
+                target.url(),
+                Some(REQUEST_TIMEOUT_MS),
+                false,
+                |result| streamed.lock().unwrap().push(result.id.clone()),
+            ))
+            .expect("运行独立 Xray 批量测速");
+        assert_eq!(results.len(), 1);
+        let result = results.into_iter().next().unwrap();
+        assert_eq!(result.id, node.id);
+        assert_eq!(result.method, "xray_http");
+        result
+    };
+
+    assert_eq!(
+        main_request(&normal).expect("正常代理转发").status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    normal.assert_requests(1);
+    let result = probe(&independent);
+    assert!(
+        result.latency_ms.is_some() && result.error.is_none(),
+        "独立 Xray VLESS REALITY 测速失败: {result:?}"
+    );
+    independent.assert_requests(2);
+
+    server.stop();
+    assert!(server.child.try_wait().unwrap().is_some());
+    assert!(
+        !main_request(&normal_stopped).is_ok_and(|response| response.status().is_success()),
+        "正常代理不得在 REALITY 停止后绕行直连"
+    );
+    assert!(
+        proxy.child.try_wait().unwrap().is_none(),
+        "正常代理仍在运行"
+    );
+    normal_stopped.assert_requests(0);
+    let stopped_result = probe(&independent_stopped);
+    assert_network_failure(
+        stopped_result
+            .latency_ms
+            .ok_or_else(|| stopped_result.error.expect("测速失败应附带原因")),
+        "独立测速不得在 REALITY 停止后绕行直连",
+    );
+    independent_stopped.assert_requests(0);
+    assert_eq!(
+        *streamed.lock().unwrap(),
+        [node.id.clone(), node.id.clone()]
+    );
+
+    proxy.stop();
+    assert!(proxy.child.try_wait().unwrap().is_some());
+    cover.stop();
+    assert!(cover.child.try_wait().unwrap().is_some());
+    drop(proxy);
+    drop(cover);
+    let certificate_directory = certificate.directory.clone();
+    drop(certificate);
+    assert!(!certificate_directory.exists(), "已清理本轮合成证书和私钥");
 }
