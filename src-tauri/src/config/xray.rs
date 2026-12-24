@@ -1535,44 +1535,30 @@ fn node_to_xray_outbound(node: &ProxyNode) -> AppResult<Value> {
 
 fn protocol_settings(node: &ProxyNode) -> AppResult<(&'static str, Value)> {
     Ok(match &node.config {
-        ProtocolConfig::Vmess {
-            uuid,
-            alter_id,
-            security,
-        } => (
+        ProtocolConfig::Vmess { uuid, security, .. } => (
             "vmess",
             json!({
-                "vnext": [{
-                    "address": node.server,
-                    "port": node.port,
-                    "users": [{
-                        "id": uuid,
-                        "alterId": alter_id,
-                        "security": security,
-                        "email": "t@t.tt",
-                    }],
-                }],
+                "address": node.server,
+                "port": node.port,
+                "id": uuid,
+                "security": security,
+                "email": "t@t.tt",
             }),
         ),
         ProtocolConfig::Vless { uuid, flow, .. } => {
-            let mut user = Map::new();
-            user.insert("id".into(), json!(uuid));
-            user.insert("encryption".into(), json!("none"));
-            user.insert("email".into(), json!("t@t.tt"));
+            // Xray supports direct outbound fields on both the bundled and
+            // current versions. Current versions reject the old vnext field.
+            let mut settings = Map::new();
+            settings.insert("address".into(), json!(node.server));
+            settings.insert("port".into(), json!(node.port));
+            settings.insert("id".into(), json!(uuid));
+            settings.insert("encryption".into(), json!("none"));
+            settings.insert("email".into(), json!("t@t.tt"));
             // XTLS flow disables mux (Xray requirement; we never enable mux anyway).
             if let Some(flow) = flow.as_deref().filter(|f| !f.is_empty()) {
-                user.insert("flow".into(), json!(flow));
+                settings.insert("flow".into(), json!(flow));
             }
-            (
-                "vless",
-                json!({
-                    "vnext": [{
-                        "address": node.server,
-                        "port": node.port,
-                        "users": [Value::Object(user)],
-                    }],
-                }),
-            )
+            ("vless", Value::Object(settings))
         }
         ProtocolConfig::Shadowsocks {
             method,
@@ -2012,11 +1998,12 @@ mod tests {
         let built = build_xray_config(&nodes, &default_opts()).expect("build");
         let outbound = &built.value["outbounds"][0];
         assert_eq!(outbound["protocol"], "vless");
-        assert_eq!(outbound["settings"]["vnext"][0]["address"], "example.com");
-        let user = &outbound["settings"]["vnext"][0]["users"][0];
-        assert_eq!(user["id"], "uuid-1");
-        assert_eq!(user["encryption"], "none");
-        assert_eq!(user["flow"], "xtls-rprx-vision");
+        let settings = &outbound["settings"];
+        assert_eq!(settings["address"], "example.com");
+        assert_eq!(settings["id"], "uuid-1");
+        assert_eq!(settings["encryption"], "none");
+        assert_eq!(settings["flow"], "xtls-rprx-vision");
+        assert!(settings.get("vnext").is_none());
         let stream = &outbound["streamSettings"];
         assert_eq!(stream["network"], "tcp");
         assert_eq!(stream["security"], "reality");
@@ -2202,7 +2189,11 @@ mod tests {
         let built = build_xray_config(&[node], &default_opts()).expect("build");
         let outbound = &built.value["outbounds"][0];
         assert_eq!(outbound["protocol"], "vmess");
-        assert_eq!(outbound["settings"]["vnext"][0]["users"][0]["alterId"], 0);
+        let settings = &outbound["settings"];
+        assert_eq!(settings["address"], "example.com");
+        assert_eq!(settings["id"], "u2");
+        assert_eq!(settings["security"], "auto");
+        assert!(settings.get("vnext").is_none());
         assert!(outbound.get("streamSettings").is_none());
     }
 
@@ -4220,8 +4211,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|outbound| {
-                    outbound["protocol"] == "vless"
-                        && outbound["settings"]["vnext"][0]["address"] == server
+                    outbound["protocol"] == "vless" && outbound["settings"]["address"] == server
                 })
                 .unwrap_or_else(|| panic!("outbound dialing {server} emitted"))
         }
