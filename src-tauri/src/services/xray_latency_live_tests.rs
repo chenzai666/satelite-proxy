@@ -831,12 +831,13 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
             .unwrap()
     });
     let main_request = |target: &HttpTarget| {
-        runtime.block_on(
+        runtime.block_on(async {
             client
                 .get(target.url())
                 .header(reqwest::header::CONNECTION, "close")
-                .send(),
-        )
+                .send()
+                .await
+        })
     };
     let streamed = Mutex::new(Vec::new());
     let probe = |target: &HttpTarget| {
