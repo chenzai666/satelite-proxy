@@ -190,7 +190,18 @@ jobs:
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.singbox-windows.conf.json -Raw
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::tests::live_xray_http_probe_uses_node_and_cleans_up -- --ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::live_protocol_tests:: -- --ignored
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::live_protocol_tests::live_delegated_protocols_probe_and_cleanup -- --ignored
+
+      - name: 预取新版 Xray 兼容性测试内核
+        shell: pwsh
+        run: ./scripts/fetch-xray-compat-windows.ps1
+
+      - name: 验证新版 Xray 正常代理与独立测速
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:TAURI_CONFIG = Get-Content src-tauri/tauri.singbox-windows.conf.json -Raw
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::xray_latency::live_protocol_tests::live_modern_xray_vless_reality_proxy_and_probe -- --ignored --exact --nocapture
 
       - name: 预取 Mihomo 供原文配置兼容验证
         shell: bash

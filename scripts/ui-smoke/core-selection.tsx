@@ -20,7 +20,7 @@ const params = new URLSearchParams(location.search);
 const mode = params.get("mode");
 const appUpdate = {
   platform: params.get("platform") ?? "windows-amd64",
-  latest: params.get("latest") ?? "1.0.51",
+  latest: params.get("latest") ?? "1.0.52",
   available: params.get("available") !== "false",
   checks: [] as unknown[],
   confirmations: [] as unknown[],
@@ -60,12 +60,12 @@ mockIPC((command, payload) => {
   }
   if (command === "get_proxy_status") return structuredClone(state.status);
   if (command === "get_core_info") return { kind: (payload as { kind: string }).kind, version: null, platform: appUpdate.platform };
-  if (command === "plugin:app|version") return mode === "app-update" ? "1.0.50" : "1.0.46";
+  if (command === "plugin:app|version") return mode === "app-update" ? "1.0.51" : "1.0.46";
   if (command === "get_app_install_path") return "fixture";
   if (command === "check_app_update") {
     if (mode !== "app-update") return { current_version: "1.0.46", latest_version: null, update_available: false };
     appUpdate.checks.push(payload);
-    return { current_version: "1.0.50", latest_version: appUpdate.latest, update_available: appUpdate.available, cached: false, checked_at: 1 };
+    return { current_version: "1.0.51", latest_version: appUpdate.latest, update_available: appUpdate.available, cached: false, checked_at: 1 };
   }
   if (mode === "app-update" && command === "plugin:dialog|message") {
     appUpdate.confirmations.push(payload);
