@@ -70,6 +70,7 @@ if ($ReuseRunId) {
     if ($build.source_commit -cne $run.head_sha -or
         $build.preview_version -cne $previewVersion -or
         $build.service_status_verified -ne $true -or
+        $build.xray_compat_version -cne '26.12.22' -or
         $build.baseline.archive_sha256 -cne $baseline.archive_sha256 -or
         $build.flutter.sha256 -cne $sdk.sha256 -or $build.flutter_exe -cne 'satelite_flutter.exe') {
         throw '预览包来源或固定基线与本次测试不符。'
@@ -280,6 +281,14 @@ try {
     Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
         '--features','flutter-preview,tauri/custom-protocol','services::service_route::live_tests::',
         '--','--ignored')
+    $xrayResult = Invoke-Checked cargo @('test','--manifest-path',"$tauri/Cargo.toml",'--locked','--lib','--release',
+        '--features','flutter-preview,tauri/custom-protocol',
+        'services::xray_latency::live_protocol_tests::live_modern_xray_vless_reality_proxy_and_probe',
+        '--','--ignored','--exact','--nocapture')
+    $xrayResult | Write-Output
+    if (-not ($xrayResult -match '^test result: ok\. 1 passed; 0 failed;')) {
+        throw '新版 Xray 的正常代理和独立测速用例未执行。'
+    }
     if ($DebugBackend) { Invoke-Checked cargo $cargoArgs }
 } finally {
     Pop-Location
@@ -306,6 +315,7 @@ $build = [ordered]@{
     flutter = $sdk
     preview_version = $previewVersion
     service_status_verified = $true
+    xray_compat_version = '26.12.22'
     source_commit = $env:GITHUB_SHA
     runner_image = $env:ImageOS
     runner_image_version = $env:ImageVersion

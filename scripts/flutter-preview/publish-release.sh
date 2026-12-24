@@ -51,7 +51,7 @@ if [[ "$version" == 0.2.6 || "$version" == 0.3.0 || "$version" == 0.3.1 || "$ver
     and .external_path_rolled_back and .existing_preview_preserved and .normal_backend_read
     and .live_preview_refused' report/migration.json >/dev/null
 fi
-if [[ "$version" == 0.4.4 || "$version" == 0.4.5 || "$version" == 0.4.6 ]]; then
+if [[ "$version" == 0.4.4 || "$version" == 0.4.5 || "$version" == 0.4.6 || "$version" == 0.4.7 ]]; then
   jq -e '.service_status_verified == true' package/build.json >/dev/null
   jq -e '.application_logs_survived_start_stop and .application_logs_restored_after_reopen
     and .application_logs_clear_persisted and .service_selection and .service_request_validation
@@ -62,7 +62,7 @@ if [[ "$version" == 0.4.4 || "$version" == 0.4.5 || "$version" == 0.4.6 ]]; then
     and .external_path_rolled_back and .existing_preview_preserved and .normal_backend_read
     and .live_preview_refused' report/migration.json >/dev/null
 fi
-if [[ "$version" == 0.4.5 || "$version" == 0.4.6 ]]; then
+if [[ "$version" == 0.4.5 || "$version" == 0.4.6 || "$version" == 0.4.7 ]]; then
   jq -e 'any(.jobs[]; .conclusion == "success" and any(.steps[];
     .name == "验证 Mihomo 地理数据库路径" and .conclusion == "success"))' <<< "$jobs" >/dev/null
   jq -e --arg backend "$(jq -er .backend_exe_sha256 package/build.json)" '
@@ -70,7 +70,7 @@ if [[ "$version" == 0.4.5 || "$version" == 0.4.6 ]]; then
     and .windows_proxy_unchanged and .backend_sha256 == $backend
   ' report/mihomo-path-smoke.json >/dev/null
 fi
-if [[ "$version" == 0.4.6 ]]; then
+if [[ "$version" == 0.4.6 || "$version" == 0.4.7 ]]; then
   jq -e 'any(.jobs[]; .conclusion == "success" and any(.steps[];
     .name == "验证订阅辅助端口自动避让" and .conclusion == "success"))' <<< "$jobs" >/dev/null
   jq -e --arg backend "$(jq -er .backend_exe_sha256 package/build.json)" '
@@ -81,6 +81,9 @@ if [[ "$version" == 0.4.6 ]]; then
     and .profiles_import_url and .profiles_refresh and .subscription_rejects_unauthenticated
     and .held_listener_untouched and .windows_proxy_unchanged and .backend_exited and .core_exited
   ' report/subscription-port-smoke.json >/dev/null
+fi
+if [[ "$version" == 0.4.7 ]]; then
+  jq -e '.xray_compat_version == "26.12.22"' package/build.json >/dev/null
 fi
 if [[ "$sha" != "$test_sha" ]]; then
   git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin "$sha" "$test_sha"
@@ -326,7 +329,9 @@ EOF
   if [[ "$sha" == 52fd7e8d1433bf536e3621b92a33b7aa2d90e1c3 ]]; then
     printf '%s\n\n' '同版本更新：Clash YAML 导入或刷新时兼容带百分号转义的 SS2022 密钥。解码一次后校验标准 Base64 及密钥长度，保留订阅原文。'
   fi
-  if [[ "$version" == 0.4.6 ]]; then
+  if [[ "$version" == 0.4.7 ]]; then
+    printf '%s\n\n' '0.4.7 修复新版 Xray 拒绝 VLESS 和 VMess 旧式出站配置的问题。Windows CI 使用 Xray 26.12.22 验证正常代理和独立测速。0.4.6 用户可在「设置 → 内核 → 软件版本」检查并一键更新。'
+  elif [[ "$version" == 0.4.6 ]]; then
     printf '%s\n\n' '0.4.6 修复 Windows Flutter Dev 的订阅辅助端口冲突。Satelite 在启动生成式 sing-box 配置时为被占用的订阅辅助端口分配可用的本机端口，订阅导入及更新使用实际端口。Mixed、Clash API 及其他用户配置的端口保留原值。0.4.5 用户可在「设置 → 内核 → 软件版本」检查并一键更新。'
   elif [[ "$version" == 0.4.5 ]]; then
     printf '%s\n\n' '0.4.5 修复 Windows 下 Mihomo 在 Flutter 预览目录中读取 GeoIP 数据库时的路径错误。已有配置与数据沿用原目录。0.4.4 用户可在「设置 → 内核 → 软件版本」检查并一键更新。'
