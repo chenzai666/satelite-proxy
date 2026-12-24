@@ -596,6 +596,28 @@ fn modern_xray_cli(bin: &Path, subcommand: &str) -> String {
 }
 
 #[cfg(windows)]
+struct ModernXrayFixtureLogs {
+    server: PathBuf,
+    proxy: PathBuf,
+}
+
+#[cfg(windows)]
+impl Drop for ModernXrayFixtureLogs {
+    fn drop(&mut self) {
+        for path in [&self.server, &self.proxy] {
+            if thread::panicking() {
+                if let Ok(file) = std::fs::File::open(path) {
+                    let mut text = String::new();
+                    let _ = file.take(16 * 1024).read_to_string(&mut text);
+                    eprintln!("合成 Xray 夹具日志 {}:\n{text}", path.display());
+                }
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(windows)]
 fn start_reality_cover(certificate: &TestCertificate) -> (ProbeChild, SocketAddr) {
     let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
@@ -666,6 +688,10 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
     let short_id = "0123456789ab";
 
     let certificate = TestCertificate::generate();
+    let logs = ModernXrayFixtureLogs {
+        server: certificate.directory.join("xray-fixture-server.log"),
+        proxy: certificate.directory.join("xray-fixture-proxy.log"),
+    };
     let (mut cover, cover_address) = start_reality_cover(&certificate);
     let normal = HttpTarget::start("modern-xray-normal");
     let independent = HttpTarget::start("modern-xray-independent");
@@ -676,12 +702,14 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
         independent.address.port(),
         normal_stopped.address.port(),
         independent_stopped.address.port(),
-    ];
+    ]
+    .map(|port| port.to_string())
+    .join(",");
 
     let server_port = TcpListener::bind("127.0.0.1:0").unwrap();
     let server_address = server_port.local_addr().unwrap();
     let server_config = json!({
-        "log": {"loglevel": "warning"},
+        "log": {"loglevel": "info", "error": logs.server},
         "inbounds": [{
             "tag": "fixture-reality",
             "listen": "127.0.0.1", "port": server_address.port(), "protocol": "vless",
@@ -696,13 +724,23 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
         }],
         "outbounds": [
             {"protocol": "blackhole", "tag": "block"},
-            {"protocol": "freedom", "tag": "fixture-http"}
+            {
+                "protocol": "freedom", "tag": "fixture-http",
+                "settings": {
+                    // Modern Xray blocks private destinations by default for VLESS
+                    // inbounds. The fixture can reach only its own loopback targets.
+                    "firewall": [{
+                        "action": "allow", "network": "tcp",
+                        "ip": ["127.0.0.1/32"], "port": allowed_ports
+                    }]
+                }
+            }
         ],
         "routing": {
             "rules": [{
                 "type": "field", "inboundTag": ["fixture-reality"], "network": "tcp",
                 "ip": ["127.0.0.1/32"],
-                "port": allowed_ports.map(|port| port.to_string()).join(","),
+                "port": allowed_ports,
                 "outboundTag": "fixture-http"
             }]
         }
@@ -772,9 +810,10 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
     // 即使后续误触发查询，配置中也只有回环 DNS 地址。
     opts.dns.dns_final = "remote".into();
     opts.dns.remote_dns = vec![format!("https://{cover_address}/dns-query")];
-    let config = crate::config::build_xray_config(&[node.clone(), vmess], &opts)
+    let mut config = crate::config::build_xray_config(&[node.clone(), vmess], &opts)
         .expect("生成正常代理的混合协议配置")
         .value;
+    config["log"]["error"] = json!(logs.proxy);
     assert_eq!(config["inbounds"].as_array().unwrap().len(), 1);
     assert_eq!(config["inbounds"][0]["listen"], "127.0.0.1");
     assert!(config.get("observatory").is_none());
@@ -899,7 +938,9 @@ fn live_modern_xray_vless_reality_proxy_and_probe() {
     cover.stop();
     assert!(cover.child.try_wait().unwrap().is_some());
     drop(proxy);
+    drop(server);
     drop(cover);
+    drop(logs);
     let certificate_directory = certificate.directory.clone();
     drop(certificate);
     assert!(!certificate_directory.exists(), "已清理本轮合成证书和私钥");
