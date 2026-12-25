@@ -8,8 +8,8 @@ use crate::state::AppState;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{
-    image::Image, window::Color, AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Theme, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    image::Image, utils::config::WindowConfig, window::Color, AppHandle, LogicalPosition,
+    LogicalSize, Manager, Runtime, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 /// Matches frontend `windowLayout.ts` (logical px).
@@ -377,10 +377,35 @@ pub fn set_dock_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_dock_visible<R: Runtime>(_app: &AppHandle<R>, _visible: bool) {}
 
+fn configure_webview_profile<'a, R: Runtime>(
+    builder: WebviewWindowBuilder<'a, R, AppHandle<R>>,
+) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
+    match crate::portable::webview_data_dir() {
+        Some(dir) => builder.data_directory(dir),
+        None => builder,
+    }
+}
+
+/// Build the deferred config window on the setup thread with the effective profile.
+pub fn build_startup_window<R: Runtime>(
+    app: &AppHandle<R>,
+    config: &WindowConfig,
+) -> tauri::Result<()> {
+    let builder = WebviewWindowBuilder::from_config(app, config)?;
+    configure_webview_profile(builder).build()?;
+    Ok(())
+}
+
 /// Show main UI; recreate WebView if it was destroyed on tray.
 ///
 /// Called from tray menu/click and from macOS Dock reopen (`RunEvent::Reopen`).
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if app.try_state::<crate::StartupFailure>().is_some() {
+        return;
+    }
     // Restore Dock icon before showing so the window can become key.
     set_dock_visible(app, true);
 
@@ -404,20 +429,15 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
         let _ = w.set_focus();
     } else {
         // Use last persisted UI mode so we don't flash pro (960) then shrink to simple.
-        let mode = app
-            .try_state::<AppState>()
-            .map(|s| read_ui_mode(&s.app_data_dir).to_string())
-            .unwrap_or_else(|| "pro".into());
+        let mode = read_ui_mode(&state.app_data_dir);
         // Born at the persisted layout (persist_main_window_layout) so waking
         // from tray shows the final size and position directly — no grow
         // animation, no OS cascade placement.
-        let layout = app
-            .try_state::<AppState>()
-            .and_then(|s| read_window_layout(&s.app_data_dir, &mode));
+        let layout = read_window_layout(&state.app_data_dir, mode);
         let (w, h) = layout
             .as_ref()
             .map(|l| l.size)
-            .unwrap_or_else(|| size_for_ui_mode(&mode));
+            .unwrap_or_else(|| size_for_ui_mode(mode));
         let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
             .title("Satelite")
             .inner_size(w, h)
@@ -445,10 +465,7 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
                 return;
             }
         };
-        let builder = match crate::portable::webview_data_dir() {
-            Some(dir) => builder.data_directory(dir),
-            None => builder,
-        };
+        let builder = configure_webview_profile(builder);
         // Both modes resizable; the frontend restores the persisted exact
         // size (and the simple 320x480 floor) right after the WebView mounts.
         let builder = if mode == "simple" {
@@ -471,9 +488,7 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
             Err(e) => eprintln!("[satelite] recreate main window failed: {e}"),
         }
     }
-    if let Some(state) = app.try_state::<AppState>() {
-        state.set_ui_visible(true);
-    }
+    state.set_ui_visible(true);
 }
 
 /// Soft-hide only (keep WebView process). Safe at app launch for silent_start.

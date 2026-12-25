@@ -49,6 +49,9 @@ use tauri::{Emitter, Manager};
 
 const MAX_DEEP_LINK_URLS: usize = 8;
 const MAX_DEEP_LINK_URL_LEN: usize = 8 * 1024;
+const STARTUP_FAILURE_EXIT_CODE: i32 = 1;
+
+struct StartupFailure;
 
 fn show_startup_failure(
     app: &tauri::App,
@@ -57,6 +60,7 @@ fn show_startup_failure(
 ) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+    app.manage(StartupFailure);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -70,9 +74,7 @@ fn show_startup_failure(
             )
         })
         .unwrap_or_default();
-    let message = format!(
-        "Satelite 无法加载本地数据，已停止启动以避免覆盖现有配置。\n\n错误：{error}{location}"
-    );
+    let message = format!("Satelite 无法完成初始化，已停止启动。\n\n错误：{error}{location}");
     let dialog = app
         .dialog()
         .message(message)
@@ -88,10 +90,10 @@ fn show_startup_failure(
                 if open {
                     let _ = tauri_plugin_opener::open_path(path, None::<&str>);
                 }
-                handle.exit(1);
+                handle.exit(STARTUP_FAILURE_EXIT_CODE);
             });
     } else {
-        dialog.show(move |_| handle.exit(1));
+        dialog.show(move |_| handle.exit(STARTUP_FAILURE_EXIT_CODE));
     }
 }
 
@@ -132,10 +134,8 @@ pub fn run() {
     if let Some(code) = core::manager::try_run_elevated_log_helper() {
         std::process::exit(code);
     }
-    // Portable mode is explicit: a marker next to the executable redirects
-    // both app data and the WebView profile to the extracted folder.
     let mut context = tauri::generate_context!();
-    portable::patch_context(&mut context);
+    let deferred_windows = portable::defer_config_windows(&mut context);
     let mut builder = tauri::Builder::default();
 
     // Single instance + deep-link: second launch (e.g. click clash:// while running)
@@ -151,16 +151,28 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
-        .setup(|app| {
-            if portable::is_portable() {
-                portable::build_main_window(app);
-            }
+        .setup(move |app| {
             let dir = match portable::resolve_app_data_dir(app.handle()) {
                 Ok(dir) => dir,
                 Err(error) => {
                     show_startup_failure(app, error, None);
                     return Ok(());
                 }
+            };
+            #[cfg(windows)]
+            let dir = if portable::is_portable() {
+                dir
+            } else {
+                // Tauri's default WebView2 user-data folder is LocalData/<identifier>.
+                let legacy_webview = app.path().app_local_data_dir().ok();
+                if let Err(error) = install_storage::activate(&dir, legacy_webview.as_deref()) {
+                    let message = format!("初始化安装目录中的运行数据失败：{error}");
+                    show_startup_failure(app, message, Some(&dir));
+                    return Ok(());
+                }
+                install_storage::mounted_profile()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or(dir)
             };
             if let Err(error) = std::fs::create_dir_all(&dir) {
                 show_startup_failure(app, error, Some(&dir));
@@ -173,10 +185,11 @@ pub fn run() {
                 format!("Satelite {} starting", app.package_info().version),
             );
             #[cfg(windows)]
-            if let Err(error) = install_storage::activate(&dir) {
-                app_log::error("storage", format!("初始化安装目录中的运行数据失败：{error}"));
-                show_startup_failure(app, error, Some(&dir));
-                return Ok(());
+            if let Some(profile) = install_storage::mounted_profile() {
+                app_log::info(
+                    "storage",
+                    format!("正在使用安装目录的用户资料：{}", profile.display()),
+                );
             }
             let resource_dir = app.path().resource_dir().ok();
             let app_state = match AppState::load(dir.clone(), resource_dir) {
@@ -205,9 +218,22 @@ pub fn run() {
             let launch = app_state
                 .with_store(|s| Ok(s.settings.launch_at_login))
                 .unwrap_or(false);
+            app.manage(app_state);
+            for config in &deferred_windows {
+                if let Err(error) = window_ctrl::build_startup_window(app.handle(), config) {
+                    let message = format!("无法创建窗口 {}：{error}", config.label);
+                    if portable::is_portable() {
+                        // The tray can retry a portable window build.
+                        app_log::error("portable", message);
+                    } else {
+                        app_log::error("startup", &message);
+                        show_startup_failure(app, message, Some(&dir));
+                        return Ok(());
+                    }
+                }
+            }
             let _ = autostart::set_launch_at_login(launch);
 
-            app.manage(app_state);
             // Background latency probes run below command handlers and do not
             // receive an AppHandle. Register one once for their best-effort
             // node-latency-changed notifications.
@@ -563,11 +589,14 @@ pub fn run() {
             match event {
                 // Destroying the last WebView triggers ExitRequested. Stay in tray
                 // unless the user explicitly quit (exit_allowed).
-                tauri::RunEvent::ExitRequested { api, .. } => {
-                    let allow = app_handle
-                        .try_state::<AppState>()
-                        .map(|s| s.is_exit_allowed())
-                        .unwrap_or(false);
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    let startup_failure = code == Some(STARTUP_FAILURE_EXIT_CODE)
+                        && app_handle.try_state::<StartupFailure>().is_some();
+                    let allow = startup_failure
+                        || app_handle
+                            .try_state::<AppState>()
+                            .map(|s| s.is_exit_allowed())
+                            .unwrap_or(false);
                     if !allow {
                         api.prevent_exit();
                         return;
@@ -584,6 +613,12 @@ pub fn run() {
                         state.shutdown_runtime();
                     }
                     app_log::flush();
+                    if app_handle.try_state::<StartupFailure>().is_some() {
+                        // Wry uses the requested code for ExitRequested, then exits its loop
+                        // with zero. Complete Tauri cleanup and report the startup failure.
+                        app_handle.cleanup_before_exit();
+                        std::process::exit(STARTUP_FAILURE_EXIT_CODE);
+                    }
                 }
                 // macOS Dock / “reopen”: user clicked the app icon while no visible window
                 // (UI destroyed or hidden to tray). Tray already calls show_main; Dock did not.
@@ -612,9 +647,8 @@ fn parse_subscription_text(content: String) -> Result<domain::ParseResult, Strin
 
 /// Persist UI shell preference (pro | simple) for correct window size on recreate.
 #[tauri::command]
-fn set_ui_mode_pref(app: tauri::AppHandle, mode: String) -> Result<(), String> {
-    let dir = portable::resolve_app_data_dir(&app).map_err(|e| e.to_string())?;
-    window_ctrl::write_ui_mode(&dir, &mode);
+fn set_ui_mode_pref(state: tauri::State<'_, AppState>, mode: String) -> Result<(), String> {
+    window_ctrl::write_ui_mode(&state.app_data_dir, &mode);
     Ok(())
 }
 

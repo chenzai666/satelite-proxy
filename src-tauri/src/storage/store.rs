@@ -150,6 +150,9 @@ impl AppStore {
         store.migrate_user_rule_presets();
         store.migrate_file_sources_to_copied_text();
         store.ensure_subscription_enable_policy();
+        if let Some(app_data) = path.parent().and_then(Path::parent) {
+            crate::install_storage::rebase_rule_cache_paths(app_data, &mut store);
+        }
         let rewritten =
             ProxyNode::ensure_unique_ids(store.nodes.iter_mut().map(|item| &mut item.node));
         if rewritten > 0 {

@@ -1,4 +1,4 @@
-//! Portable (便携版) mode.
+//! Storage paths for portable and installed clients.
 //!
 //! When the marker file `portable.flag` sits next to the running exe, the exe
 //! directory becomes the data root: `data/store.json`, `config/`, `bin/`
@@ -6,17 +6,12 @@
 //! profile (`webview/`) all live next to the exe instead of the OS app-data
 //! dir — extract-and-run, nothing is written to `%APPDATA%`.
 //!
-//! Rules (AGENTS.md §9):
-//! - Never call `app.path().app_data_dir()` directly; resolve through
-//!   [`resolve_app_data_dir`] so portable mode stays in effect everywhere.
-//! - The WebView2 user-data folder must be redirected on BOTH window creation
-//!   paths: config windows are auto-disabled via [`patch_context`] and rebuilt
-//!   here in setup, and `window_ctrl::show_main` recreates with
-//!   [`webview_data_dir`]. Tauri otherwise forces `%LOCALAPPDATA%/<id>`.
+//! Windows installers use their mounted `profile/` as the application data
+//! root. The initial window and tray recreation both use its `webview/`.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{utils::config::WindowConfig, AppHandle, Manager, Runtime};
 
 /// Marker file that enables portable mode when present next to the exe.
 pub const MARKER_FILE: &str = "portable.flag";
@@ -51,15 +46,22 @@ pub fn is_portable() -> bool {
 /// Portable data root: the exe directory itself (no extra nesting — keeps the
 /// `<app_data>/data/…` sub-layout, `config/`, `bin/`, `logs/`, `mihomo/` and
 /// the config-relative mihomo home derivation in `core/kind.rs` intact).
+#[cfg(windows)]
 pub fn app_data_dir() -> Option<PathBuf> {
     root().map(Path::to_path_buf)
 }
 
-/// App data dir with portable override; drop-in replacement for
-/// `app.path().app_data_dir()`.
+fn active_root() -> Option<&'static Path> {
+    let root = root();
+    #[cfg(windows)]
+    let root = root.or_else(crate::install_storage::mounted_profile);
+    root
+}
+
+/// Application data root after startup has mounted any installed profile.
 pub fn resolve_app_data_dir<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
-    match app_data_dir() {
-        Some(dir) => Ok(dir),
+    match active_root() {
+        Some(dir) => Ok(dir.to_path_buf()),
         None => app.path().app_data_dir(),
     }
 }
@@ -68,48 +70,30 @@ fn webview_data_dir_in(root: &Path) -> PathBuf {
     root.join("webview")
 }
 
-/// WebView2 user-data folder (`<exe_dir>/webview`) in portable mode.
+/// WebView user-data folder when storage is redirected beside the executable.
 pub fn webview_data_dir() -> Option<PathBuf> {
-    root().map(webview_data_dir_in)
+    active_root().map(webview_data_dir_in)
 }
 
-/// Portable: stop Tauri from auto-creating config windows. They are rebuilt in
-/// setup instead so the WebView2 data dir can be redirected — config windows
-/// are created *before* the setup hook runs, and config `dataDirectory`
-/// values are always anchored under `%LOCALAPPDATA%`, hence this dance.
-pub fn patch_context<R: Runtime>(context: &mut tauri::Context<R>) {
-    if is_portable() {
-        for window in &mut context.config_mut().app.windows {
+/// Tauri creates config windows before setup. Defer them on Windows so the
+/// installed profile can be mounted first, and in portable mode so both
+/// window creation paths use the same data directory.
+pub fn defer_config_windows<R: Runtime>(context: &mut tauri::Context<R>) -> Vec<WindowConfig> {
+    if !cfg!(windows) && !is_portable() {
+        return Vec::new();
+    }
+    context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .filter(|window| window.create)
+        .map(|window| {
+            let deferred = window.clone();
             window.create = false;
-        }
-    }
-}
-
-/// Build the config-declared main window with the portable WebView2 data
-/// directory. Runs first thing in `setup` so the rest of startup (silent-start
-/// hide, tray, deep links) sees the same window as the installed build.
-/// A failure here only logs: tray reopen rebuilds via `window_ctrl::show_main`.
-pub fn build_main_window<R: Runtime>(app: &tauri::App<R>) {
-    let Some(data_dir) = webview_data_dir() else {
-        return;
-    };
-    for window in &app.config().app.windows {
-        if window.create {
-            // Not disabled by `patch_context` (non-portable path) — already
-            // auto-created by Tauri before setup; never reached in portable.
-            continue;
-        }
-        match tauri::WebviewWindowBuilder::from_config(app.handle(), window) {
-            Ok(builder) => {
-                if let Err(error) = builder.data_directory(data_dir.clone()).build() {
-                    crate::app_log::error("portable", format!("build main window failed: {error}"));
-                }
-            }
-            Err(error) => {
-                crate::app_log::error("portable", format!("main window config unusable: {error}"));
-            }
-        }
-    }
+            deferred
+        })
+        .collect()
 }
 
 #[cfg(test)]
