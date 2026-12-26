@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:satelite_flutter/backend.dart';
 import 'package:satelite_flutter/preview_controller.dart';
 import 'package:satelite_flutter/simple_mihomo.dart';
 import 'package:satelite_flutter/simple_servers.dart';
@@ -20,6 +21,37 @@ Map<String, Object?> _group(String name, String now, List<String> members) => {
 };
 
 void main() {
+  testWidgets('simple node page re-reads renamed nodes with their existing ids', (tester) async {
+    final controller = PreviewController((_) {})..forceCanAct = true;
+    addTearDown(controller.dispose);
+    Map<String, Object?> row(String name) => {
+      'id': 'same-node', 'name': name, 'protocol': 'socks5',
+      'server': '127.0.0.1', 'port': 43101, 'subscription_id': 'remote',
+      'subscription_name': 'Fixture',
+    };
+    var name = 'Old name';
+    controller.nodes = List.unmodifiable([ProxyNode.fromJson(row(name))]);
+    var reads = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SimpleServers(
+      controller: controller,
+      request: (method, params) async {
+        expect(method, 'list_nodes_page');
+        reads++;
+        return {'nodes': [row(name)], 'total': 1, 'offset': 0};
+      },
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.text('Old name'), findsOneWidget);
+    name = 'New name';
+    controller.nodes = List.unmodifiable([ProxyNode.fromJson(row(name))]);
+    controller.setSettingsSnapshot(const {});
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('New name'), findsOneWidget);
+    expect(find.text('Old name'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('compact navigation, keyboard shortcuts and full mode callback', (tester) async {
     await tester.binding.setSurfaceSize(const Size(370, 590));
     addTearDown(() => tester.binding.setSurfaceSize(null));

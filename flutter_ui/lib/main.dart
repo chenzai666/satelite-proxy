@@ -876,6 +876,7 @@ class _ShellState extends State<_Shell> {
         available: _preview.ready,
         allowChanges: _preview.canAct,
         configApplyStatus: _preview.configApplyStatus,
+        backgroundSubscriptionRevision: _preview.backgroundSubscriptionRevision,
         importPrefill: _pendingDeepLink,
         onImportPrefillHandled: (prefill) {
           if (identical(_pendingDeepLink, prefill)) {

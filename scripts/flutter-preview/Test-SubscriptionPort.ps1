@@ -21,6 +21,7 @@ $originalPort = 49152 + (($mixedPort * 31 + $apiPort) % 16384)
 $loopback = [Net.IPAddress]::Loopback
 $crlf = [string][char]13 + [char]10
 $secret = [Guid]::NewGuid().ToString('N')
+$nodeAuth = [Guid]::NewGuid().ToString('N')
 $report = [ordered]@{
     passed = $false
     mixed_port = $mixedPort
@@ -34,7 +35,13 @@ $report = [ordered]@{
     subscription_rejects_unauthenticated = $false
     profiles_import_url = $false
     profiles_refresh = $false
+    background_subscription_revision_before = $null
+    background_subscription_revision_after = $null
+    profiles_auto_refresh = $false
+    auto_subscription_revision_before = $null
+    auto_subscription_revision_after = $null
     backend_exited = $false
+    auto_backend_exited = $false
     core_exited = $false
     original_port_received_traffic = $null
     direct_target_received_traffic = $null
@@ -42,8 +49,10 @@ $report = [ordered]@{
     windows_proxy_unchanged = $false
 }
 $backend = $null
+$autoBackend = $null
 $coreProcess = $null
 $stderr = $null
+$autoStderr = $null
 $blocker = $null
 $gate = $null
 $directSentinel = $null
@@ -108,7 +117,27 @@ function Read-TcpBytes([Net.Sockets.NetworkStream]$Stream, [int]$Count) {
     return ,$bytes
 }
 
-function Complete-SubscriptionFetch([string]$Method, [hashtable]$Parameters, [int]$NodePort) {
+function Write-SubscriptionFixtureResponse([Net.Sockets.NetworkStream]$Stream, [string]$Method, [hashtable[]]$Nodes) {
+    $reader = [IO.StreamReader]::new($Stream, [Text.Encoding]::ASCII, $false, 1024, $true)
+    try {
+        $expectedTarget = "(?:/subscription|$([regex]::Escape($subscriptionUrl)))"
+        if ($reader.ReadLine() -cnotmatch "^GET $expectedTarget HTTP/1\.[01]$") {
+            throw "$Method 未发送预期的回环订阅请求。"
+        }
+        do { $header = $reader.ReadLine() } while ($header)
+        if ($null -eq $header) { throw "$Method 的 HTTP 请求头不完整。" }
+    } finally { $reader.Dispose() }
+    $body = ($Nodes | ForEach-Object {
+        "socks5://ci-fixture:$($nodeAuth)@127.0.0.1:$($_.port)#$($_.name)"
+    }) -join $crlf
+    $response = [Text.Encoding]::ASCII.GetBytes((@(
+        'HTTP/1.1 200 OK', 'Content-Type: text/plain', "Content-Length: $($body.Length)",
+        'Connection: close', '', $body
+    ) -join $crlf))
+    $Stream.Write($response, 0, $response.Length)
+}
+
+function Complete-SubscriptionFetch([string]$Method, [hashtable]$Parameters, [hashtable[]]$ExpectedNodes) {
     $id = Send-SubscriptionRpc $Method $Parameters
     try {
         $peer = Receive-LoopbackPeer $gate 12
@@ -153,36 +182,119 @@ function Complete-SubscriptionFetch([string]$Method, [hashtable]$Parameters, [in
 
         # 固定目的地的 SOCKS 夹具在同一连接内模拟 HTTP 源站。
         $stream.Write([byte[]]@(5, 0, 0, 1, 127, 0, 0, 1, 0, 0), 0, 10)
-        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
-        try {
-            $expectedTarget = "(?:/subscription|$([regex]::Escape($subscriptionUrl)))"
-            if ($reader.ReadLine() -cnotmatch "^GET $expectedTarget HTTP/1\.[01]$") {
-                throw "$Method 未向 SOCKS 夹具发送预期的订阅请求。"
-            }
-            do { $header = $reader.ReadLine() } while ($header)
-            if ($null -eq $header) { throw "$Method 的 HTTP 请求头不完整。" }
-        } finally { $reader.Dispose() }
-        $body = "socks5://127.0.0.1:$($NodePort)#CI-Subscription-$NodePort"
-        $response = [Text.Encoding]::ASCII.GetBytes((@(
-            'HTTP/1.1 200 OK', 'Content-Type: text/plain', "Content-Length: $($body.Length)",
-            'Connection: close', '', $body
-        ) -join $crlf))
-        $stream.Write($response, 0, $response.Length)
+        Write-SubscriptionFixtureResponse $stream $Method $ExpectedNodes
     } finally { $peer.Dispose() }
 
     $reply = Receive-SubscriptionRpc $id $Method
-    if (-not $reply.id -or $reply.node_count -ne 1 -or $reply.skipped_count -ne 0) {
+    if (-not $reply.id -or $reply.node_count -ne $ExpectedNodes.Count -or $reply.skipped_count -ne 0) {
         throw "$Method 未返回预期的导入结果。"
     }
+    return Read-SubscriptionSnapshot $Method $reply.id $ExpectedNodes $true
+}
+
+function Read-SubscriptionSnapshot(
+    [string]$Method, [string]$ProfileId, [hashtable[]]$ExpectedNodes, [bool]$ViaProxy, [bool]$Enabled = $false
+) {
     $saved = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json -AsHashtable
-    $profiles = @($saved.subscriptions | Where-Object id -CEQ $reply.id)
-    $nodes = @($saved.nodes | Where-Object subscription_id -CEQ $reply.id)
-    if ($profiles.Count -ne 1 -or $profiles[0].enabled -or -not $profiles[0].via_proxy -or
+    $profiles = @($saved.subscriptions | Where-Object id -CEQ $ProfileId)
+    $nodes = @($saved.nodes | Where-Object subscription_id -CEQ $ProfileId)
+    if ($profiles.Count -ne 1 -or $profiles[0].enabled -ne $Enabled -or $profiles[0].via_proxy -ne $ViaProxy -or
         $profiles[0].source.kind -cne 'url' -or $profiles[0].source.url -cne $subscriptionUrl -or
-        $nodes.Count -ne 1 -or $nodes[0].server -cne '127.0.0.1' -or $nodes[0].port -ne $NodePort) {
+        $profiles[0].node_count -ne $ExpectedNodes.Count -or $nodes.Count -ne $ExpectedNodes.Count) {
         throw "$Method 未保存 SOCKS 夹具返回的合成节点。"
     }
-    return $reply.id
+    # 手动用例保持订阅停用。停止态自动用例可用 Dart 的常规列表入口。
+    $nodeMethod = 'list_subscription_nodes'
+    $nodeParams = @{ id = $ProfileId }
+    if ($Enabled) {
+        $nodeMethod = 'nodes'
+        $nodeParams = @{}
+    }
+    $nodesRequest = Send-SubscriptionRpc $nodeMethod $nodeParams
+    $rows = @(Receive-SubscriptionRpc $nodesRequest $nodeMethod)
+    if ($rows.Count -ne $nodes.Count) { throw "$Method 完成后节点 IPC 数量与存储不一致。" }
+    for ($index = 0; $index -lt $nodes.Count; $index++) {
+        $expected = $ExpectedNodes[$index]
+        $node = $nodes[$index]
+        $row = $rows[$index]
+        if (-not $node.id -or $node.server -cne '127.0.0.1' -or $node.protocol -cne 'socks5' -or
+            $node.port -ne $expected.port -or $node.name -cne $expected.name -or
+            $row.id -cne $node.id -or $row.name -cne $expected.name -or $row.protocol -cne 'socks5') {
+            throw "$Method 完成后持久化节点或节点 IPC 在位置 $index 的字段不符。"
+        }
+        if ($Enabled -and ($row.subscription_id -cne $ProfileId -or $row.server -cne $node.server -or
+            $row.port -ne $node.port -or $row.favorite -ne ($node.id -cin $saved.favorite_nodes))) {
+            throw "$Method 完成后常规节点列表在位置 $index 的订阅、端点或收藏字段不符。"
+        }
+    }
+    $orderedIds = @($saved.node_order | Where-Object { $_ -cin $nodes.id })
+    if (@($nodes.id | Sort-Object -Unique).Count -ne $nodes.Count -or
+        ($orderedIds -join ',') -cne ($nodes.id -join ',')) {
+        throw "$Method 完成后持久化列表顺序与源订阅不一致。"
+    }
+    return @{
+        id = $ProfileId
+        node_ids = $nodes.id
+        node_order = $saved.node_order
+        favorite_ids = $saved.favorite_nodes
+    }
+}
+
+function Test-AutomaticSubscriptionRefresh(
+    [Diagnostics.Process]$backend,
+    [string]$ProfileId,
+    [hashtable[]]$ExpectedNodes,
+    [string[]]$ExpectedIds
+) {
+    $status = Receive-SubscriptionRpc (Send-SubscriptionRpc 'status') 'status'
+    $before = $status['background_subscription_revision']
+    $report.auto_subscription_revision_before = $before
+    if ($status.running -or $before -isnot [long] -or $before -ne 0) {
+        throw '自动刷新会话应在内核停止、后台订阅刷新计数为 0 时启动。'
+    }
+
+    try {
+        $peer = Receive-LoopbackPeer $directSentinel 40
+    } catch {
+        throw "自动刷新未在时限内直连回环订阅源。$($_.Exception.Message)"
+    }
+    try {
+        $sourcePort = ([Net.IPEndPoint]$peer.Client.RemoteEndPoint).Port
+        $owner = @(Get-NetTCPConnection -State Established | Where-Object {
+            $_.LocalAddress -eq '127.0.0.1' -and $_.RemoteAddress -eq '127.0.0.1' -and
+            $_.LocalPort -eq $sourcePort -and $_.RemotePort -eq $originPort
+        })
+        if ($owner.Count -ne 1 -or $owner[0].OwningProcess -ne $backend.Id) {
+            throw '回环订阅请求不属于本次停止态后端。'
+        }
+        $stream = $peer.GetStream()
+        $stream.ReadTimeout = 5000
+        $stream.WriteTimeout = 5000
+        Write-SubscriptionFixtureResponse $stream '自动刷新' $ExpectedNodes
+    } finally { $peer.Dispose() }
+
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $status = Receive-SubscriptionRpc (Send-SubscriptionRpc 'status') 'status' 5
+        $revision = $status['background_subscription_revision']
+        $report.auto_subscription_revision_after = $revision
+        if ($status.running -or $revision -isnot [long] -or $revision -notin @(0, 1)) {
+            throw '自动刷新启动了内核，或后台订阅计数超出预期。'
+        }
+        if ($revision -eq 1) { break }
+        Start-Sleep -Milliseconds 200
+    } while ($timer.Elapsed.TotalSeconds -lt 10)
+    if ($revision -ne 1) { throw '自动刷新结束后后台订阅计数未增至 1。' }
+
+    $snapshot = Read-SubscriptionSnapshot '自动刷新' $ProfileId $ExpectedNodes $false -Enabled $true
+    if (($snapshot.node_ids -join ',') -cne ($ExpectedIds -join ',')) {
+        throw '自动刷新未按新顺序保留改名节点和其他存续节点的 ID。'
+    }
+    $report.profiles_auto_refresh = $true
+    $null = Receive-SubscriptionRpc (Send-SubscriptionRpc 'shutdown') 'shutdown'
+    $backend.StandardInput.Close()
+    if (-not $backend.WaitForExit(10000) -or $backend.ExitCode -ne 0) { throw '自动刷新后端未正常退出。' }
+    $report.auto_backend_exited = $true
 }
 
 function Remove-SubscriptionFixture {
@@ -379,12 +491,46 @@ try {
     } finally { $unauthenticated.Dispose() }
     $report.subscription_rejects_unauthenticated = $true
 
-    $id = Complete-SubscriptionFetch 'profiles_import_url' @{
+    $status = Receive-SubscriptionRpc (Send-SubscriptionRpc 'status') 'status'
+    $report.background_subscription_revision_before = $status['background_subscription_revision']
+    if ($report.background_subscription_revision_before -isnot [long] -or
+        $report.background_subscription_revision_before -ne 0) {
+        throw '隔离后端的后台订阅刷新计数应从 0 开始。'
+    }
+
+    $originalNodes = @(
+        @{ port = 43101; name = 'CI-Before-Rename' }
+        @{ port = 43102; name = 'CI-Kept' }
+        @{ port = 43103; name = 'CI-Removed' }
+    )
+    $imported = Complete-SubscriptionFetch 'profiles_import_url' @{
         url = $subscriptionUrl; name = 'CI Subscription Port'; via_proxy = $true; auto_update = $false
-    } 43101
+    } $originalNodes
     $report.profiles_import_url = $true
-    $refreshedId = Complete-SubscriptionFetch 'profiles_refresh' @{ id = $id; via_proxy = $true } 43102
-    if ($refreshedId -cne $id) { throw '刷新返回了不同的配置 ID。' }
+    $renamedId, $keptId, $removedId = $imported.node_ids
+    foreach ($favoriteId in $renamedId, $removedId) {
+        $favoriteRequest = Send-SubscriptionRpc 'favorite_node' @{ id = $favoriteId }
+        $favorited = Receive-SubscriptionRpc $favoriteRequest 'favorite_node'
+        if ($favorited -ne $true) { throw '合成节点未成功加入收藏。' }
+    }
+    $updatedNodes = @(
+        $originalNodes[1]
+        @{ port = $originalNodes[0].port; name = 'CI-After-Rename' }
+    )
+    $refreshed = Complete-SubscriptionFetch 'profiles_refresh' @{ id = $imported.id; via_proxy = $true } $updatedNodes
+    if ($refreshed.id -cne $imported.id -or $refreshed.node_ids[0] -cne $keptId -or
+        $refreshed.node_ids[1] -cne $renamedId -or $removedId -cin $refreshed.node_order) {
+        throw '刷新未按新顺序保留节点 ID 并移除旧节点。'
+    }
+    if ($renamedId -cnotin $refreshed.favorite_ids -or $removedId -cin $refreshed.favorite_ids) {
+        throw '刷新后改名节点的收藏未保留，或已移除节点的收藏未清理。'
+    }
+    $status = Receive-SubscriptionRpc (Send-SubscriptionRpc 'status') 'status'
+    $report.background_subscription_revision_after = $status['background_subscription_revision']
+    if ($report.background_subscription_revision_after -isnot [long] -or
+        $report.background_subscription_revision_after -ne $report.background_subscription_revision_before) {
+        throw '手动导入和刷新改变了后台订阅刷新计数。'
+    }
     $report.profiles_refresh = $true
 
     $null = Receive-SubscriptionRpc (Send-SubscriptionRpc 'shutdown') 'shutdown'
@@ -419,9 +565,40 @@ try {
         } finally { $peer.Dispose() }
     } finally { $probe.Dispose() }
     $report.held_listener_untouched = $true
+
+    # 首个后端已退出，此时只改隔离存储，让原订阅在新会话首轮到期。
+    $saved = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json -AsHashtable
+    $autoProfiles = @($saved.subscriptions | Where-Object id -CEQ $imported.id)
+    if ($autoProfiles.Count -ne 1 -or $autoProfiles[0].source.kind -cne 'url' -or
+        $autoProfiles[0].source.url -cne $subscriptionUrl -or $saved.settings.auto_start_proxy) {
+        throw '自动刷新夹具未找到原回环订阅，或配置会自动启动内核。'
+    }
+    $autoProfile = $autoProfiles[0]
+    $autoProfile['auto_update'] = $true
+    $autoProfile['last_update'] = 1
+    $autoProfile['via_proxy'] = $false
+    foreach ($profile in $saved.subscriptions) {
+        $profile['enabled'] = $profile.id -ceq $imported.id
+    }
+    Write-JsonFile $storePath $saved
+
+    $autoNodes = @(
+        @{ port = $originalNodes[0].port; name = 'CI-Auto-Renamed' }
+        $updatedNodes[0]
+    )
+    $autoBackend = [Diagnostics.Process]::Start($start)
+    $autoStderr = $autoBackend.StandardError.ReadToEndAsync()
+    $report.auto_backend_pid = $autoBackend.Id
+    $report.auto_backend_started_at = $autoBackend.StartTime.ToUniversalTime().ToString('o')
+    Test-AutomaticSubscriptionRefresh $autoBackend $imported.id $autoNodes @($renamedId, $keptId)
+    if ($blocker.Pending() -or $gate.Pending() -or $directSentinel.Pending()) {
+        throw '自动刷新产生了意外或重复的回环连接。'
+    }
+
     $report.windows_proxy_unchanged = (Read-WindowsProxy) -ceq $proxyBefore
     if (-not $report.windows_proxy_unchanged) { throw '退出后 Windows 代理设置发生变化。' }
     Write-Host "原订阅端口 $originalPort 保持监听，导入和刷新均经替代端口 $chosenPort。Mixed=$mixedPort，Clash API=$apiPort。"
+    Write-Host '停止态后端直连回环订阅源，后台刷新计数由 0 增至 1。'
     $report.passed = $true
 } catch {
     $report.failure = $_.Exception.Message.Replace($secret, '[已隐藏]')
@@ -431,14 +608,17 @@ try {
         foreach ($listener in $blocker, $gate, $directSentinel) {
             if ($listener) { $listener.Stop() }
         }
-        if ($backend) {
-            $backend.StandardInput.Close()
-            if (-not $backend.WaitForExit(10000)) {
-                $backend.Kill($true)
-                if (-not $backend.WaitForExit(5000)) { throw '隔离后端未退出。' }
+        foreach ($session in $autoBackend, $backend) {
+            if ($session) {
+                $session.StandardInput.Close()
+                if (-not $session.WaitForExit(10000)) {
+                    $session.Kill($true)
+                    if (-not $session.WaitForExit(5000)) { throw '隔离后端未退出。' }
+                }
             }
-            $report.backend_exit_code = $backend.ExitCode
         }
+        if ($backend) { $report.backend_exit_code = $backend.ExitCode }
+        if ($autoBackend) { $report.auto_backend_exit_code = $autoBackend.ExitCode }
     } catch {
         $report.passed = $false
         $report.process_cleanup_failure = $_.Exception.Message.Replace($secret, '[已隐藏]')
@@ -454,13 +634,18 @@ try {
                     if ($report.passed) { throw '退出检查后仍发现本次夹具的内核。' }
                 } finally { $process.Dispose() }
             }
-            if ($backend -and -not $backend.HasExited) { throw "后端仍在运行，保留隔离夹具。$scope" }
+            foreach ($session in $backend, $autoBackend) {
+                if ($session -and -not $session.HasExited) { throw "后端仍在运行，保留隔离夹具。$scope" }
+            }
             if ($scopeCreated) { Remove-SubscriptionFixture }
-            if ($stderr) {
-                $diagnostic = $stderr.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult().Trim()
+            $diagnostics = @{ backend_stderr = $stderr; auto_backend_stderr = $autoStderr }
+            foreach ($key in $diagnostics.Keys) {
+                $reader = $diagnostics[$key]
+                if (-not $reader) { continue }
+                $diagnostic = $reader.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult().Trim()
                 if ($diagnostic) {
-                    $safeDiagnostic = $diagnostic.Replace($secret, '[已隐藏]')
-                    $report.backend_stderr = $safeDiagnostic.Substring(0, [Math]::Min(4000, $safeDiagnostic.Length))
+                    $safeDiagnostic = $diagnostic.Replace($secret, '[已隐藏]').Replace($nodeAuth, '[已隐藏]')
+                    $report[$key] = $safeDiagnostic.Substring(0, [Math]::Min(4000, $safeDiagnostic.Length))
                 }
             }
         } catch {
@@ -470,6 +655,7 @@ try {
         } finally {
             if ($coreProcess) { $coreProcess.Dispose() }
             if ($backend) { $backend.Dispose() }
+            if ($autoBackend) { $autoBackend.Dispose() }
             Write-JsonFile $reportPath $report
             Write-Host "订阅端口回归报告 $reportPath，passed=$($report.passed.ToString().ToLowerInvariant())"
         }

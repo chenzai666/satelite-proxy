@@ -15,7 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ const APP_LOG_TEXT_BYTES: usize = 512 * 1024;
 const CORE_LOG_TEXT_BYTES: usize = 512 * 1024;
 const LOG_LINE_BYTES: usize = 8 * 1024;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static BACKGROUND_SUBSCRIPTION_REVISION: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
@@ -168,8 +169,13 @@ fn serve() -> Result<(), String> {
                             Vec::new(),
                         );
                     };
-                    crate::commands::refresh_subscription_for_state(&state, &rebuild, id, None)
-                        .await
+                    let refreshed =
+                        crate::commands::refresh_subscription_for_state(&state, &rebuild, id, None)
+                            .await;
+                    if refreshed.is_ok() {
+                        BACKGROUND_SUBSCRIPTION_REVISION.fetch_add(1, Ordering::Release);
+                    }
+                    refreshed
                 }
             })
             .await;
@@ -636,6 +642,9 @@ fn handle_request(
         "status" => {
             let before = state.preview_service_route_epoch();
             let mut result = serialize(state.proxy_status().map_err(|e| e.to_string())?)?;
+            // Manual profile commands already ask Flutter to reload the list.
+            result["background_subscription_revision"] =
+                json!(BACKGROUND_SUBSCRIPTION_REVISION.load(Ordering::Acquire));
             if before == state.preview_service_route_epoch() && !state.is_core_transitioning() {
                 result["service_route_epoch"] = json!(before);
             }

@@ -53,6 +53,7 @@ final class PreviewController extends ChangeNotifier {
   bool _closed = false;
   int _backendGeneration = 0;
   int? _serviceRouteEpoch;
+  int? _backgroundSubscriptionRevision;
 
   String? operation;
   String? testingNode;
@@ -71,6 +72,7 @@ final class PreviewController extends ChangeNotifier {
   bool get exiting => _shutdownFlight != null;
   bool get connected => _backend?.connected == true && connectionError == null;
   int get backendGeneration => _backendGeneration;
+  int? get backgroundSubscriptionRevision => _backgroundSubscriptionRevision;
   bool get ready => connected && status.value != null;
   bool get english => settings['locale'] == 'en';
   bool get pureBlack =>
@@ -224,6 +226,7 @@ final class PreviewController extends ChangeNotifier {
       _backend = backend;
       _backendGeneration++;
       _serviceRouteEpoch = null;
+      _backgroundSubscriptionRevision = null;
       if (_closed) {
         unawaited(backend.close());
         return;
@@ -407,6 +410,28 @@ final class PreviewController extends ChangeNotifier {
             _notice('配置已保存，但应用到内核失败。请查看内核日志。');
           }
           _notify();
+        }
+        final revision = integerField(payload['background_subscription_revision']);
+        if (revision != null && revision != _backgroundSubscriptionRevision) {
+          if (_opening != null) {
+            // The initial connection already loads a full node snapshot.
+            _backgroundSubscriptionRevision = revision;
+          } else {
+            try {
+              await _loadNodes(backend, disconnectOnTimeout: false);
+              if (_closed || !identical(backend, _backend)) return;
+              _backgroundSubscriptionRevision = revision;
+              _notify();
+            } on BackendFailure {
+              // Keep the existing list and retry on the next visible poll.
+              if (_closed || !identical(backend, _backend)) return;
+              const message = '订阅已更新，节点列表刷新失败，将自动重试。';
+              if (nodesError != message) {
+                nodesError = message;
+                _notify();
+              }
+            }
+          }
         }
       }
     } on BackendFailure catch (failure) {
@@ -683,14 +708,16 @@ final class PreviewController extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadNodes(PreviewBackend backend) async {
+  Future<void> _loadNodes(
+    PreviewBackend backend, {bool disconnectOnTimeout = true}
+  ) async {
     final epochBefore = _readingEpoch;
-    final result = await backend.request('nodes');
+    final result = await backend.request('nodes', disconnectOnTimeout: disconnectOnTimeout);
     if (result is! List) throw BackendFailure.reply;
     final loaded = result.map((node) {
       return ProxyNode.fromJson(responseObject(node));
     }).toList(growable: false);
-    if (_closed) return;
+    if (_closed || !identical(backend, _backend)) return;
     if (_readingEpoch == epochBefore) {
       _readings.clear();
     } else {

@@ -181,7 +181,9 @@ class _SimpleNodeListState extends State<_SimpleNodeList> {
       widget.status?.outboundMode != 'direct' ? widget.status?.routeKey : null;
 
   void _onControllerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _scheduleLoad();
   }
 
   @override

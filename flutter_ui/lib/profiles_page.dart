@@ -53,6 +53,7 @@ class ProfilesPage extends StatefulWidget {
     this.importPrefill,
     this.onImportPrefillHandled,
     this.configApplyStatus,
+    this.backgroundSubscriptionRevision,
   });
 
   final ProfilesRequest request;
@@ -64,6 +65,7 @@ class ProfilesPage extends StatefulWidget {
   final ImportPrefill? importPrefill;
   final ValueChanged<ImportPrefill>? onImportPrefillHandled;
   final String? configApplyStatus;
+  final int? backgroundSubscriptionRevision;
 
   @override
   State<ProfilesPage> createState() => _ProfilesPageState();
@@ -143,7 +145,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
   final _scroll = ScrollController();
   _ProfilesSnapshot? _snapshot;
   bool _busy = false;
-  bool _reloadAfterApply = false;
+  bool _reloadPending = false;
   String? _error;
   ImportPrefill? _handledPrefill;
 
@@ -167,9 +169,11 @@ class _ProfilesPageState extends State<ProfilesPage> {
     final applied = oldWidget.configApplyStatus != widget.configApplyStatus &&
         (widget.configApplyStatus == 'ready' ||
             widget.configApplyStatus == 'error');
-    if (widget.available && (connected || applied)) {
+    final backgroundRefreshed =
+        oldWidget.backgroundSubscriptionRevision != widget.backgroundSubscriptionRevision;
+    if (widget.available && (connected || applied || backgroundRefreshed)) {
       if (_busy) {
-        _reloadAfterApply = true;
+        _reloadPending = true;
       } else {
         unawaited(_load(_offset, preserveError: !connected));
       }
@@ -219,8 +223,8 @@ class _ProfilesPageState extends State<ProfilesPage> {
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        if (_reloadAfterApply) {
-          _reloadAfterApply = false;
+        if (_reloadPending) {
+          _reloadPending = false;
           unawaited(_load(_offset, preserveError: true));
         }
       }

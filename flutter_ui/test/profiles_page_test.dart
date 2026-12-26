@@ -11,6 +11,7 @@ Map<String, Object?> _snapshot({
   bool customSelected = false,
   bool running = false,
   bool withProfiles = false,
+  String remoteName = '测试订阅',
 }) => {
   'offset': 0,
   'total': withProfiles ? 2 : 0,
@@ -22,7 +23,7 @@ Map<String, Object?> _snapshot({
     if (withProfiles) ...[
       {
         'id': 'remote',
-        'name': '测试订阅',
+        'name': remoteName,
         'active': !customSelected,
         'source_kind': 'url',
         'source_display': '链接订阅',
@@ -53,17 +54,42 @@ Widget _app(
   ProfilesRequest request, {
   ProfileFilePicker? onPickFile,
   String? applyStatus,
+  int? backgroundRevision,
 }) => MaterialApp(
   home: Scaffold(
     body: ProfilesPage(
       request: request,
       onPickFile: onPickFile,
       configApplyStatus: applyStatus,
+      backgroundSubscriptionRevision: backgroundRevision,
     ),
   ),
 );
 
 void main() {
+  testWidgets('a background refresh reloads the stopped profile page once', (tester) async {
+    var reads = 0;
+    var name = '旧订阅';
+    Future<Object?> request(ProfilesMethod method, Map<String, Object?> params) async {
+      expect(method, ProfilesMethod.list);
+      reads++;
+      return _snapshot(withProfiles: true, remoteName: name);
+    }
+
+    await tester.pumpWidget(_app(request, backgroundRevision: 0));
+    await tester.pumpAndSettle();
+    expect(reads, 1);
+    expect(find.text('旧订阅'), findsOneWidget);
+    name = '新订阅';
+    await tester.pumpWidget(_app(request, backgroundRevision: 1));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('新订阅'), findsOneWidget);
+    await tester.pumpWidget(_app(request, backgroundRevision: 1));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+  });
+
   testWidgets('URL import forwards the formal defaults', (tester) async {
     Map<String, Object?>? submitted;
     await tester.pumpWidget(_app((method, params) async {
