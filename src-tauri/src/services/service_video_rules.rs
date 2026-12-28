@@ -1,7 +1,7 @@
 //! 固定服务端点的独立协议实现；参考 FlClash 的检测目标与状态语义，未移植其实现。
 //! 不使用账号、公共客户端密钥或访客令牌；不记录正文、Cookie 和重定向原文。
 
-use super::{Outcome, Reply, Service, ServiceStatus};
+use super::{EndpointKind, Outcome, Reply, Service, ServiceStatus};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -36,27 +36,18 @@ fn challenge(reply: &Reply) -> bool {
     super::challenged(reply)
 }
 
-fn netflix_pair(first: &Reply, second: &Reply) -> Outcome {
-    for reply in [first, second] {
-        if challenge(reply) {
-            let mut result = outcome(ServiceStatus::Restricted, reply.code);
-            result.reason = Some("challenge");
-            return result;
+fn netflix_title(reply: &Reply) -> Outcome {
+    let mut result = super::judge("netflix", reply);
+    match (reply.code, result.status) {
+        (200, ServiceStatus::Failed) => {
+            result.status = ServiceStatus::Reachable;
         }
-        if reply.code == 403 {
-            return outcome(ServiceStatus::UnsupportedRegion, reply.code);
+        (403 | 451, ServiceStatus::HttpError) => {
+            result.status = ServiceStatus::Restricted;
         }
+        _ => {}
     }
-    if first.code == 404 && second.code == 404 {
-        return outcome(ServiceStatus::OriginalsOnly, 404);
-    }
-    // 这是两个已知片目端点的协议判定，不要求页面恰好包含某种 JSON-LD 排版。
-    for reply in [first, second] {
-        if matches!(reply.code, 200 | 301) {
-            return outcome(ServiceStatus::Available, reply.code);
-        }
-    }
-    super::judge("netflix", first)
+    result
 }
 
 fn netflix_region(reply: &Reply) -> Option<String> {
@@ -76,39 +67,28 @@ fn netflix_region(reply: &Reply) -> Option<String> {
 }
 
 async fn netflix(client: &reqwest::Client, first: Reply, budget: Duration) -> Outcome {
-    if challenge(&first) || first.code == 403 {
-        return netflix_pair(&first, &first);
-    }
+    let mut result = netflix_title(&first);
     // 地区是辅助信息，与第二片目并发；慢地区接口不会覆盖已确定的片目状态。
+    let budget = budget.min(Duration::from_millis(1500));
     let (second, geo) = tokio::join!(
-        super::get(client, NETFLIX_SECOND, 0),
         tokio::time::timeout(
-            budget
-                .saturating_sub(Duration::from_millis(50))
-                .min(Duration::from_millis(1500)),
-            super::get(client, NETFLIX_REGION, 0),
+            budget,
+            super::get(client, NETFLIX_SECOND, super::LARGE_LIMIT)
         ),
+        tokio::time::timeout(budget, super::get(client, NETFLIX_REGION, 0),),
     );
     let second = match second {
-        Ok(reply) => reply,
-        Err(error) => return error,
+        Ok(Ok(reply)) => netflix_title(&reply),
+        Ok(Err(error)) => error,
+        Err(_) => Outcome::new(ServiceStatus::Timeout, None),
     };
-    let mut result = netflix_pair(&first, &second);
-    if matches!(
-        result.status,
-        ServiceStatus::Available | ServiceStatus::OriginalsOnly
-    ) {
-        // 只接受 Netflix 的请求地区字段，不用影片产地 country 或 CDN 地区替代。
-        result.region = super::field_region(&first.body, "requestCountry")
-            .or_else(|| super::field_region(&first.body, "currentCountry"))
-            .or_else(|| geo.as_ref().ok()?.as_ref().ok().and_then(netflix_region));
-        if result.region.is_none() {
-            result.region_reason = Some(if geo.is_err() {
-                "lookup_timeout"
-            } else {
-                "not_provided"
-            });
-        }
+    result.record_check(EndpointKind::AlternateTitle, second);
+    // 只接受 Netflix 的请求地区字段，片目元数据可能描述影片产地。
+    result.region = super::field_region(&first.body, "requestCountry")
+        .or_else(|| super::field_region(&first.body, "currentCountry"))
+        .or_else(|| geo.as_ref().ok()?.as_ref().ok().and_then(netflix_region));
+    if result.region.is_none() && geo.is_err() {
+        result.region_reason = Some("lookup_timeout");
     }
     result
 }
@@ -168,10 +148,10 @@ fn spotify_result(reply: &Reply, localized_region: Option<String>) -> Outcome {
         result.reason = Some("challenge");
         return result;
     }
-    if matches!(reply.code, 403 | 451) {
-        return outcome(ServiceStatus::UnsupportedRegion, reply.code);
-    }
     let mut result = super::judge("spotify", reply);
+    if matches!(reply.code, 403 | 451) && result.status == ServiceStatus::HttpError {
+        result.status = ServiceStatus::Restricted;
+    }
     if reply.code != 200 || result.status == ServiceStatus::UnsupportedRegion {
         if result.status != ServiceStatus::Failed {
             result.reason = None;
@@ -377,23 +357,26 @@ mod tests {
     }
 
     #[test]
-    fn netflix_fixed_titles_accept_200_without_json_ld() {
-        let first = reply(200, "<html>Netflix</html>");
-        let result = netflix_pair(&first, &reply(404, ""));
-        assert_eq!(result.status, ServiceStatus::Available);
-        assert_eq!(result.http_status, Some(200));
-        assert_eq!(result.reason, None);
+    fn netflix_titles_keep_their_own_http_response_and_status() {
+        let mut first = netflix_title(&reply(200, "<html>Netflix</html>"));
+        first.record_check(EndpointKind::AlternateTitle, netflix_title(&reply(403, "")));
+        assert_eq!(first.status, ServiceStatus::Reachable);
+        assert_eq!(first.http_status, Some(200));
+        assert_eq!(first.additional_checks[0].status, ServiceStatus::Restricted);
+        assert_eq!(first.additional_checks[0].http_status, Some(403));
+        assert_eq!(first.additional_checks[0].reason, None);
+
+        let mut missing = netflix_title(&reply(404, ""));
+        missing.record_check(EndpointKind::AlternateTitle, netflix_title(&reply(200, "")));
+        assert_eq!(missing.status, ServiceStatus::Unavailable);
+        assert_eq!(missing.http_status, Some(404));
         assert_eq!(
-            netflix_pair(&reply(404, ""), &reply(404, "")).status,
-            ServiceStatus::OriginalsOnly
+            missing.additional_checks[0].status,
+            ServiceStatus::Reachable
         );
         assert_eq!(
-            netflix_pair(&first, &reply(403, "")).status,
-            ServiceStatus::UnsupportedRegion
-        );
-        assert_eq!(
-            netflix_pair(&reply(301, ""), &reply(404, "")).status,
-            ServiceStatus::Available
+            netflix_title(&reply(301, "")).status,
+            ServiceStatus::Redirect
         );
     }
 
@@ -401,7 +384,7 @@ mod tests {
     fn netflix_challenge_is_not_a_successful_title() {
         let mut first = reply(200, "");
         first.challenge = true;
-        let result = netflix_pair(&first, &reply(200, ""));
+        let result = netflix_title(&first);
         assert_eq!(result.status, ServiceStatus::Restricted);
         assert_eq!(result.reason, Some("challenge"));
     }
@@ -493,7 +476,7 @@ mod tests {
         for code in [403, 451] {
             assert_eq!(
                 spotify_result(&reply(code, ""), Some("US".into())).status,
-                ServiceStatus::UnsupportedRegion
+                ServiceStatus::Restricted
             );
         }
         assert_eq!(

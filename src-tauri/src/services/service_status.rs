@@ -41,7 +41,7 @@ const CATALOG: [Service; MAX_IDS] = [
     },
     Service {
         id: "chatgpt",
-        url: "https://ios.chat.openai.com/",
+        url: "https://chatgpt.com/",
     },
     Service {
         id: "claude",
@@ -100,6 +100,24 @@ pub enum ServiceStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EndpointKind {
+    Compliance,
+    AlternateTitle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointCheck {
+    kind: EndpointKind,
+    status: ServiceStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatusResult {
@@ -121,6 +139,8 @@ pub struct ServiceStatusResult {
     pub reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    additional_checks: Vec<EndpointCheck>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<RequestRoute>,
 }
@@ -262,7 +282,7 @@ async fn probe_one(
     let result = ServiceStatusResult {
         id: service.id.into(),
         status: outcome.status,
-        latency_ms: Some(latency_ms),
+        latency_ms: Some(outcome.primary_latency_ms.unwrap_or(latency_ms)),
         http_status: outcome.http_status,
         checked_at: checked_at(),
         via_proxy,
@@ -270,6 +290,7 @@ async fn probe_one(
         check_kind: rules::check_kind(service.id),
         reason: outcome.reason,
         region_reason: outcome.region_reason,
+        additional_checks: outcome.additional_checks,
         routes: request.records(),
     };
     (result, request)
@@ -357,6 +378,7 @@ where
                 check_kind: rules::check_kind(service.id),
                 reason: None,
                 region_reason: None,
+                additional_checks: Vec::new(),
                 routes: Vec::new(),
             })
         })
@@ -462,6 +484,7 @@ mod tests {
             check_kind: rules::check_kind(service.id),
             reason: None,
             region_reason: None,
+            additional_checks: Vec::new(),
             routes: Vec::new(),
         }
     }

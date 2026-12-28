@@ -1,7 +1,7 @@
 //! 根据公开协议字段独立实现规则；仅参考 FlClash 的检测目标与状态含义。
 //! 所有请求均为固定 HTTPS GET，不携带账号凭据，不创建设备或交换访客令牌。
 
-use super::{http_status, Service, ServiceStatus};
+use super::{http_status, EndpointCheck, EndpointKind, Service, ServiceStatus};
 use regex::Regex;
 use serde_json::Value;
 use std::time::Duration;
@@ -12,10 +12,8 @@ mod video;
 const SMALL_LIMIT: usize = 64 * 1024;
 const HTML_LIMIT: usize = 512 * 1024;
 const LARGE_LIMIT: usize = 8 * 1024 * 1024;
-const CHATGPT_TRACE: &str = "https://chat.openai.com/cdn-cgi/trace";
+const CHATGPT_TRACE: &str = "https://chatgpt.com/cdn-cgi/trace";
 const CHATGPT_COMPLIANCE: &str = "https://api.openai.com/compliance/cookie_requirements";
-const NETFLIX_SECOND: &str = "https://www.netflix.com/title/70143836";
-const NETFLIX_REGION: &str = "https://www.netflix.com/title/80018499";
 const BILIBILI_SECOND: &str = "https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +23,8 @@ pub(super) struct Outcome {
     pub region: Option<String>,
     pub reason: Option<&'static str>,
     pub region_reason: Option<&'static str>,
+    pub(super) primary_latency_ms: Option<u64>,
+    pub(super) additional_checks: Vec<EndpointCheck>,
 }
 
 impl Outcome {
@@ -35,12 +35,29 @@ impl Outcome {
             region: None,
             reason: None,
             region_reason: None,
+            primary_latency_ms: None,
+            additional_checks: Vec::new(),
         }
+    }
+
+    fn record_check(&mut self, kind: EndpointKind, outcome: Outcome) {
+        let region_denial = outcome.status == ServiceStatus::UnsupportedRegion
+            || outcome.reason == Some("region_denial");
+        self.additional_checks.push(EndpointCheck {
+            kind,
+            status: if region_denial {
+                ServiceStatus::Restricted
+            } else {
+                outcome.status
+            },
+            http_status: outcome.http_status,
+            reason: region_denial.then_some("region_denial"),
+        });
     }
 }
 
 pub(super) fn check_kind(id: &str) -> &'static str {
-    if matches!(id, "google" | "github") {
+    if matches!(id, "google" | "github" | "chatgpt" | "claude" | "gemini") {
         "reachability"
     } else {
         "availability"
@@ -242,7 +259,7 @@ fn fallback(code: u16) -> ServiceStatus {
 
 fn claude_trace(reply: &Reply) -> Outcome {
     let mut result = Outcome::new(fallback(reply.code), Some(reply.code));
-    if reply.code == 403 {
+    if matches!(reply.code, 403 | 451) {
         result.status = if challenged(reply) {
             ServiceStatus::Blocked
         } else {
@@ -253,24 +270,25 @@ fn claude_trace(reply: &Reply) -> Outcome {
     if reply.code != 200 {
         return result;
     }
-    // 此 loc 来自 Claude 自身的固定 trace 端点，采用 FlClash 的地区限制语义。
+    // loc is the trace location. It does not classify Claude access.
     result.region = trace_region(reply);
-    result.status = match result.region.as_deref() {
-        Some("AF" | "BY" | "CN" | "CU" | "HK" | "IR" | "KP" | "MO" | "RU" | "SY") => {
-            ServiceStatus::UnsupportedRegion
-        }
-        Some(_) => ServiceStatus::Available,
-        None => ServiceStatus::Failed,
+    result.status = if result.region.is_some() {
+        ServiceStatus::Reachable
+    } else {
+        ServiceStatus::Failed
     };
     result
 }
 
 fn judge(id: &str, reply: &Reply) -> Outcome {
-    if check_kind(id) == "reachability" {
+    if matches!(id, "google" | "github") {
         return Outcome::new(http_status(reply.code), Some(reply.code));
     }
     if id == "claude" {
         return claude_trace(reply);
+    }
+    if id == "chatgpt" {
+        return web_reachability(reply);
     }
     let mut result = Outcome::new(fallback(reply.code), Some(reply.code));
     if challenged(reply) {
@@ -290,25 +308,6 @@ fn judge(id: &str, reply: &Reply) -> Outcome {
     }
     let success = (200..300).contains(&reply.code);
     match id {
-        "chatgpt" => {
-            result.status = if has(&["you may be connected to a disallowed isp"]) {
-                ServiceStatus::DisallowedIsp
-            } else if has(&[
-                "unsupported_country",
-                "unsupported country",
-                "not available in your country",
-            ]) {
-                ServiceStatus::UnsupportedRegion
-            } else if has(&["request is not allowed. please try again later."])
-                && matches!(reply.code, 200 | 403)
-            {
-                // 此固定 iOS 入口的预期拒绝表明已进入服务逻辑，而非任意 403。
-                result.reason = Some("expected_denial");
-                ServiceStatus::Available
-            } else {
-                fallback(reply.code)
-            };
-        }
         "youtube" => {
             result.region = ["GL", "countryCode", "country_code"]
                 .iter()
@@ -340,14 +339,7 @@ fn judge(id: &str, reply: &Reply) -> Outcome {
             let known = raw.as_deref().and_then(gemini_region);
             result.region = known.and_then(region);
             if success && result.region.is_some() {
-                result.status = if matches!(
-                    raw.as_deref(),
-                    Some("CHN" | "RUS" | "BLR" | "CUB" | "IRN" | "PRK" | "SYR" | "HKG" | "MAC")
-                ) {
-                    ServiceStatus::UnsupportedRegion
-                } else {
-                    ServiceStatus::Available
-                };
+                result.status = ServiceStatus::Reachable;
             }
             if has(&[
                 "gemini isn't currently supported in your country",
@@ -532,59 +524,29 @@ fn gemini_region(code: &str) -> Option<&'static str> {
     })
 }
 
-fn redirect_region(reply: &Reply) -> Option<String> {
-    if !(300..400).contains(&reply.code) {
-        return None;
+fn web_reachability(reply: &Reply) -> Outcome {
+    let mut result = Outcome::new(http_status(reply.code), Some(reply.code));
+    if challenged(reply) {
+        result.status = ServiceStatus::Restricted;
+        result.reason = Some("challenge");
     }
-    let location = reply.location.as_deref()?;
-    let base = reqwest::Url::parse("https://www.netflix.com/").ok()?;
-    let url = base.join(location).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("www.netflix.com")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-    {
-        return None;
-    }
-    let path = url.path_segments()?.next()?;
-    region(path.split('-').next()?)
+    result
 }
 
-fn netflix_pair(first: &Reply, second: &Reply) -> Outcome {
-    let a = judge("netflix", first);
-    let b = judge("netflix", second);
-    // 挑战/明确拒绝优先，不能被另一标题成功覆盖。
-    for item in [&a, &b] {
+fn compliance_outcome(reply: &Reply) -> Outcome {
+    let mut result = web_reachability(reply);
+    if matches!(reply.code, 403 | 451) && result.reason.is_none() {
+        let error_code = serde_json::from_str::<Value>(&reply.body)
+            .ok()
+            .and_then(|body| body.pointer("/error/code")?.as_str().map(str::to_owned));
         if matches!(
-            item.status,
-            ServiceStatus::Restricted
-                | ServiceStatus::Blocked
-                | ServiceStatus::UnsupportedRegion
-                | ServiceStatus::HttpError
+            error_code.as_deref(),
+            Some("unsupported_country" | "unsupported_country_region_territory")
         ) {
-            return item.clone();
+            result.reason = Some("region_denial");
         }
     }
-    if first.code == 404 && second.code == 404 {
-        return Outcome::new(ServiceStatus::OriginalsOnly, Some(404));
-    }
-    if a.status == ServiceStatus::Available {
-        return a;
-    }
-    if b.status == ServiceStatus::Available {
-        return b;
-    }
-    a
-}
-
-fn merge_auxiliary(result: &mut Outcome, region: Option<String>, denied: bool) {
-    if result.region.is_none() {
-        result.region = region;
-    }
-    if denied && result.status == ServiceStatus::Available {
-        result.status = ServiceStatus::UnsupportedRegion;
-    }
+    result
 }
 
 fn auxiliary_budget(started: std::time::Instant, maximum: Duration) -> Duration {
@@ -594,17 +556,25 @@ fn auxiliary_budget(started: std::time::Instant, maximum: Duration) -> Duration 
         .min(maximum)
 }
 
-async fn chatgpt_auxiliary<T, C>(
-    trace: T,
-    compliance: C,
-    budget: Duration,
-) -> (Option<String>, bool, Option<&'static str>)
+async fn chatgpt_checks<W, T, C>(web: W, trace: T, compliance: C, budget: Duration) -> Outcome
 where
+    W: std::future::Future<Output = Result<Reply, Outcome>>,
     T: std::future::Future<Output = Result<Reply, Outcome>>,
     C: std::future::Future<Output = Result<Reply, Outcome>>,
 {
     let deadline = tokio::time::Instant::now() + budget;
-    let (trace, compliance) = tokio::join!(
+    let web = async {
+        let start = std::time::Instant::now();
+        let mut outcome = match tokio::time::timeout_at(deadline, web).await {
+            Ok(Ok(reply)) => web_reachability(&reply),
+            Ok(Err(error)) => error,
+            Err(_) => Outcome::new(ServiceStatus::Timeout, None),
+        };
+        outcome.primary_latency_ms = Some(start.elapsed().as_millis() as u64);
+        outcome
+    };
+    let (mut result, trace, compliance) = tokio::join!(
+        web,
         tokio::time::timeout_at(deadline, trace),
         tokio::time::timeout_at(deadline, compliance),
     );
@@ -616,12 +586,30 @@ where
         Err(_) => (None, Some("lookup_timeout")),
         _ => (None, Some("invalid_response")),
     };
-    let denied = matches!(compliance, Ok(Ok(ref reply)) if judge("chatgpt", reply).status == ServiceStatus::UnsupportedRegion);
-    (region, denied, reason)
+    result.region = region;
+    result.region_reason = reason;
+    let compliance = match compliance {
+        Ok(Ok(reply)) => compliance_outcome(&reply),
+        Ok(Err(error)) => error,
+        Err(_) => Outcome::new(ServiceStatus::Timeout, None),
+    };
+    result.record_check(EndpointKind::Compliance, compliance);
+    result
 }
 
 /// 整条服务规则共享外层单次 4s/总 8s 预算，不因多请求延长重试或改换路线。
 pub(super) async fn probe(client: &reqwest::Client, service: Service) -> Outcome {
+    if service.id == "chatgpt" {
+        // Each endpoint owns its response. Neither compliance nor geo changes
+        // the webpage's HTTP result, even when a probe times out.
+        return chatgpt_checks(
+            get(client, service.url, 0),
+            get(client, CHATGPT_TRACE, SMALL_LIMIT),
+            get(client, CHATGPT_COMPLIANCE, SMALL_LIMIT),
+            Duration::from_millis(3500),
+        )
+        .await;
+    }
     let started = std::time::Instant::now();
     let first = match get(client, service.url, body_limit(service.id)).await {
         Ok(reply) => reply,
@@ -629,21 +617,6 @@ pub(super) async fn probe(client: &reqwest::Client, service: Service) -> Outcome
     };
     let mut result = judge(service.id, &first);
     match service.id {
-        "chatgpt" => {
-            // 两项独立并发；慢合规接口不得丢弃已经拿到的地区。
-            let (region, denied, region_reason) = chatgpt_auxiliary(
-                get(client, CHATGPT_TRACE, SMALL_LIMIT),
-                get(client, CHATGPT_COMPLIANCE, SMALL_LIMIT),
-                auxiliary_budget(started, Duration::from_millis(2500)),
-            )
-            .await;
-            merge_auxiliary(&mut result, region, denied);
-            result.region_reason = if result.region.is_none() {
-                region_reason
-            } else {
-                None
-            };
-        }
         "netflix" | "disney" | "spotify" => {
             result = video::probe(
                 client,
@@ -655,13 +628,23 @@ pub(super) async fn probe(client: &reqwest::Client, service: Service) -> Outcome
             .await;
         }
         "bilibili" if result.status == ServiceStatus::UnsupportedRegion => {
-            result = match get(client, BILIBILI_SECOND, SMALL_LIMIT).await {
-                Ok(reply) => judge("bilibili", &reply),
-                Err(error) => error,
+            let alternate = match tokio::time::timeout(
+                auxiliary_budget(started, Duration::from_millis(1500)),
+                get(client, BILIBILI_SECOND, SMALL_LIMIT),
+            )
+            .await
+            {
+                Ok(Ok(reply)) => judge("bilibili", &reply),
+                Ok(Err(error)) => error,
+                Err(_) => Outcome::new(ServiceStatus::Timeout, None),
             };
-            // 两个片库的播放权不代表单个国家，CN/HK/TW 不据此推导。
+            result.record_check(EndpointKind::AlternateTitle, alternate);
         }
         _ => {}
+    }
+    if result.status == ServiceStatus::UnsupportedRegion {
+        result.status = ServiceStatus::Restricted;
+        result.reason = Some("region_denial");
     }
     if result.region.is_none() && result.region_reason.is_none() {
         result.region_reason = Some("not_provided");
@@ -703,14 +686,14 @@ mod tests {
             "claude",
             200,
             "fl=test\nloc=US\nip=192.0.2.1\n",
-            ServiceStatus::Available,
+            ServiceStatus::Reachable,
             Some("US"),
         );
         fixture(
             "claude",
             200,
             "loc=jp\n",
-            ServiceStatus::Available,
+            ServiceStatus::Reachable,
             Some("JP"),
         );
         for code in ["AF", "BY", "CN", "CU", "HK", "IR", "KP", "MO", "RU", "SY"] {
@@ -718,7 +701,7 @@ mod tests {
                 "claude",
                 200,
                 &format!("loc={code}\n"),
-                ServiceStatus::UnsupportedRegion,
+                ServiceStatus::Reachable,
                 Some(code),
             );
         }
@@ -771,14 +754,21 @@ mod tests {
             assert_eq!(body_limit(id), 0);
         }
         for service in &super::super::CATALOG[2..] {
-            assert_eq!(check_kind(service.id), "availability");
+            let expected = match service.id {
+                "chatgpt" | "claude" | "gemini" => "reachability",
+                _ => "availability",
+            };
+            assert_eq!(check_kind(service.id), expected);
             assert!(service.url.starts_with("https://"));
         }
     }
 
     #[test]
-    fn every_availability_rule_rejects_empty_generic_2xx_errors_and_challenges() {
-        for service in &super::super::CATALOG[2..] {
+    fn business_and_region_probes_reject_empty_generic_2xx_errors_and_challenges() {
+        for service in super::super::CATALOG[2..]
+            .iter()
+            .filter(|service| service.id != "chatgpt")
+        {
             for body in [
                 "",
                 "<html>Welcome</html>",
@@ -867,63 +857,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chatgpt_fast_region_survives_slow_compliance() {
-        let trace = async { Ok(reply(200, "ip=8.8.8.8\nloc=US\n")) };
-        let compliance = std::future::pending::<Result<Reply, Outcome>>();
-        let (region, denied, reason) =
-            chatgpt_auxiliary(trace, compliance, Duration::from_millis(10)).await;
-        assert_eq!(region.as_deref(), Some("US"));
-        assert!(!denied);
-        assert_eq!(reason, None);
+    async fn chatgpt_web_success_is_independent_of_compliance_region_denial() {
+        let denied = r#"{"error":{"code":"unsupported_country"}}"#;
+        let result = chatgpt_checks(
+            async { Ok(reply(200, "")) },
+            async { Ok(reply(200, "loc=US\n")) },
+            async { Ok(reply(403, denied)) },
+            Duration::from_millis(50),
+        )
+        .await;
+        assert_eq!(result.status, ServiceStatus::Reachable);
+        assert_eq!(result.http_status, Some(200));
+        assert_eq!(result.region.as_deref(), Some("US"));
+        assert_eq!(result.reason, None);
+        assert_eq!(
+            result.additional_checks,
+            vec![EndpointCheck {
+                kind: EndpointKind::Compliance,
+                status: ServiceStatus::Restricted,
+                http_status: Some(403),
+                reason: Some("region_denial"),
+            }]
+        );
     }
 
     #[tokio::test]
-    async fn chatgpt_region_timeout_and_denial_are_independent() {
-        let trace = std::future::pending::<Result<Reply, Outcome>>();
-        let compliance = async { Ok(reply(403, "unsupported_country")) };
-        let (region, denied, reason) =
-            chatgpt_auxiliary(trace, compliance, Duration::from_millis(10)).await;
-        assert!(region.is_none());
-        assert!(denied);
-        assert_eq!(reason, Some("lookup_timeout"));
+    async fn chatgpt_timeouts_preserve_other_completed_checks() {
+        let pending = std::future::pending::<Result<Reply, Outcome>>;
+        let web = chatgpt_checks(
+            async { Ok(reply(200, "")) },
+            async { Ok(reply(200, "loc=US\n")) },
+            pending(),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert_eq!(web.http_status, Some(200));
+        assert_eq!(web.region.as_deref(), Some("US"));
+        assert_eq!(web.additional_checks[0].status, ServiceStatus::Timeout);
+        let compliance = chatgpt_checks(
+            pending(),
+            pending(),
+            async { Ok(reply(403, "Forbidden")) },
+            Duration::from_millis(10),
+        )
+        .await;
+        assert_eq!(compliance.status, ServiceStatus::Timeout);
+        assert_eq!(compliance.region_reason, Some("lookup_timeout"));
+        assert_eq!(compliance.additional_checks[0].http_status, Some(403));
+        assert_eq!(compliance.additional_checks[0].reason, None);
     }
 
     #[test]
-    fn chatgpt_uses_specific_ios_response_and_explicit_restrictions() {
-        fixture(
-            "chatgpt",
-            403,
-            "Request is not allowed. Please try again later.",
-            ServiceStatus::Available,
-            None,
+    fn chatgpt_web_and_compliance_distinguish_http_errors_from_region_denial() {
+        let denied = r#"{"error":{"code":"unsupported_country_region_territory"}}"#;
+        fixture("chatgpt", 403, denied, ServiceStatus::Restricted, None);
+        fixture("chatgpt", 503, "", ServiceStatus::HttpError, None);
+        assert_eq!(
+            compliance_outcome(&reply(403, denied)).reason,
+            Some("region_denial")
         );
-        fixture(
-            "chatgpt",
-            403,
-            "You may be connected to a disallowed ISP",
-            ServiceStatus::DisallowedIsp,
-            None,
-        );
-        fixture(
-            "chatgpt",
-            403,
-            "Sorry, you have been blocked",
-            ServiceStatus::Blocked,
-            None,
-        );
-        fixture(
-            "chatgpt",
-            403,
-            r#"{"error":{"code":"unsupported_country_region_territory"}}"#,
-            ServiceStatus::UnsupportedRegion,
-            None,
-        );
-        fixture(
-            "chatgpt",
-            503,
-            "Request is not allowed. Please try again later.",
-            ServiceStatus::Unavailable,
-            None,
+        assert_eq!(
+            compliance_outcome(&reply(403, "unsupported_country")).reason,
+            None
         );
     }
 
@@ -933,14 +928,14 @@ mod tests {
             "gemini",
             200,
             r#"[0,2,1,200,"USA",0]"#,
-            ServiceStatus::Available,
+            ServiceStatus::Reachable,
             Some("US"),
         );
         fixture(
             "gemini",
             200,
             r#"[0,2,1,200,"HKG",0]"#,
-            ServiceStatus::UnsupportedRegion,
+            ServiceStatus::Reachable,
             Some("HK"),
         );
         fixture(
@@ -948,6 +943,13 @@ mod tests {
             200,
             r#"{"country":"USA"}"#,
             ServiceStatus::Failed,
+            None,
+        );
+        fixture(
+            "gemini",
+            200,
+            "Gemini is not available in your country",
+            ServiceStatus::UnsupportedRegion,
             None,
         );
         for bad in ["ZZZ", "EU1", "U", "usa"] {
@@ -962,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn netflix_requires_title_evidence_and_combines_catalog_checks_conservatively() {
+    fn netflix_requires_title_evidence_and_explicit_region_rejection() {
         let movie =
             r#"{"@type":"Movie","name":"fixture","publisher":"Netflix","countryCode":"gb"}"#;
         fixture("netflix", 200, movie, ServiceStatus::Available, Some("GB"));
@@ -981,47 +983,6 @@ mod tests {
             ServiceStatus::UnsupportedRegion,
             None,
         );
-        assert_eq!(
-            netflix_pair(&reply(404, ""), &reply(404, "")).status,
-            ServiceStatus::OriginalsOnly
-        );
-        assert_eq!(
-            netflix_pair(&reply(200, movie), &reply(404, "")).status,
-            ServiceStatus::Available
-        );
-        assert_eq!(
-            netflix_pair(&reply(404, ""), &reply(200, movie)).status,
-            ServiceStatus::Available
-        );
-        assert_eq!(
-            netflix_pair(&reply(200, movie), &reply(403, "cf-chl-test")).status,
-            ServiceStatus::Restricted
-        );
-        assert_eq!(
-            netflix_pair(&reply(404, ""), &reply(500, "")).status,
-            ServiceStatus::Unavailable
-        );
-    }
-
-    #[test]
-    fn netflix_region_redirect_is_inspected_without_following_untrusted_targets() {
-        for (location, expected) in [
-            ("https://www.netflix.com/jp-en/title/80018499", Some("JP")),
-            ("/gb/title/80018499", Some("GB")),
-            ("https://evil.invalid/us/title/1", None),
-            ("http://www.netflix.com/us/title/1", None),
-            ("https://www.netflix.com:8443/us/title/1", None),
-            ("https://user@www.netflix.com/us/title/1", None),
-            ("//127.0.0.1/us/title/1", None),
-            ("/zz/title/1", None),
-            ("/login", None),
-        ] {
-            let mut response = reply(302, "");
-            response.location = Some(location.into());
-            assert_eq!(redirect_region(&response).as_deref(), expected);
-            response.code = 200;
-            assert_eq!(redirect_region(&response), None);
-        }
     }
 
     #[test]
