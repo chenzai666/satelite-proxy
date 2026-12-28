@@ -653,13 +653,9 @@ mod tests {
             let result = probe_with_retry(
                 || {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    std::future::ready(rules::Outcome {
-                        status,
-                        http_status: Some(403),
-                        region: Some("US".into()),
-                        reason: None,
-                        region_reason: None,
-                    })
+                    let mut outcome = rules::Outcome::new(status, Some(403));
+                    outcome.region = Some("US".into());
+                    std::future::ready(outcome)
                 },
                 ATTEMPT_TIMEOUT,
                 REQUEST_TIMEOUT,
