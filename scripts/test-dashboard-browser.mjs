@@ -150,7 +150,7 @@ async function serviceRoundTrip(saveScreenshot = false) {
     const rows = [...document.querySelectorAll('.service-status-card-row')];
     return document.querySelector('.dash-hero .ip-organization')?.textContent === window.dashboardFixture.organization &&
       rows.length === count && rows.every(row => row.querySelector('.service-status-state')?.getAttribute('data-status') ===
-        (['chatgpt', 'youtube'].includes(row.getAttribute('data-service-id')) ? 'available' : 'reachable')) &&
+        (row.getAttribute('data-service-id') === 'youtube' ? 'available' : 'reachable')) &&
       !document.querySelector('.service-status-card .service-status-checking');
   }, count);
   await settled(2);
@@ -619,16 +619,71 @@ try {
     const rows = [...document.querySelectorAll('.service-status-card-row')];
     return rows.length === 4 && rows.every(row => row.querySelector('[data-status]'));
   });
-  assert.match(await page.locator('.service-status-card-row[data-service-id="chatgpt"]').innerText(), /US.*160 ms/s);
+  const chatCard = page.locator('.service-status-card-row[data-service-id="chatgpt"]');
+  const chatPrimary = chatCard.locator('.service-status-state').first();
+  const chatCompliance = chatCard.locator('[data-check-kind="compliance"]');
+  assert.equal(await chatPrimary.innerText(), '网页可达');
+  assert.equal(await chatCompliance.innerText(), '合规接口拒绝');
+  assert.match(await chatCard.innerText(), /US.*160 ms/s);
+  assert.equal(await chatCard.evaluate(row => {
+    row.style.inlineSize = '112px';
+    try {
+      const states = [...row.querySelectorAll('.service-status-state')];
+      const bounds = row.getBoundingClientRect();
+      const [primary, compliance] = states.map(state => state.getBoundingClientRect());
+      return states.length === 2 && compliance.top >= primary.bottom - 1 && states.every(state => {
+        const text = document.createRange();
+        text.selectNodeContents(state);
+        return [...text.getClientRects()].every(rect => rect.left >= bounds.left && rect.right <= bounds.right);
+      });
+    } finally { row.style.removeProperty('inline-size'); }
+  }), true, '窄宽时两个状态完整换行');
   const chatDetails = page.locator('.service-status-list .service-status-row[data-service-id="chatgpt"]');
+  const chatMeta = chatDetails.locator('.service-status-row-meta');
+  const complianceDetails = chatDetails.locator('.service-status-additional-checks [data-check-kind="compliance"]');
+  assert.match(await chatMeta.innerText(), /检测项: 网页.*检测类型: 连通性.*Trace 地区: US.*HTTP: 200/s);
+  assert.match(await complianceDetails.innerText(), /合规接口拒绝.*HTTP: 403.*该地区的请求被拒绝/s);
+  assert.match(await page.locator('.service-status-card-row[data-service-id="youtube"] .service-status-state').innerText(), /Premium · 可用/);
   const githubDetails = page.locator('.service-status-list .service-status-row[data-service-id="github"]');
   assert.ok((await githubDetails.locator('.service-status-route-fields').first().innerText()).includes('192.0.2.8'));
   const primaryEvidence = await chatDetails.locator('.service-status-route-fields').first().innerText();
-  assert.ok(primaryEvidence.includes('2001:db8::8') && primaryEvidence.includes('DomainSuffix') && primaryEvidence.includes('US-AI'), '展示主请求实际规则、策略和独立出口');
+  assert.ok(primaryEvidence.includes('chatgpt.com') && primaryEvidence.includes('2001:db8::8') && primaryEvidence.includes('DomainSuffix') && primaryEvidence.includes('US-AI'), '展示主请求实际规则、策略和独立出口');
   assert.ok(!primaryEvidence.includes('198.51.100.9'), '辅助地区请求出口不能替代主请求出口');
-  await chatDetails.locator('.service-status-auxiliary summary').click();
-  assert.ok((await chatDetails.locator('.service-status-auxiliary').innerText()).includes('198.51.100.9'));
-  assert.match(await chatDetails.locator('.service-status-reasons').innerText(), /预期拒绝响应/);
+  assert.equal(await chatCard.locator('.service-status-card-exit').innerText(), '出口 IP: 2001:db8::8');
+  const auxiliaryEvidence = chatDetails.locator('.service-status-auxiliary');
+  await auxiliaryEvidence.locator('summary').click();
+  const traceEvidence = await auxiliaryEvidence.locator('.service-status-route-evidence').first().innerText();
+  assert.match(traceEvidence, /chatgpt\.com.*198\.51\.100\.9/s, '同域 Trace 在辅助路由中保留独立出口');
+  assert.doesNotMatch(traceEvidence, /2001:db8::8/);
+  assert.match(await auxiliaryEvidence.innerText(), /api\.openai\.com/);
+  for (const [websiteStatus, websiteHttp, complianceStatus, complianceHttp, label] of [
+    ['reachable', 200, 'restricted', 403, '合规接口拒绝'],
+    ['restricted', 403, 'reachable', 204, '合规接口 · 可达'],
+    ['reachable', 200, 'timeout', undefined, '合规接口 · 超时'],
+    ['reachable', 200, 'network_error', undefined, '合规接口 · 网络错误'],
+    ['reachable', 200, 'http_error', 503, '合规接口 · HTTP 错误'],
+  ]) {
+    await page.evaluate(({ websiteStatus, websiteHttp, complianceStatus, complianceHttp }) => {
+      const state = window.dashboardFixture;
+      state.chatWebsiteStatus = websiteStatus;
+      state.chatWebsiteHttp = websiteHttp;
+      state.chatCompliance = { kind: 'compliance', status: complianceStatus, httpStatus: complianceHttp };
+    }, { websiteStatus, websiteHttp, complianceStatus, complianceHttp });
+    await page.getByRole('button', { name: '检测 ChatGPT 状态', exact: true }).click();
+    await complianceDetails.getByText('该地区的请求被拒绝', { exact: true }).waitFor({ state: 'detached' });
+    await chatCard.getByText(label, { exact: true }).waitFor();
+    assert.equal(await chatPrimary.innerText(), websiteStatus === 'restricted' ? '网页访问受限' : '网页可达');
+    assert.ok((await chatMeta.innerText()).includes(`HTTP: ${websiteHttp}`));
+    assert.equal(await complianceDetails.locator('.service-status-state').innerText(), label);
+    const httpEvidence = complianceDetails.locator('span').filter({ hasText: /^HTTP: \d+$/ });
+    if (complianceHttp === undefined) assert.equal(await httpEvidence.count(), 0);
+    else assert.equal(await httpEvidence.innerText(), `HTTP: ${complianceHttp}`);
+  }
+  await page.evaluate(() => { window.dashboardFixture.chatCompliance = null; });
+  await page.getByRole('button', { name: '检测 ChatGPT 状态', exact: true }).click();
+  await chatCompliance.waitFor({ state: 'detached' });
+  await chatCard.getByText('网页可达', { exact: true }).waitFor();
+  assert.equal(await chatCompliance.count(), 0, '旧响应可缺少辅助检测');
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: words.zh.stop, exact: true }).click();
@@ -654,13 +709,38 @@ try {
   await page.getByRole('dialog').waitFor();
   await page.getByRole('switch', { name: '在卡片展示 Claude', exact: true }).check();
   const claude = page.locator('.service-status-card-row[data-service-id="claude"]');
-  await page.waitForFunction(() => document.querySelector('.service-status-card-row[data-service-id="claude"] [data-status]')?.getAttribute('data-status') === 'available');
-  assert.match(await claude.innerText(), /US.*160 ms/s, 'Claude显示该服务返回的地区和延迟');
+  await claude.getByText('地区探测接口 · 可达', { exact: true }).waitFor();
+  assert.match(await claude.innerText(), /US.*160 ms/s, 'Claude 地区探测接口可达，并显示地区和延迟');
+  assert.match(await page.locator('.service-status-row[data-service-id="claude"] .service-status-row-meta').innerText(), /检测项: 地区探测接口.*检测类型: 连通性/s);
   for (const [status, label, code] of [['restricted', 'HTTP 访问受限', 403], ['unsupported_region', '地区不支持', 200], ['blocked', '访问被阻止', 403]]) {
     await page.evaluate(({ status, code }) => { window.dashboardFixture.claudeStatus = status; window.dashboardFixture.claudeHttp = code; }, { status, code });
     await page.getByRole('button', { name: '检测 Claude 状态', exact: true }).click();
     await page.waitForFunction(status => document.querySelector('.service-status-card-row[data-service-id="claude"] [data-status]')?.getAttribute('data-status') === status, status);
-    assert.ok((await claude.innerText()).includes(label), 'HTTP拒绝、地区限制及拦截显示各自状态');
+    assert.ok((await claude.innerText()).includes(`地区探测接口 · ${label}`), 'HTTP拒绝、地区限制及拦截明确对应地区探测接口');
+  }
+  await page.getByRole('switch', { name: '在卡片展示 Gemini', exact: true }).check();
+  const gemini = page.locator('.service-status-card-row[data-service-id="gemini"]');
+  await gemini.getByText('网页地区探测 · 可达', { exact: true }).waitFor();
+  assert.match(await gemini.innerText(), /US.*160 ms/s);
+  assert.match(await page.locator('.service-status-row[data-service-id="gemini"] .service-status-row-meta').innerText(), /检测项: 网页地区探测.*检测类型: 连通性/s);
+  await page.getByRole('button', { name: '全部检测', exact: true }).click();
+  const spotifyDetails = page.locator('.service-status-row[data-service-id="spotify"]');
+  await spotifyDetails.getByText('国家选择接口 · HTTP 访问受限', { exact: true }).waitFor();
+  assert.match(await spotifyDetails.locator('.service-status-row-meta').innerText(), /检测项: 国家选择接口.*HTTP: 403/s);
+  for (const [id, name, primaryStatus, mainHttp] of [
+    ['netflix', 'Netflix', 'HTTP 访问受限', 403],
+    ['bilibili', '哔哩哔哩 bilibili', '地区受限', 200],
+  ]) {
+    const details = page.locator(`.service-status-row[data-service-id="${id}"]`);
+    assert.equal(await details.locator('.service-status-row-main .service-status-state').innerText(), `主片目 · ${primaryStatus}`);
+    assert.match(await details.locator('.service-status-row-meta').innerText(), new RegExp(`检测项: 主片目.*HTTP: ${mainHttp}`, 's'));
+    assert.match(await details.locator('[data-check-kind="alternate_title"]').innerText(), /备用片目 · 可用.*HTTP: 200/s);
+    if (id === 'bilibili') assert.match(await details.locator('.service-status-reasons').innerText(), /该地区的请求被拒绝/);
+    await page.getByRole('switch', { name: `在卡片展示 ${id === 'netflix' ? 'Google' : 'GitHub'}`, exact: true }).uncheck();
+    await page.getByRole('switch', { name: `在卡片展示 ${name}`, exact: true }).check();
+    const card = page.locator(`.service-status-card-row[data-service-id="${id}"]`);
+    await card.getByText(`主片目 · ${primaryStatus}`, { exact: true }).waitFor();
+    assert.equal(await card.locator('[data-check-kind="alternate_title"]').innerText(), '备用片目 · 可用');
   }
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });

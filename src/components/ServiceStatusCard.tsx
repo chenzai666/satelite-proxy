@@ -6,7 +6,8 @@ import {
   createServiceStatusMonitor, MAX_VISIBLE_SERVICES, readVisibleServiceIds, primaryServiceRoute,
   SERVICE_STATUS_CATALOG, SERVICE_STATUS_STORAGE_KEY,
   SERVICE_REASON_MESSAGES, SERVICE_REGION_REASON_MESSAGES,
-  type ServiceId, type ServiceStatus, type ServiceStatusBatch, type ServiceStatusResult, type ServiceRequestRoute,
+  type ServiceAdditionalCheck, type ServiceId, type ServiceStatus, type ServiceStatusBatch, type ServiceStatusResult,
+  type ServiceRequestRoute,
 } from "../serviceStatus";
 import { GlassButton } from "./GlassButton";
 import "./ServiceStatusCard.css";
@@ -27,6 +28,29 @@ const statusLabels: Record<ServiceStatus, MessageKey> = {
   coming_soon: "serviceStatus.comingSoon",
   failed: "serviceStatus.resultFailed",
 };
+
+const additionalCheckLabels = {
+  compliance: "serviceStatus.compliance",
+  alternate_title: "serviceStatus.alternateTitle",
+} as const satisfies Record<ServiceAdditionalCheck["kind"], MessageKey>;
+
+const primaryCheckLabels: Partial<Record<ServiceId, MessageKey>> = {
+  bilibili: "serviceStatus.primaryTitle",
+  netflix: "serviceStatus.primaryTitle",
+  spotify: "serviceStatus.spotifyCountrySelector",
+  claude: "serviceStatus.claudeTrace",
+  gemini: "serviceStatus.geminiRegionProbe",
+  youtube: "serviceStatus.youtubePremium",
+};
+
+function isChatGptWebsite(result?: ServiceStatusResult) {
+  // 旧版 ChatGPT 的可用性结果可能来自其他入口。
+  return result?.id === "chatgpt" && (result.checkKind !== "availability" || result.additionalChecks !== undefined);
+}
+
+function primaryCheckLabel(result: ServiceStatusResult): MessageKey | undefined {
+  return isChatGptWebsite(result) ? "serviceStatus.website" : primaryCheckLabels[result.id];
+}
 
 // 手绘小标，无远程图片、字体或品牌资源请求。
 function ServiceGlyph({ id }: { id?: ServiceId }) {
@@ -74,6 +98,7 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
   const titleId = useId();
   const scopeId = useId();
   const selectionHintId = useId();
+  const cardRowsId = useId();
   const close = useCallback(() => setOpen(false), []);
 
   useEffect(() => {
@@ -144,7 +169,23 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
 
   function statusText(id: ServiceId) {
     if (pending.includes(id)) return t("serviceStatus.checking");
-    return results[id] ? t(statusLabels[results[id].status]) : "—";
+    const result = results[id];
+    if (!result) return "—";
+    const label = primaryCheckLabel(result);
+    if (label === "serviceStatus.website" && result.reason !== "region_denial") {
+      if (result.status === "reachable") return t("serviceStatus.websiteReachable");
+      if (result.status === "restricted") return t("serviceStatus.websiteRestricted");
+    }
+    const status = t(result.reason === "region_denial" ? "serviceStatus.regionRestricted" : statusLabels[result.status]);
+    return label ? t("serviceStatus.scopedStatus", { check: t(label), status }) : status;
+  }
+
+  function additionalStatusText(check: ServiceAdditionalCheck) {
+    if (check.kind === "compliance" && check.status === "restricted" && (check.httpStatus === 403 || check.reason === "region_denial")) {
+      return t("serviceStatus.complianceDenied");
+    }
+    const status = t(check.reason === "region_denial" ? "serviceStatus.regionRestricted" : statusLabels[check.status]);
+    return t("serviceStatus.scopedStatus", { check: t(additionalCheckLabels[check.kind]), status });
   }
 
   function latency(result?: ServiceStatusResult) {
@@ -154,7 +195,11 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
   function cardStatus(id: ServiceId) {
     if (pending.includes(id)) return <span className="service-status-checking"><span className="service-status-progress" aria-hidden="true" />{t("serviceStatus.checking")}</span>;
     const result = results[id];
-    if (result && ["reachable", "redirect"].includes(result.status) && result.latencyMs !== undefined) return latency(result);
+    if (result && (primaryCheckLabel(result) || result.reason === "region_denial")) return statusText(id);
+    if (result && (result.status === "reachable" || result.status === "redirect")) {
+      if (result.region) return statusText(id);
+      if (result.latencyMs !== undefined) return latency(result);
+    }
     if (result?.status === "available") return <span className="service-status-available">
       <span aria-label={t("serviceStatus.region")}>{result.region ?? "—"}</span>
       <span aria-hidden="true">·</span>
@@ -194,22 +239,36 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
 
   return <>
     <button type="button" className="instrument service-status-card glass-btn"
-      aria-haspopup="dialog" aria-expanded={open} aria-label={t("serviceStatus.openDetails")} onClick={() => setOpen(true)}>
+      aria-haspopup="dialog" aria-expanded={open} aria-label={t("serviceStatus.openDetails")} aria-describedby={cardRowsId}
+      onClick={() => setOpen(true)}>
       <span className="instrument-head">
         <ServiceGlyph />
         <span className="instrument-label">{t("serviceStatus.title")}</span>
         <span className="service-status-card-arrow" aria-hidden="true">↗</span>
       </span>
-      <span className="service-status-card-rows">
+      <span className="service-status-card-rows" id={cardRowsId}>
         {visibleIds.map(id => {
+          const result = results[id];
+          const showResult = !pending.includes(id);
+          const showMeta = showResult && result && (isChatGptWebsite(result)
+            || (result.status === "available" && primaryCheckLabel(result))
+            || (result.region && (result.status === "reachable" || result.status === "redirect")));
           const exitIp = primaryServiceRoute(results[id])?.exitIp;
           return <span className="service-status-card-row" key={id} data-service-id={id}>
-          <span className="service-status-name"><ServiceGlyph id={id} />{SERVICE_STATUS_CATALOG.find(service => service.id === id)?.title}</span>
-          <span className="service-status-state" data-status={pending.includes(id) ? undefined : results[id]?.status} title={statusText(id)}>
-            {errors[id] && <span className="service-status-error-mark" aria-label={t("serviceStatus.failed")}>!</span>}{cardStatus(id)}
-          </span>
-          {exitIp && <span className="service-status-card-exit">{t("serviceStatus.exitIp")}: {exitIp}</span>}
-        </span>;
+            <span className="service-status-name"><ServiceGlyph id={id} />{SERVICE_STATUS_CATALOG.find(service => service.id === id)?.title}</span>
+            <span className="service-status-card-states">
+              <span className="service-status-state" data-status={showResult ? result?.status : undefined} title={statusText(id)}>
+                {errors[id] && <span className="service-status-error-mark" aria-label={t("serviceStatus.failed")}>!</span>}{cardStatus(id)}
+              </span>
+              {showResult && result?.additionalChecks?.map((check, index) => <span className="service-status-state"
+                key={`${check.kind}:${index}`} data-check-kind={check.kind} data-status={check.status}>{additionalStatusText(check)}</span>)}
+            </span>
+            {showMeta && (result.region || result.latencyMs !== undefined) && <span className="service-status-card-meta">
+              {result.region && <span aria-label={t(id === "chatgpt" ? "serviceStatus.traceRegion" : "serviceStatus.region")}>{result.region}</span>}
+              {result.latencyMs !== undefined && <span aria-label={t("serviceStatus.latency")}>{latency(result)}</span>}
+            </span>}
+            {exitIp && <span className="service-status-card-exit">{t("serviceStatus.exitIp")}: {exitIp}</span>}
+          </span>;
         })}
       </span>
       <span className="service-status-card-hint">{t("serviceStatus.httpOnly")}</span>
@@ -240,6 +299,7 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
               const result = results[service.id];
               const selected = visibleIds.includes(service.id);
               const auxiliary = result?.routes?.filter(route => route.role === "auxiliary") ?? [];
+              const checkLabel = result && primaryCheckLabel(result);
               return <li className="service-status-row" data-service-id={service.id} key={service.id}>
                 <div className="service-status-row-main">
                   <span className="service-status-name"><ServiceGlyph id={service.id} />{service.title}</span>
@@ -251,8 +311,9 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
                   </GlassButton>
                 </div>
                 <div className="service-status-row-meta">
+                  {checkLabel && <span>{t("serviceStatus.checkTarget")}: {t(checkLabel)}</span>}
                   <span>{t("serviceStatus.checkKind")}: {result?.checkKind ? t(result.checkKind === "reachability" ? "serviceStatus.reachability" : "serviceStatus.availability") : t("serviceStatus.notProvided")}</span>
-                  <span>{t("serviceStatus.region")}: {result?.region ?? t("serviceStatus.notProvided")}</span>
+                  <span>{t(service.id === "chatgpt" ? "serviceStatus.traceRegion" : "serviceStatus.region")}: {result?.region ?? t("serviceStatus.notProvided")}</span>
                   <span>{t("serviceStatus.httpStatus")}: {result?.httpStatus ?? "—"}</span>
                   <span>{t("serviceStatus.route")}: {result ? t(result.viaProxy ? "serviceStatus.kernelRules" : "serviceStatus.direct") : "—"}</span>
                   <span>{t("serviceStatus.checkedAt")}: {checkedTime(result)}</span>
@@ -264,6 +325,13 @@ export function ServiceStatusCard({ sessionKey }: { sessionKey: string }) {
                     {t("serviceStatus.showOnCard")}
                   </label>
                 </div>
+                {!!result?.additionalChecks?.length && <ul className="service-status-additional-checks">
+                  {result.additionalChecks.map((check, index) => <li key={`${check.kind}:${index}`} data-check-kind={check.kind}>
+                    <span className="service-status-state" data-status={check.status}>{additionalStatusText(check)}</span>
+                    {check.httpStatus !== undefined && <span>{t("serviceStatus.httpStatus")}: {check.httpStatus}</span>}
+                    {check.reason === "region_denial" && <span>{t("serviceStatus.reasonRegionDenial")}</span>}
+                  </li>)}
+                </ul>}
                 <div className="service-status-routes">
                   <p className="service-status-route-heading">{t("serviceStatus.primaryRequest")}</p>
                   {routeDetails(primaryServiceRoute(result))}

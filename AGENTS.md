@@ -1,5 +1,7 @@
 # AGENTS.md — Satelite Proxy 项目地图
 
+服务卡 ChatGPT 分开记录网页、地区探测和合规接口，辅助请求的拒绝不会覆盖主状态。Netflix 和哔哩哔哩按所测片目报告，Spotify 国家选择接口的普通拒绝不推断地区，Claude 与 Gemini 的地区字段仅作观测。两套界面显示检测目标并保留各请求分流证据。
+
 Windows 正式安装版在创建 WebView2 或加载 AppState 前初始化安装目录下的私有 `bin`、`config`、`mihomo` 和 `profile`。仅对已识别的 NSIS 安装应用此布局。以 AppData 为只读迁移来源，准备就绪后发布，拒绝覆盖既有陌生目录或跟随重解析点。启动与托盘重开共用 `profile/webview`，规则缓存仅重定位已复制的应用管理文件，便携路径独立。Windows CI 使用实际安装器验证跨版本升级和数据留存。
 
 正式版 1.0.50 将生成式 sing-box 的订阅代理端口记录在已成功启动的运行会话中。默认端口无法绑定时改用可用的回环端口，启动检查对该辅助端口只返回冲突，原监听继续运行。Mixed、Clash API 和附加入站使用原配置。Windows CI 使用真实内核和合成订阅验证该路径。

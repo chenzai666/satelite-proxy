@@ -3,6 +3,7 @@ import { useState } from "react";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { NavKey } from "../../src/types";
 import type { AppSettings, ConnectionView, ExitIpInfo, ProxyNode, ProxyStatus, SubscriptionView } from "../../src/types";
+import type { ServiceAdditionalCheck, ServiceId, ServiceRequestRoute, ServiceStatus, ServiceStatusBatch } from "../../src/serviceStatus";
 import "../../src/App.css";
 import "../../src/ProAppearance.css";
 import "../../src/ProMotion.css";
@@ -83,7 +84,9 @@ const state = {
   unexpected: [] as string[], statusReads: 0, connectionReads: 0, trafficOpens: 0,
   holdStart: false, releaseStart: null as null | (() => void),
   serviceFailures: 0,
-  claudeStatus: "available", claudeRegion: "US", claudeHttp: 200,
+  claudeStatus: "reachable" as ServiceStatus, claudeRegion: "US", claudeHttp: 200,
+  chatWebsiteStatus: "reachable" as ServiceStatus, chatWebsiteHttp: 200,
+  chatCompliance: { kind: "compliance", status: "restricted", httpStatus: 403, reason: "region_denial" } as ServiceAdditionalCheck | null,
   countryCode: "HK", exitIpReads: 0, holdExitIp: false, releaseExitIp: null as null | (() => void),
   exitSource: "https://example.test/cdn-cgi/trace?format=plain%20text",
   exitCheckedAt: 1_700_000_000_000 as number | undefined,
@@ -145,22 +148,43 @@ mockIPC((command, payload) => {
     case "check_service_status": {
       const failing = state.serviceFailures > 0;
       if (failing) { state.serviceFailures--; throw new Error("core transitioning"); }
+      const serviceStatuses: Partial<Record<ServiceId, ServiceStatus>> = {
+        claude: state.claudeStatus, chatgpt: state.chatWebsiteStatus, youtube: "available",
+        netflix: "restricted", spotify: "restricted", bilibili: "restricted",
+      };
+      const httpStatuses: Partial<Record<ServiceId, number>> = {
+        claude: state.claudeHttp, chatgpt: state.chatWebsiteHttp, netflix: 403, spotify: 403,
+      };
       return {
-      results: (args.ids as string[]).map(id => ({ id, status: id === "claude" ? state.claudeStatus : ["youtube", "chatgpt"].includes(id) ? "available" : "reachable",
-        checkKind: ["google", "github"].includes(id) ? "reachability" : "availability",
-        ...(id === "claude" ? { region: state.claudeRegion || undefined } : ["youtube", "chatgpt"].includes(id) ? { region: "US" } : {}),
-        latencyMs: id === "github" ? 576 : 160, httpStatus: id === "claude" ? state.claudeHttp : id === "chatgpt" ? 403 : 200,
-        ...(id === "chatgpt" ? { reason: "expected_denial" } : {}),
-        routes: [
-          { role: "primary", host: `${id}.fixture.test`, matchStatus: "matched", chains: [id === "github" ? "DIRECT" : "US-AI", "服务分流"],
-            rule: "DomainSuffix", rulePayload: `${id}.fixture.test`, outboundTag: id === "github" ? "DIRECT" : "US-AI",
-            exitIp: id === "github" ? "192.0.2.8" : "2001:db8::8", exitSource: "pinned_outbound_probe", exitCached: false },
-          ...(id === "chatgpt" ? [{ role: "auxiliary", host: "chat.openai.com", matchStatus: "matched", chains: ["DIRECT"],
-            rule: "DomainSuffix", rulePayload: "chat.openai.com", outboundTag: "DIRECT", exitIp: "198.51.100.9", exitSource: "service_response" }] : []),
-        ],
-        checkedAt: 1700000000000, viaProxy: status.running })),
-      checkedAt: 1700000000000, viaProxy: status.running,
-    }; }
+        results: (args.ids as ServiceId[]).map(id => {
+          const host = id === "chatgpt" ? "chatgpt.com" : `${id}.fixture.test`;
+          const outbound = id === "github" ? "DIRECT" : "US-AI";
+          return {
+            id, status: serviceStatuses[id] ?? "reachable",
+            checkKind: ["google", "github", "chatgpt", "claude", "gemini"].includes(id) ? "reachability" : "availability",
+            region: id === "claude" ? state.claudeRegion || undefined : ["youtube", "chatgpt", "gemini"].includes(id) ? "US" : undefined,
+            latencyMs: id === "github" ? 576 : 160,
+            httpStatus: httpStatuses[id] ?? 200,
+            ...(id === "bilibili" ? { reason: "region_denial" } : {}),
+            additionalChecks: id === "chatgpt" && state.chatCompliance ? [state.chatCompliance]
+              : ["netflix", "bilibili"].includes(id) ? [{ kind: "alternate_title", status: "available", httpStatus: 200 }] : undefined,
+            routes: [
+              { role: "primary", host, matchStatus: "matched", chains: [outbound, "服务分流"],
+                rule: "DomainSuffix", rulePayload: host, outboundTag: outbound,
+                exitIp: id === "github" ? "192.0.2.8" : "2001:db8::8", exitSource: "pinned_outbound_probe", exitCached: false },
+              ...(id === "chatgpt" ? [
+                { role: "auxiliary", host, matchStatus: "matched", chains: ["DIRECT"],
+                  rule: "DomainSuffix", rulePayload: host, outboundTag: "DIRECT", exitIp: "198.51.100.9", exitSource: "service_response" },
+                { role: "auxiliary", host: "api.openai.com", matchStatus: "matched", chains: ["US-AI"],
+                  rule: "DomainSuffix", rulePayload: "api.openai.com", outboundTag: "US-AI" },
+              ] satisfies ServiceRequestRoute[] : []),
+            ],
+            checkedAt: 1700000000000, viaProxy: status.running,
+          };
+        }),
+        checkedAt: 1700000000000, viaProxy: status.running,
+      } satisfies ServiceStatusBatch;
+    }
     case "list_connection_changes":
       state.connectionReads++;
       return { rows: copy(connections), removed_ids: [], order_ids: connections.map(row => row.id),

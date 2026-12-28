@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
 
-$expectedVersion = "1.0.53"
+$expectedVersion = "1.0.54"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
 $packageVersion = (Get-Content -LiteralPath (Join-Path $repoRoot "package.json") -Raw |

@@ -407,7 +407,7 @@ test("旧ChatGPT通用403保持restricted，HTTP码不覆盖后端服务语义�
 
 test("原因白名单完整且独立可选，合法字段复制后不受原对象影响，旧响应清除旧原因", async () => {
   assert.deepEqual(Object.keys(SERVICE_REASON_MESSAGES), [
-    "response_too_large", "unsupported_encoding", "invalid_response", "unrecognized_response", "expected_denial", "challenge",
+    "response_too_large", "unsupported_encoding", "invalid_response", "unrecognized_response", "expected_denial", "region_denial", "challenge",
     "availability_requires_session", "unsafe_redirect", "redirect_loop", "redirect_limit",
   ]);
   assert.deepEqual(Object.keys(SERVICE_REGION_REASON_MESSAGES), ["not_provided", "lookup_timeout", "invalid_response", "conflicting_region"]);
@@ -458,7 +458,7 @@ test("原因字段拒绝任意正文、非字符串、大小写变体与其他�
   try {
     for (const [field, whitelist, otherValues] of [
       ["reason", Object.keys(SERVICE_REASON_MESSAGES), ["not_provided", "lookup_timeout"]],
-      ["regionReason", Object.keys(SERVICE_REGION_REASON_MESSAGES), ["expected_denial", "challenge", "response_too_large", "unsupported_encoding", "unrecognized_response"]],
+      ["regionReason", Object.keys(SERVICE_REGION_REASON_MESSAGES), ["expected_denial", "region_denial", "challenge", "response_too_large", "unsupported_encoding", "unrecognized_response"]],
     ]) {
       const values = [...invalidValues, ...otherValues,
         ...whitelist.flatMap(value => [value.toUpperCase(), ` ${value}`, `${value} `, `${value}\n`, `${value}\0`, [value]]),
@@ -513,6 +513,7 @@ test("判定与地区原因映射固定双语文案，Failed仅表示无法判�
     [SERVICE_REASON_MESSAGES.invalid_response, "服务响应无效", "Invalid service response"],
     [SERVICE_REASON_MESSAGES.unrecognized_response, "未识别的服务响应", "Unrecognized service response"],
     [SERVICE_REASON_MESSAGES.expected_denial, "探测入口的预期拒绝响应", "Expected denial response from the probe endpoint"],
+    [SERVICE_REASON_MESSAGES.region_denial, "该地区的请求被拒绝", "Access denied for this region"],
     [SERVICE_REASON_MESSAGES.challenge, "需要完成验证挑战", "Verification challenge required"],
     [SERVICE_REASON_MESSAGES.availability_requires_session, "已获取地区，可用性需通过会话确认", "Region reported; a session is required to confirm availability"],
     [SERVICE_REASON_MESSAGES.unsafe_redirect, "重定向目标超出允许范围", "Redirect target is outside the allowed scope"],
@@ -540,6 +541,86 @@ test("判定与地区原因映射固定双语文案，Failed仅表示无法判�
 });
 
 const route = (overrides = {}) => ({ role: "primary", host: "www.google.com", matchStatus: "matched", ...overrides });
+
+test("ChatGPT 网页、Trace、合规结果和逐主机路由独立保留", async () => {
+  const { monitor, calls } = mockIpc();
+  monitor.start([]); await tick();
+  try {
+    const routes = [
+      route({ role: "auxiliary", host: "chatgpt.com", exitIp: "198.51.100.9" }),
+      route({ host: "chatgpt.com", exitIp: "192.0.2.8" }),
+      route({ role: "auxiliary", host: "api.openai.com" }),
+    ];
+    for (const [status, httpStatus, compliance] of [
+      ["reachable", 200, { status: "restricted", httpStatus: 403, reason: "region_denial" }],
+      ["reachable", 200, { status: "restricted", httpStatus: 403 }],
+      ["restricted", 403, { status: "reachable", httpStatus: 204 }],
+      ["reachable", 200, { status: "http_error", httpStatus: 503 }],
+      ["reachable", 200, { status: "timeout" }],
+      ["reachable", 200, { status: "network_error" }],
+    ]) {
+      const check = { kind: "compliance", ...compliance };
+      const request = monitor.request(["chatgpt"]);
+      calls.at(-1).resolve(batch([], { results: [result("chatgpt", {
+        status, httpStatus, region: "US", checkKind: "reachability", routes,
+        additionalChecks: [{ ...check, body: "private response", region: "GB" }],
+      })] })); await request;
+      const { results, errors } = monitor.getSnapshot();
+      assert.deepEqual(errors, {});
+      assert.equal(results.chatgpt.status, status);
+      assert.equal(results.chatgpt.httpStatus, httpStatus);
+      assert.equal(results.chatgpt.region, "US");
+      assert.deepEqual(results.chatgpt.additionalChecks, [check]);
+      assert.deepEqual(results.chatgpt.routes, routes);
+      assert.equal(primaryServiceRoute(results.chatgpt).exitIp, "192.0.2.8");
+      assert.equal(results.chatgpt.routes.find(route => route.role === "auxiliary" && route.host === "chatgpt.com").exitIp, "198.51.100.9");
+    }
+  } finally { monitor.stop(); }
+});
+
+test("备用片目保留独立状态，缺少或空的辅助字段可兼容，畸形字段保留旧结果", async () => {
+  const { monitor, calls } = mockIpc();
+  monitor.start([]); await tick();
+  try {
+    const alternate = { kind: "alternate_title", status: "available", httpStatus: 200 };
+    const restrictedAlternate = { ...alternate, status: "restricted", reason: "region_denial" };
+    const compliance = { kind: "compliance", status: "restricted", httpStatus: 403 };
+    const ids = ["netflix", "bilibili", "spotify"];
+    const request = monitor.request(ids);
+    calls.at(-1).resolve(batch([], { results: [
+      result("netflix", { status: "restricted", httpStatus: 403, additionalChecks: [alternate] }),
+      result("bilibili", { status: "restricted", httpStatus: 200, reason: "region_denial", additionalChecks: [restrictedAlternate] }),
+      result("spotify", { status: "restricted", httpStatus: 403, additionalChecks: [] }),
+    ] })); await request;
+    const retained = monitor.getSnapshot().results.netflix;
+    assert.equal(retained.status, "restricted");
+    assert.equal(retained.httpStatus, 403);
+    assert.deepEqual(retained.additionalChecks, [alternate]);
+    assert.equal(monitor.getSnapshot().results.bilibili.status, "restricted");
+    assert.equal(monitor.getSnapshot().results.bilibili.reason, "region_denial");
+    assert.deepEqual(monitor.getSnapshot().results.bilibili.additionalChecks, [restrictedAlternate]);
+    assert.deepEqual(monitor.getSnapshot().results.spotify.additionalChecks, []);
+    for (const invalid of [null, {}, [null], [[]], Array.from({ length: 9 }, () => alternate),
+      [{ ...alternate, kind: "unknown" }], [{ ...alternate, status: "unknown" }],
+      [{ ...alternate, httpStatus: "200" }], [{ ...alternate, httpStatus: 599.5 }], [{ ...alternate, httpStatus: 600 }],
+      [{ ...compliance, reason: "backend text" }], [{ ...alternate, reason: "region_denial" }],
+      [{ ...compliance, status: "reachable", reason: "region_denial" }],
+      [{ ...compliance, httpStatus: 200, reason: "region_denial" }],
+    ]) {
+      const retry = monitor.request(["netflix", "google"]);
+      calls.at(-1).resolve(batch([], { results: [
+        result("netflix", { additionalChecks: invalid }), result("google"),
+      ] })); await retry;
+      assert.strictEqual(monitor.getSnapshot().results.netflix, retained);
+      assert.deepEqual(monitor.getSnapshot().errors, { netflix: true });
+      assert.equal(monitor.getSnapshot().results.google.status, "reachable");
+    }
+    const legacy = monitor.request(["netflix"]);
+    calls.at(-1).resolve(batch(["netflix"])); await legacy;
+    assert.equal(monitor.getSnapshot().results.netflix.additionalChecks, undefined);
+    assert.deepEqual(monitor.getSnapshot().errors, {});
+  } finally { monitor.stop(); }
+});
 
 test("出口只接受严格 IPv4/IPv6 literal，拒绝URL、主机名、目的地址包装及畸形IP", () => {
   for (const value of ["0.0.0.0", "1.2.3.4", "255.255.255.255", "::", "::1", "2001:db8::1234", "2001:DB8:0:1:2:3:4:5", "::ffff:192.0.2.128", "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"]) {
@@ -716,6 +797,13 @@ test("中英文服务文案齐全，受限与跳转语义明确", () => {
   }
   assert.equal(translate("zh", "serviceStatus.restricted"), "HTTP 访问受限");
   assert.equal(translate("zh", "serviceStatus.redirect"), "可达需跳转");
-  assert.match(translate("zh", "serviceStatus.scope"), /Google、GitHub.*连通性.*其他服务.*只读响应.*当前内核规则.*直连.*403.*请求受限/);
-  assert.match(translate("en", "serviceStatus.scope"), /Google and GitHub.*connectivity.*other services.*read-only.*kernel rules.*direct.*403.*restricted request/);
+  assert.match(translate("zh", "serviceStatus.scope"), /只读.*当前内核规则.*直连.*网页连通性.*合规接口.*Trace.*403.*请求受限.*受测片目/);
+  assert.match(translate("en", "serviceStatus.scope"), /read-only.*kernel rules.*direct.*website connectivity.*compliance API.*Trace.*403.*restricted request.*title checked/);
+  assert.equal(translate("zh", "serviceStatus.websiteReachable"), "网页可达");
+  assert.equal(translate("en", "serviceStatus.websiteReachable"), "Website reachable");
+  assert.equal(translate("zh", "serviceStatus.complianceDenied"), "合规接口拒绝");
+  assert.equal(translate("en", "serviceStatus.complianceDenied"), "Compliance API denied access");
+  assert.equal(translate("zh", "serviceStatus.geminiRegionProbe"), "网页地区探测");
+  assert.equal(translate("en", "serviceStatus.geminiRegionProbe"), "Website region probe");
+  assert.equal(translate("zh", "serviceStatus.scopedStatus", { check: translate("zh", "serviceStatus.alternateTitle"), status: translate("zh", "serviceStatus.available") }), "备用片目 · 可用");
 });
