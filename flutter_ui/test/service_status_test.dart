@@ -27,8 +27,20 @@ const _titles = <String, String>{
 const _checkedAt = 1796086800000;
 const _primaryIp = '2001:db8::8';
 const _auxiliaryIp = '198.51.100.9';
-const _primaryRule = 'chatgpt.fixture.test';
-const _auxiliaryRule = 'trace.fixture.test';
+const _primaryRule = 'chatgpt.com';
+const _auxiliaryRule = 'chat.openai.com';
+const _complianceHost = 'api.openai.com';
+const _regionDenial = <String, Object?>{
+  'kind': 'compliance',
+  'status': 'restricted',
+  'httpStatus': 403,
+  'reason': 'region_denial',
+};
+const _availableAlternate = <String, Object?>{
+  'kind': 'alternate_title',
+  'status': 'available',
+  'httpStatus': 200,
+};
 
 String _fixtureHost(ServiceId id) => '${id.name}.fixture.test';
 String _fixtureIp(ServiceId id) => '192.0.2.${id.index + 10}';
@@ -42,11 +54,17 @@ Map<String, Object?> _selection(List<ServiceId> ids) => {
       'ids': [for (final id in ids) id.name],
     };
 
-// Mirrors the result payload of check_service_status, including optional fields
-// omitted for ordinary reachability probes and the two distinct ChatGPT routes.
+Map<String, Object?> _result(ServiceId id, String status) => {
+  'id': id.name,
+  'status': status,
+  'checkedAt': _checkedAt,
+  'viaProxy': true,
+};
+
 Map<String, Object?> _batch(
   List<ServiceId> ids, {
   int latencyMs = 417,
+  Map<ServiceId, Map<String, Object?>> overrides = const {},
 }) {
   return {
     'checkedAt': _checkedAt,
@@ -54,18 +72,26 @@ Map<String, Object?> _batch(
     'results': [
       for (final id in ids)
         {
-          'id': id.name,
-          'status': _defaults.contains(id.name) ? 'reachable' : 'available',
+          ..._result(id, switch (id) {
+            ServiceId.google || ServiceId.github || ServiceId.chatgpt ||
+            ServiceId.claude || ServiceId.gemini => 'reachable',
+            ServiceId.netflix || ServiceId.spotify => 'restricted',
+            ServiceId.bilibili => 'unsupported_region',
+            _ => 'available',
+          }),
           'latencyMs': latencyMs,
-          'httpStatus': id.name == 'chatgpt' ? 403 : 200,
-          'checkedAt': _checkedAt,
-          'viaProxy': true,
-          'checkKind': _defaults.contains(id.name)
+          'httpStatus': id == ServiceId.netflix || id == ServiceId.spotify ? 403 : 200,
+          'checkKind': _defaults.contains(id.name) || id == ServiceId.chatgpt || id == ServiceId.claude
               ? 'reachability'
               : 'availability',
-          if (id.name == 'chatgpt') ...{
+          if (id == ServiceId.claude || id == ServiceId.gemini) 'region': 'JP',
+          if (id == ServiceId.bilibili) ...{
+            'reason': 'region_denial',
+            'additionalChecks': [_availableAlternate],
+          },
+          if (id == ServiceId.chatgpt) ...{
             'region': 'US',
-            'reason': 'expected_denial',
+            'additionalChecks': [_regionDenial],
             'routes': [
               {
                 'role': 'primary',
@@ -90,6 +116,11 @@ Map<String, Object?> _batch(
                 'exitIp': _auxiliaryIp,
                 'exitSource': 'service_response',
               },
+              {
+                'role': 'auxiliary',
+                'host': _complianceHost,
+                'matchStatus': 'not_observed',
+              },
             ],
           } else
             'routes': [
@@ -105,6 +136,7 @@ Map<String, Object?> _batch(
                 'exitSource': 'pinned_outbound_probe',
               },
             ],
+          ...?overrides[id],
         },
     ],
   };
@@ -145,6 +177,77 @@ class _ProbeHarness {
 }
 
 void main() {
+  test('old results can omit optional fields and the added list', () {
+    final result = ServiceResult.fromJson({
+      ..._result(ServiceId.chatgpt, 'available'),
+      'reason': 'expected_denial',
+    });
+    expect(result.checkKind, isEmpty);
+    expect(result.httpStatus, isNull);
+    expect(result.region, isNull);
+    expect(result.routes, isEmpty);
+    expect(result.reason, 'expected_denial');
+    expect(result.additionalChecks, isEmpty);
+  });
+
+  test('additional checks accept omitted optional fields and preserve order', () {
+    final result = ServiceResult.fromJson({
+      ..._result(ServiceId.chatgpt, 'reachable'),
+      'httpStatus': 200,
+      'region': 'US',
+      'additionalChecks': [
+        {..._regionDenial}..remove('reason'),
+        {'kind': 'compliance', 'status': 'timeout'},
+      ],
+    });
+    expect(result.status, 'reachable');
+    expect(result.httpStatus, 200);
+    expect(result.region, 'US');
+    final [plainDenial, timeout] = result.additionalChecks;
+    expect(plainDenial.kind, ServiceCheckKind.compliance);
+    expect(plainDenial.status, 'restricted');
+    expect(plainDenial.httpStatus, 403);
+    expect(plainDenial.reason, isNull);
+    expect(timeout.status, 'timeout');
+    expect(timeout.httpStatus, isNull);
+    expect(timeout.reason, isNull);
+    expect(() => result.additionalChecks.clear(), throwsUnsupportedError);
+  });
+
+  test('additional checks reject malformed lists and entries', () {
+    final invalid = <String, Object?>{
+      'null list': null,
+      'object instead of list': _regionDenial,
+      'oversized list': List.filled(9, _regionDenial),
+      'non-object entry': [42],
+      'missing kind': [{..._regionDenial}..remove('kind')],
+      'unknown kind': [{..._regionDenial, 'kind': 'trace'}],
+      'missing status': [{..._regionDenial}..remove('status')],
+      'unknown status': [{..._regionDenial, 'status': 'ok'}],
+      'null HTTP code': [{..._regionDenial, 'httpStatus': null}],
+      'string HTTP code': [{..._regionDenial, 'httpStatus': '403'}],
+      'fractional HTTP code': [{..._regionDenial, 'httpStatus': 403.5}],
+      'out-of-range HTTP code': [{..._regionDenial, 'httpStatus': 600}],
+      'null reason': [{..._regionDenial, 'reason': null}],
+      'unknown reason': [{..._regionDenial, 'reason': 'expected_denial'}],
+      'compliance 403 marked reachable': [{..._regionDenial, 'status': 'reachable'}..remove('reason')],
+      'compliance 2xx marked available': [
+        {'kind': 'compliance', 'status': 'available', 'httpStatus': 204},
+      ],
+      'denial with success HTTP code': [{..._regionDenial, 'httpStatus': 200}],
+    };
+    for (final entry in invalid.entries) {
+      expect(
+        () => ServiceResult.fromJson({
+          ..._result(ServiceId.chatgpt, 'reachable'),
+          'additionalChecks': entry.value,
+        }),
+        throwsFormatException,
+        reason: entry.key,
+      );
+    }
+  });
+
   testWidgets('resume reuses fresh results and refreshes expired results once', (
     tester,
   ) async {
@@ -340,7 +443,12 @@ void main() {
     final monitor = _cardMonitor();
     try {
       monitor.restoreSelection({'ids': ['chatgpt']});
-      await _openDetails(tester, monitor);
+      await _pumpCard(tester, monitor);
+      expect(_summaryText('chatgpt', '网页可达'), findsOneWidget);
+      expect(_summaryText('chatgpt', '合规接口拒绝'), findsOneWidget);
+      expect(_summaryText('chatgpt', '出口 IP: $_primaryIp'), findsOneWidget);
+      expect(_summaryText('chatgpt', '出口 IP: $_auxiliaryIp'), findsNothing);
+      await _tapDetails(tester);
 
       final list = _detailsScroll();
       final primary = _rowText('chatgpt', '出口 IP: $_primaryIp · 按已匹配出站复测');
@@ -350,10 +458,12 @@ void main() {
         '匹配规则: Domain: $_primaryRule',
         '策略路径: US-AI → 服务分流',
         '417 ms',
-        'HTTP: 403',
-        '地区: US',
-        '可用',
-        '判定原因: 探测入口的预期拒绝响应',
+        '网页 HTTP: 200',
+        'Trace 地区: US',
+        '网页可达',
+        '合规接口 HTTP: 403',
+        '合规接口拒绝',
+        '判定原因: 明确的地区拒绝',
       ]) {
         expect(_rowText('chatgpt', value), findsOneWidget);
       }
@@ -375,6 +485,117 @@ void main() {
         findsOneWidget,
       );
       expect(_rowText('chatgpt', '策略路径: DIRECT'), findsOneWidget);
+      expect(_rowText('chatgpt', '$_complianceHost · 尚未确认'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      monitor.dispose();
+    }
+  });
+
+  for (final scenario in [
+    (
+      mainStatus: 'redirect', mainHttp: 302, mainText: 'Website redirect required',
+      checkStatus: 'restricted', checkHttp: 403, checkText: 'Compliance endpoint denied',
+    ),
+    (
+      mainStatus: 'restricted', mainHttp: 403, mainText: 'Website access restricted',
+      checkStatus: 'reachable', checkHttp: 204, checkText: 'Compliance endpoint reachable',
+    ),
+  ]) {
+    testWidgets('ChatGPT shows ${scenario.mainHttp} and ${scenario.checkHttp} separately in English', (
+      tester,
+    ) async {
+      final monitor = _cardMonitor(overrides: {
+        ServiceId.chatgpt: {
+          'status': scenario.mainStatus,
+          'httpStatus': scenario.mainHttp,
+          'additionalChecks': [
+            {'kind': 'compliance', 'status': scenario.checkStatus, 'httpStatus': scenario.checkHttp},
+          ],
+        },
+      });
+      try {
+        monitor.restoreSelection({'ids': ['chatgpt']});
+        await _pumpCard(tester, monitor, locale: const Locale('en'));
+        expect(_summaryText('chatgpt', scenario.mainText), findsOneWidget);
+        expect(_summaryText('chatgpt', scenario.checkText), findsOneWidget);
+        await _tapDetails(tester);
+        expect(_rowText('chatgpt', 'Website HTTP: ${scenario.mainHttp}'), findsOneWidget);
+        expect(_rowText('chatgpt', 'Compliance endpoint HTTP: ${scenario.checkHttp}'), findsOneWidget);
+        expect(_rowText('chatgpt', 'Trace region: US'), findsOneWidget);
+        expect(_rowText('chatgpt', 'Reason: Explicit region denial'), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        monitor.dispose();
+      }
+    });
+  }
+
+  testWidgets('region-only and generic 403 results show the scope of the probe', (
+    tester,
+  ) async {
+    final monitor = _cardMonitor();
+    try {
+      monitor.restoreSelection({'ids': ['claude', 'gemini', 'netflix', 'spotify']});
+      await _pumpCard(tester, monitor);
+      const statuses = {
+        'claude': '地区探测接口: 可达',
+        'gemini': '可达',
+        'netflix': '主片目: HTTP 访问受限',
+        'spotify': '国家选择接口: HTTP 访问受限',
+      };
+      for (final entry in statuses.entries) {
+        expect(_summaryText(entry.key, entry.value), findsOneWidget);
+      }
+      await _tapDetails(tester);
+      for (final entry in statuses.entries) {
+        expect(_rowText(entry.key, entry.value), findsOneWidget);
+        expect(_rowText(entry.key, '判定原因: 明确的地区拒绝'), findsNothing);
+      }
+      expect(_rowText('claude', '地区探测接口 HTTP: 200'), findsOneWidget);
+      expect(_rowText('gemini', '地区: JP'), findsOneWidget);
+      expect(_rowText('netflix', '主片目 HTTP: 403'), findsOneWidget);
+      expect(_rowText('spotify', '国家选择接口 HTTP: 403'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      monitor.dispose();
+    }
+  });
+
+  testWidgets('main and alternate titles and Premium region denials stay scoped', (
+    tester,
+  ) async {
+    final monitor = _cardMonitor(overrides: const {
+      ServiceId.netflix: {
+        'status': 'http_error',
+        'httpStatus': 404,
+        'additionalChecks': [
+          {'kind': 'alternate_title', 'status': 'unsupported_region', 'httpStatus': 403, 'reason': 'region_denial'},
+        ],
+      },
+      ServiceId.youtube: {
+        'status': 'restricted',
+        'httpStatus': 403,
+        'reason': 'region_denial',
+      },
+    });
+    try {
+      monitor.restoreSelection({'ids': ['netflix', 'bilibili', 'youtube']});
+      await _pumpCard(tester, monitor, locale: const Locale('en'));
+      expect(_summaryText('netflix', 'Primary title: HTTP error'), findsOneWidget);
+      expect(_summaryText('bilibili', 'Primary title: Region restricted'), findsOneWidget);
+      expect(_summaryText('youtube', 'Premium: Region restricted'), findsOneWidget);
+      expect(_summaryText('netflix', 'Alternate title: Region restricted'), findsOneWidget);
+      expect(_summaryText('bilibili', 'Alternate title: Available'), findsOneWidget);
+      await _tapDetails(tester);
+      expect(_rowText('netflix', 'Primary title HTTP: 404'), findsOneWidget);
+      expect(_rowText('bilibili', 'Primary title HTTP: 200'), findsOneWidget);
+      expect(_rowText('youtube', 'Premium HTTP: 403'), findsOneWidget);
+      expect(_rowText('netflix', 'Alternate title HTTP: 403'), findsOneWidget);
+      expect(_rowText('bilibili', 'Alternate title HTTP: 200'), findsOneWidget);
+      for (final id in ['netflix', 'bilibili', 'youtube']) {
+        expect(_rowText(id, 'Reason: Explicit region denial'), findsOneWidget);
+      }
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       monitor.dispose();
@@ -384,10 +605,11 @@ void main() {
 
 ServiceStatusMonitor _cardMonitor({
   void Function(List<ServiceId>)? onCheck,
+  Map<ServiceId, Map<String, Object?>> overrides = const {},
 }) => ServiceStatusMonitor(
   check: (ids) async {
     onCheck?.call(List.of(ids));
-    return _batch(ids);
+    return _batch(ids, overrides: overrides);
   },
   saveSelection: (ids) async => _selection(ids),
 );
@@ -396,18 +618,35 @@ Future<void> _openDetails(
   WidgetTester tester,
   ServiceStatusMonitor monitor,
 ) async {
+  await _pumpCard(tester, monitor);
+  await _tapDetails(tester);
+}
+
+Future<void> _pumpCard(
+  WidgetTester tester,
+  ServiceStatusMonitor monitor, {
+  Locale locale = const Locale('zh'),
+}) async {
   monitor.update(session: 'running', enabled: true);
   await tester.pumpWidget(
     MaterialApp(
-      locale: const Locale('zh'),
-      supportedLocales: const [Locale('zh')],
+      locale: locale,
+      supportedLocales: const [Locale('zh'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: Scaffold(
-        body: Center(child: ServiceStatusCard(monitor: monitor)),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: ServiceStatusCard(monitor: monitor),
+          ),
+        ),
       ),
     ),
   );
   await tester.pumpAndSettle();
+}
+
+Future<void> _tapDetails(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('service-status-card')));
   await tester.pumpAndSettle();
   expect(find.byType(Dialog), findsOneWidget);
@@ -421,4 +660,9 @@ Finder _detailsScroll() => find.descendant(
 Finder _rowText(String id, String value) => find.descendant(
       of: find.byKey(ValueKey('service-status-row-$id')),
       matching: find.text(value, findRichText: true),
+    );
+
+Finder _summaryText(String id, String value) => find.descendant(
+      of: find.byKey(ValueKey('service-status-summary-$id')),
+      matching: find.text(value),
     );

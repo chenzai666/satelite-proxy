@@ -35,7 +35,7 @@ const _reasons = {
   'response_too_large', 'unsupported_encoding', 'invalid_response',
   'unrecognized_response', 'expected_denial', 'challenge',
   'availability_requires_session', 'unsafe_redirect', 'redirect_loop',
-  'redirect_limit',
+  'redirect_limit', 'region_denial',
 };
 const _regionReasons = {
   'not_provided', 'lookup_timeout', 'invalid_response', 'conflicting_region',
@@ -116,6 +116,38 @@ class ServiceRoute {
   }
 }
 
+enum ServiceCheckKind { compliance, alternateTitle }
+
+class ServiceAdditionalCheck {
+  ServiceAdditionalCheck.fromJson(Object? value) : this._read(_object(value));
+
+  ServiceAdditionalCheck._read(Map<String, Object?> data)
+    : kind = _required(const {
+        'compliance': ServiceCheckKind.compliance,
+        'alternate_title': ServiceCheckKind.alternateTitle,
+      }[data['kind']]),
+      status = _required(_choice(data, 'status', _statuses)),
+      httpStatus = _number(data, 'httpStatus', min: 100, max: 599),
+      reason = _choice(data, 'reason', {'region_denial'}) {
+    if (kind != ServiceCheckKind.compliance) return;
+    final code = httpStatus;
+    final expected = switch (code) {
+      403 => 'restricted',
+      int value when value >= 200 && value < 300 => 'reachable',
+      _ => null,
+    };
+    if ((expected != null && status != expected) ||
+        (reason != null && (status != 'restricted' || (code != null && code != 403)))) {
+      throw const FormatException('合规接口状态、HTTP 或原因不一致');
+    }
+  }
+
+  final ServiceCheckKind kind;
+  final String status;
+  final int? httpStatus;
+  final String? reason;
+}
+
 class ServiceResult {
   ServiceResult.fromJson(Object? value) : this._read(_object(value));
 
@@ -130,6 +162,7 @@ class ServiceResult {
       checkKind = _choice(data, 'checkKind', {'reachability', 'availability'}) ?? '',
       reason = _choice(data, 'reason', _reasons),
       regionReason = _choice(data, 'regionReason', _regionReasons),
+      additionalChecks = _readAdditionalChecks(data),
       routes = _readRoutes(data) {
     final value = region;
     if (data['viaProxy'] is! bool || (value != null && !RegExp(r'^[A-Z]{2}$').hasMatch(value))) {
@@ -147,6 +180,7 @@ class ServiceResult {
   final String checkKind;
   final String? reason;
   final String? regionReason;
+  final List<ServiceAdditionalCheck> additionalChecks;
   final List<ServiceRoute> routes;
 
   ServiceRoute? get primary {
@@ -157,6 +191,17 @@ class ServiceResult {
   }
 
   Iterable<ServiceRoute> get auxiliary => routes.where((route) => route.role == 'auxiliary');
+
+  static List<ServiceAdditionalCheck> _readAdditionalChecks(
+    Map<String, Object?> data,
+  ) {
+    if (!data.containsKey('additionalChecks')) return const [];
+    final value = data['additionalChecks'];
+    if (value is! List || value.length > 8) {
+      throw const FormatException('服务附加检测列表无效');
+    }
+    return List.unmodifiable(value.map(ServiceAdditionalCheck.fromJson));
+  }
 
   static List<ServiceRoute> _readRoutes(Map<String, Object?> data) {
     if (!data.containsKey('routes')) return const [];

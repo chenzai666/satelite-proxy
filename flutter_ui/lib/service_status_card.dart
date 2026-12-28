@@ -19,8 +19,8 @@ enum _Copy {
   close('关闭服务详情', 'Close service details'),
   caption('连通性与服务可用性', 'Connectivity & service availability'),
   scope(
-    'Google、GitHub 检测连通性；其他服务根据服务特定的只读响应判断可用性，并展示响应提供的地区。请求经当前内核规则或直连。通用 HTTP 403 表示请求受限；检测类型与地区按返回字段展示。',
-    'Google and GitHub check connectivity; other services use service-specific read-only responses to determine availability and any reported region. Requests follow the current kernel rules or a direct connection. A generic HTTP 403 indicates a restricted request; check type and region are shown when provided.',
+    'Google、GitHub 检测连通性。ChatGPT 分别检测网页与合规接口，地区来自 Trace。Netflix 和哔哩哔哩的片目结果限于受测片目。请求经当前内核规则或直连。通用 HTTP 403 表示请求受限。',
+    'Google and GitHub check connectivity. ChatGPT checks the website and compliance endpoint separately and reports the region from Trace. Netflix and Bilibili title results apply to the titles tested. Requests follow the current kernel rules or a direct connection. A generic HTTP 403 indicates a restricted request.',
   ),
   selection(
     '卡片展示 1–4 项服务，已选 {count}/4 项。',
@@ -46,7 +46,18 @@ enum _Copy {
   checkKind('检测类型', 'Check type'),
   reachability('连通性', 'Connectivity'),
   availability('服务可用性', 'Service availability'),
+  website('网页', 'Website'),
+  compliance('合规接口', 'Compliance endpoint'),
+  primaryTitle('主片目', 'Primary title'),
+  alternateTitle('备用片目', 'Alternate title'),
+  countrySelector('国家选择接口', 'Country selector endpoint'),
+  regionProbe('地区探测接口', 'Region probe endpoint'),
+  premium('Premium', 'Premium'),
+  probeTarget('检测目标', 'Probe target'),
   region('地区', 'Region'),
+  traceRegion('Trace 地区', 'Trace region'),
+  regionRestricted('地区受限', 'Region restricted'),
+  regionDenial('明确的地区拒绝', 'Explicit region denial'),
   notProvided('未提供', 'Not provided'),
   reason('判定原因', 'Reason'),
   regionReason('地区说明', 'Region details'),
@@ -148,10 +159,60 @@ String _checkedTime(BuildContext context, ServiceResult? result) {
 
 String? _provided(String? value) => value == null || value.isEmpty ? null : value;
 
-String _statusText(BuildContext context, ServiceResult? result, bool pending) {
+_Copy? _mainCheckLabel(ServiceId id) => switch (id) {
+  ServiceId.chatgpt => _Copy.website,
+  ServiceId.netflix || ServiceId.bilibili => _Copy.primaryTitle,
+  ServiceId.spotify => _Copy.countrySelector,
+  ServiceId.claude => _Copy.regionProbe,
+  ServiceId.youtube => _Copy.premium,
+  _ => null,
+};
+
+String _statusText(BuildContext context, ServiceId id, ServiceResult? result, bool pending) {
   if (pending) return _Copy.checking.text(context);
-  final label = _statuses[result?.status];
-  return label == null ? _dash : _localized(context, label);
+  final status = result?.status;
+  final label = _statuses[status];
+  if (label == null) return _dash;
+  final restrictedByRegion = result?.reason == 'region_denial';
+  if (id == ServiceId.chatgpt && !restrictedByRegion) {
+    switch (status) {
+      case 'reachable':
+        return _localized(context, ('网页可达', 'Website reachable'));
+      case 'redirect':
+        return _localized(context, ('网页需跳转', 'Website redirect required'));
+      case 'restricted':
+        return _localized(context, ('网页访问受限', 'Website access restricted'));
+    }
+  }
+  final scope = (_mainCheckLabel(id) ?? (restrictedByRegion ? _Copy.probeTarget : null))?.text(context);
+  final state = restrictedByRegion ? _Copy.regionRestricted.text(context) : _localized(context, label);
+  return scope == null ? state : '$scope: $state';
+}
+
+String? _visibleStatus(ServiceResult? result, bool pending) {
+  if (pending) return null;
+  return result?.reason == 'region_denial' ? 'restricted' : result?.status;
+}
+
+_Copy _checkLabel(ServiceCheckKind kind) => switch (kind) {
+  ServiceCheckKind.compliance => _Copy.compliance,
+  ServiceCheckKind.alternateTitle => _Copy.alternateTitle,
+};
+
+String _additionalCheckText(BuildContext context, ServiceAdditionalCheck check) {
+  if (check.kind == ServiceCheckKind.compliance) {
+    switch (check.status) {
+      case 'restricted':
+        return _localized(context, ('合规接口拒绝', 'Compliance endpoint denied'));
+      case 'reachable':
+        return _localized(context, ('合规接口可达', 'Compliance endpoint reachable'));
+    }
+  }
+  final label = _statuses[check.status];
+  final status = check.reason == 'region_denial'
+      ? _Copy.regionRestricted.text(context)
+      : label == null ? _dash : _localized(context, label);
+  return '${_checkLabel(check.kind).text(context)}: $status';
 }
 
 Color _statusColor(BuildContext context, String? status) => switch (status) {
@@ -294,17 +355,24 @@ class _ServiceSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final status = pending ? null : result?.status;
-    final text = _statusText(context, result, pending);
+    final status = _visibleStatus(result, pending);
+    final text = _statusText(context, id, result, pending);
     final region = result?.region ?? _dash;
     final latency = _latency(result);
-    final summary = switch (status) {
+    final showStatus = _mainCheckLabel(id) != null ||
+        (id == ServiceId.gemini && status == 'reachable');
+    final showLatency = showStatus && result?.latencyMs != null &&
+        (status == 'reachable' || status == 'redirect' || status == 'available');
+    final showRegion = showStatus && id != ServiceId.chatgpt &&
+        status == 'available' && result?.region != null;
+    final summary = showStatus ? text : switch (status) {
       'available' => '$region · $latency',
       'reachable' || 'redirect' when result?.latencyMs != null => latency,
       _ => text,
     };
     final tone = _statusColor(context, status);
     final ip = _provided(result?.primary?.exitIp);
+    final additionalChecks = result?.additionalChecks ?? const [];
     return DecoratedBox(
       decoration: BoxDecoration(
         color: context.isDark
@@ -349,17 +417,35 @@ class _ServiceSummary extends StatelessWidget {
                         Text(
                           summary,
                           textAlign: TextAlign.end,
-                          semanticsLabel: status == 'available'
+                          semanticsLabel: !showStatus && status == 'available'
                               ? '$text, ${_Copy.region.text(context)} $region, ${_Copy.latency.text(context)} $latency'
                               : summary != text ? '$text, ${_Copy.latency.text(context)} $latency' : null,
                           style: TextStyle(color: tone, fontSize: 12, fontFeatures: numeric),
                         ),
+                        if (showLatency || showRegion)
+                          Text(
+                            [if (showRegion) region, if (showLatency) latency].join(' · '),
+                            semanticsLabel: [
+                              if (showRegion) '${_Copy.region.text(context)}: $region',
+                              if (showLatency) '${_Copy.latency.text(context)}: $latency',
+                            ].join(', '),
+                            style: TextStyle(color: tone, fontSize: 12, fontFeatures: numeric),
+                          ),
                       ],
                     ),
                   ),
                 ),
               ],
             ),
+            if (!pending)
+              for (final check in additionalChecks)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    _additionalCheckText(context, check),
+                    style: TextStyle(color: _statusColor(context, check.status), fontSize: 12),
+                  ),
+                ),
             if (ip != null) ...[
               const SizedBox(height: 3),
               Text(
@@ -541,6 +627,9 @@ class _DetailRow extends StatelessWidget {
     final canToggle = checked ? monitor.visibleIds.length > 1 : monitor.visibleIds.length < _maxVisible;
     final auxiliary = result?.auxiliary.toList(growable: false) ?? const <ServiceRoute>[];
     final reason = _reasons[result?.reason];
+    final reasonText = result?.reason == 'region_denial'
+        ? _Copy.regionDenial.text(context)
+        : reason == null ? null : _localized(context, reason);
     final regionReason = _regionReasons[result?.regionReason];
     final kind = switch (result?.checkKind) {
       'reachability' => _Copy.reachability,
@@ -552,10 +641,14 @@ class _DetailRow extends StatelessWidget {
         ? _dash
         : (result.viaProxy ? _Copy.kernelRules : _Copy.direct).text(context);
     final http = result?.httpStatus?.toString() ?? _dash;
+    final regionLabel = id == ServiceId.chatgpt ? _Copy.traceRegion : _Copy.region;
+    final target = _mainCheckLabel(id)?.text(context);
+    final httpLabel = target == null ? 'HTTP' : '$target HTTP';
+    final additionalChecks = result?.additionalChecks ?? const [];
     final muted = context.colors.onSurfaceVariant;
     final state = Text(
-      _statusText(context, result, pending),
-      style: TextStyle(fontSize: 12, color: _statusColor(context, pending ? null : result?.status)),
+      _statusText(context, id, result, pending),
+      style: TextStyle(fontSize: 12, color: _statusColor(context, _visibleStatus(result, pending))),
     );
     final latency = Text(
       _latency(result),
@@ -614,8 +707,8 @@ class _DetailRow extends StatelessWidget {
                   runSpacing: 4,
                   children: [
                     Text('${_Copy.checkKind.text(context)}: ${kind.text(context)}'),
-                    Text('${_Copy.region.text(context)}: $region'),
-                    Text('HTTP: $http'),
+                    Text('${regionLabel.text(context)}: $region'),
+                    Text('$httpLabel: $http'),
                     Text('${_Copy.route.text(context)}: $route'),
                     Text('${_Copy.checked.text(context)}: ${_checkedTime(context, result)}'),
                     _ShowOnCard(
@@ -626,10 +719,30 @@ class _DetailRow extends StatelessWidget {
                   ],
                 ),
               ),
+              for (final additional in additionalChecks)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      _additionalCheckText(context, additional),
+                      style: TextStyle(fontSize: 12, color: _statusColor(context, additional.status)),
+                    ),
+                    Text(
+                      '${_checkLabel(additional.kind).text(context)} HTTP: ${additional.httpStatus ?? _dash}',
+                      style: TextStyle(fontSize: 12, color: muted, fontFeatures: numeric),
+                    ),
+                    if (additional.reason == 'region_denial')
+                      Text(
+                        '${_Copy.reason.text(context)}: ${_Copy.regionDenial.text(context)}',
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
+                  ],
+                ),
               Text(_Copy.primary.text(context), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
               _RouteEvidence(route: result?.primary),
               if (auxiliary.isNotEmpty) _AuxiliaryEvidence(id: id, routes: auxiliary),
-              if (reason != null) Text('${_Copy.reason.text(context)}: ${_localized(context, reason)}', style: TextStyle(color: muted, fontSize: 12)),
+              if (reasonText != null) Text('${_Copy.reason.text(context)}: $reasonText', style: TextStyle(color: muted, fontSize: 12)),
               if (regionReason != null) Text('${_Copy.regionReason.text(context)}: ${_localized(context, regionReason)}', style: TextStyle(color: muted, fontSize: 12)),
               if (monitor.errors.contains(id)) _Feedback((result == null ? _Copy.failed : _Copy.retained).text(context), error: true),
             ],
