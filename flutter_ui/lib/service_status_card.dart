@@ -52,6 +52,7 @@ enum _Copy {
   alternateTitle('备用片目', 'Alternate title'),
   countrySelector('国家选择接口', 'Country selector endpoint'),
   regionProbe('地区探测接口', 'Region probe endpoint'),
+  websiteRegionProbe('网页地区探测', 'Website region probe'),
   premium('Premium', 'Premium'),
   probeTarget('检测目标', 'Probe target'),
   region('地区', 'Region'),
@@ -164,6 +165,7 @@ _Copy? _mainCheckLabel(ServiceId id) => switch (id) {
   ServiceId.netflix || ServiceId.bilibili => _Copy.primaryTitle,
   ServiceId.spotify => _Copy.countrySelector,
   ServiceId.claude => _Copy.regionProbe,
+  ServiceId.gemini => _Copy.websiteRegionProbe,
   ServiceId.youtube => _Copy.premium,
   _ => null,
 };
@@ -359,8 +361,7 @@ class _ServiceSummary extends StatelessWidget {
     final text = _statusText(context, id, result, pending);
     final region = result?.region ?? _dash;
     final latency = _latency(result);
-    final showStatus = _mainCheckLabel(id) != null ||
-        (id == ServiceId.gemini && status == 'reachable');
+    final showStatus = _mainCheckLabel(id) != null;
     final showLatency = showStatus && result?.latencyMs != null &&
         (status == 'reachable' || status == 'redirect' || status == 'available');
     final showRegion = showStatus && id != ServiceId.chatgpt &&

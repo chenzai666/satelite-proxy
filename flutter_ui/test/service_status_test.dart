@@ -75,13 +75,13 @@ Map<String, Object?> _batch(
           ..._result(id, switch (id) {
             ServiceId.google || ServiceId.github || ServiceId.chatgpt ||
             ServiceId.claude || ServiceId.gemini => 'reachable',
-            ServiceId.netflix || ServiceId.spotify => 'restricted',
-            ServiceId.bilibili => 'unsupported_region',
+            ServiceId.netflix || ServiceId.spotify || ServiceId.bilibili => 'restricted',
             _ => 'available',
           }),
           'latencyMs': latencyMs,
           'httpStatus': id == ServiceId.netflix || id == ServiceId.spotify ? 403 : 200,
-          'checkKind': _defaults.contains(id.name) || id == ServiceId.chatgpt || id == ServiceId.claude
+          'checkKind': _defaults.contains(id.name) || id == ServiceId.chatgpt ||
+                  id == ServiceId.claude || id == ServiceId.gemini
               ? 'reachability'
               : 'availability',
           if (id == ServiceId.claude || id == ServiceId.gemini) 'region': 'JP',
@@ -540,7 +540,7 @@ void main() {
       await _pumpCard(tester, monitor);
       const statuses = {
         'claude': '地区探测接口: 可达',
-        'gemini': '可达',
+        'gemini': '网页地区探测: 可达',
         'netflix': '主片目: HTTP 访问受限',
         'spotify': '国家选择接口: HTTP 访问受限',
       };
